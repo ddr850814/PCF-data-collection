@@ -1107,18 +1107,22 @@ class _Canvas:
 
     def place_label(self, anchor: Vec2, w: float, h: float, away_from: Vec2,
                     min_leader: float = 5.0, avoid_geometry: bool = False,
-                    clearance: float = 0.0) -> Vec2:
+                    clearance: float = 0.0,
+                    max_radius: float | None = None) -> Vec2:
         """Find a label centre near ``anchor`` that avoids earlier labels.
-        
+
         Candidates sweep rings of directions at increasing radius, natural
         placement (straight out from the drawing centre, shortest leader) first.
         With ``avoid_geometry``, drawn segments are scored too, so a label keeps
         off the centreline it names; ``clearance`` widens the box for that test
         (page mm, before spread). If nothing is clean the least-bad candidate
-        wins; the anchor itself is never returned.
+        wins; the anchor itself is never returned. ``max_radius`` 放宽环扫
+        上限（页 mm，随 spread 缩放）：近环干净依旧提前返回，远环只在
+        近环全脏时用——大件（接图盒）可拉长引线到空白处。
         """
         pos, box, _score = self._best_placement(
-            anchor, w, h, away_from, min_leader, avoid_geometry, clearance)
+            anchor, w, h, away_from, min_leader, avoid_geometry, clearance,
+            max_radius=max_radius)
         self.label_boxes.append(box)
         return pos
 
@@ -1150,6 +1154,7 @@ class _Canvas:
     def _best_placement(self, anchor: Vec2, w: float, h: float, away_from: Vec2,
                         min_leader: float, avoid_geometry: bool,
                         clearance: float,
+                        max_radius: float | None = None,
                         ) -> tuple[Vec2, tuple[float, float, float, float], float]:
         """The sweep behind ``place_label``, without committing the box.
 
@@ -1166,7 +1171,16 @@ class _Canvas:
         angles = [0.0]
         for k in range(1, 7):
             angles.extend((k * math.pi / 6, -k * math.pi / 6))
-        rings = [leader + r * step * 1.6 for r in range(4)]
+        # 环扫半径：默认 4 环（引线最长 ~19mm）；max_radius 放宽给大件
+        # （接图盒）——环距不变，只是圈数加到上限，近环干净提前返回、
+        # 远环只在近环全脏时才用
+        ring_cap = ((max_radius * self.spread) if max_radius is not None
+                    else leader + 3 * step * 1.6)
+        rings: list[float] = []
+        ring = leader
+        while ring <= ring_cap + 1e-9:
+            rings.append(ring)
+            ring += step * 1.6
 
         # Cost of *wanting* a candidate, independent of what it collides with:
         # short leaders and small angles off outward are preferred.
@@ -1942,15 +1956,6 @@ def _render_document(
         _draw_end_position(canvas, projector, point, doc, options,
                            draw_centre, junction_boxes)
 
-    # ---- 接图/终点盒子延后统一放置 ------------------------------------------
-    # 时序盲区修复：同 cont 循环内盒子先 place、幻影/示意虚线后画，评分时
-    # 虚线不在集合里，盒子才"拉回来"压线（CWS-30002 19 处后画虚线穿盒实锤）。
-    # 此刻全部接图几何已登记 segments，place 评分看全；盒子框先入
-    # label_boxes，后续尺寸/球标/仪表圈照旧避它（互避顺序不变）。
-    for tags, anchor, lines, dc in junction_boxes:
-        with canvas.tagged(*tags):
-            _place_box_callout(canvas, anchor, lines, dc)
-
     # ---- dimensions --------------------------------------------------------
     dimensions: list[Dimension] = []
     if options.show_dimensions:
@@ -1996,6 +2001,16 @@ def _render_document(
                                   every_instance=options.balloon_every_instance,
                                   weld_dots=weld_dots,
                                   tolerance=geometry.model_tolerance(doc) * 4)
+
+    # ---- 接图/终点盒子延后统一放置（球标后、仪表圈前）------------------------
+    # 时序盲区修复：同 cont 循环内盒子先 place、幻影/示意虚线后画，评分时
+    # 虚线不在集合里，盒子才"拉回来"压线（CWS-30002 19 处后画虚线穿盒实锤）。
+    # 优先链（用户定稿）：材料球标 > 接图盒 > 仪表圈——盒子排球标后放，
+    # 评分看全虚线/尺寸线段（尺寸线不避盒子，必须盒子避尺寸）与球标/变
+    # 径标签框（label_boxes），无处干净时放宽窗拉长引线找空白。
+    for tags, anchor, lines, dc in junction_boxes:
+        with canvas.tagged(*tags):
+            _place_box_callout(canvas, anchor, lines, dc)
 
     # 仪表位号圈统一延后放置（标注链最末，先于图框家具）：尺寸线/球标
     # 引线/接图虚线都已登记 segments 或 label_boxes，place_label 避让
@@ -2224,14 +2239,18 @@ def _place_box_callout(canvas: _Canvas, anchor: Vec2, lines: list[str],
     """接图/终点坐标盒子盒体共通绘制：place 选位→白底框→文字→引线。
 
     三处盒体（分图接续/跨管线接点/END-POSITION）原是同款代码；抽出
-    供就地路径与主流程延后 flush 共用。
+    供就地路径与主流程延后 flush 共用。max_radius=40 放宽环扫窗：
+    这类白底大盒锚在管线端部（常是虚线密集区），默认 19mm 窗内躲不
+    开时允许拉长引线到空白处，而不是选"最不坏"的压线位；材料号球
+    标等其他标注不走此函数，仍维持默认 19mm 窗贴锚点。
     """
     canvas.pdf.set_font("Helvetica", size=_CONT_FONT)
     text_w = max(canvas.pdf.get_string_width(line) for line in lines)
     w = text_w + 2 * _CONT_PAD_MM
     h = len(lines) * _CONT_LINE_MM + 2 * _CONT_PAD_MM - (_CONT_LINE_MM - _CONT_CAP)
     pos = canvas.place_label(anchor, w, h, draw_centre, min_leader=7.0,
-                             avoid_geometry=True, clearance=_CONT_CLEARANCE_MM)
+                             avoid_geometry=True, clearance=_CONT_CLEARANCE_MM,
+                             max_radius=40.0)
 
     with canvas.pdf.local_context():
         canvas.pdf.set_fill_color(255, 255, 255)
