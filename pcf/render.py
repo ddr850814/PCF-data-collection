@@ -52,6 +52,19 @@ _PAPERS = {
 
 _QUADRANT_INDEX = {"NE": 0, "NW": 1, "SW": 2, "SE": 3}
 
+# 分页 1:1 最近点回退下，尺寸锚点（管中心线 landmark，注册点在管底连接
+# 标高，纯竖直差一个半径量级的 Δz≈10-41mm）在 σ 回退把它甩离注册点可见
+# （≥0.5mm）时吸附贴管——σ 局部压缩比若取到符号弦长对（弯头弧弦 31.75mm
+# 世界 / 5.4mm 页面 ≈ σ0.21，而真实线比例 ~0.004）会把 Δz 放大成 8.6mm
+# 离轴偏移，尺寸线随之倾斜甩离主管（2105-BR4S-30001 SHT4 的 19990/18135）。
+# 吸附仅作用于尺寸端点读取路径（snap_nearest=True，_plan_best_dim）；带水
+# 平分量的差是真实几何（阀中心距法兰面半阀长），位移不可见（<0.5mm）保持
+# 已提交 σ 行为（否则 0.4mm 端点搬动也扰动碰撞评分让尺寸翻边）。阈值覆盖
+# DN≤350 半径量级的建模口径差，真实管段世界距上千 mm 不会误吸附。
+_NEAREST_SNAP_MM = 200.0
+_NEAREST_SNAP_XY_MM = 0.01
+_NEAREST_SNAP_MIN_SHIFT_MM = 0.5
+
 
 @dataclass
 class RenderOptions:
@@ -269,7 +282,8 @@ class Projector:
         cy = (max(ys) + min(ys)) / 2 if ys else 0.0
         self.offset = (rx + rw / 2 - cx * self.scale, ry + rh / 2 - cy * self.scale)
 
-    def page(self, p: Vec3, *, apply_offset: bool = True) -> Vec2:
+    def page(self, p: Vec3, *, apply_offset: bool = True,
+             snap_nearest: bool = False) -> Vec2:
         sx, sy = self.raw(p)
         page = (sx * self.scale + self.offset[0], sy * self.scale + self.offset[1])
         if apply_offset:
@@ -319,10 +333,27 @@ class Projector:
                             sigma = num / den
                     base1 = (r1[0] * self.scale + self.offset[0] + d1[0],
                              r1[1] * self.scale + self.offset[1] + d1[1])
-                    return (base1[0] + (page[0] - self.offset[0]
+                    out = (base1[0] + (page[0] - self.offset[0]
                                        - r1[0] * self.scale) * sigma,
-                            base1[1] + (page[1] - self.offset[1]
-                                       - r1[1] * self.scale) * sigma)
+                           base1[1] + (page[1] - self.offset[1]
+                                      - r1[1] * self.scale) * sigma)
+                    # 尺寸锚点专用吸附（snap_nearest=True）：中心线 landmark 相
+                    # 对最近注册点是纯竖直差（管中心线标高 vs 管底注册标高，建
+                    # 模口径差）且 σ 回退把它甩离注册点肉眼可见（≥0.5mm）时，
+                    # 直接贴最近注册点——σ 若取到符号弦长对（弯头弧弦 31.75mm
+                    # 世界 / 5.4mm 页面 ≈ σ0.21，真实线比例 ~0.004）会把 Δz 放
+                    # 大成 8.6mm 离轴偏移，尺寸线甩离主管（2105-BR4S-30001 SHT4
+                    # 的 19990/18135）。带水平分量的差是真实几何（阀中心距阀端
+                    # 法兰面半阀长），位移不可见（<0.5mm）的结果保持已提交行为
+                    # 不动图——吸附把端点搬 0.4mm 也会扰动碰撞评分让尺寸翻边。
+                    if (snap_nearest
+                            and math.sqrt(best[0]) <= _NEAREST_SNAP_MM
+                            and abs(p[0] - k1[0]) <= _NEAREST_SNAP_XY_MM
+                            and abs(p[1] - k1[1]) <= _NEAREST_SNAP_XY_MM
+                            and math.hypot(out[0] - base1[0],
+                                           out[1] - base1[1]) >= _NEAREST_SNAP_MIN_SHIFT_MM):
+                        return base1
+                    return out
             dx, dy = off if off is not None else (0.0, 0.0)
             page = (page[0] + dx, page[1] + dy)
         return page
@@ -5418,7 +5449,7 @@ def _plan_best_dim(canvas: _Canvas, proj: Projector, p3a: Vec3, p3b: Vec3,
     isometric plane. Falls back to the screen perpendicular only for fully
     skew segments (all three axes spanned, e.g. an overridden diagonal).
     """
-    a, b = proj.page(p3a), proj.page(p3b)
+    a, b = proj.page(p3a, snap_nearest=True), proj.page(p3b, snap_nearest=True)
     if coaxial:
         # 偏心变径的大小端在平行中心线上，符号布局给小端侧额外横向平移；
         # 尺寸不能直接连两个实际图面端点（会沿偏心斜弦画）——以大端为锚，
