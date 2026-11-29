@@ -1010,6 +1010,7 @@ class _Canvas:
         self.label_boxes: list[tuple[float, float, float, float]] = []
         # Solid geometry drawn so far; dimension placement scores candidate
         # positions against these segments to pick the least-colliding side.
+        # 虚线（接图/幻影）也在内：虚线是可见几何，后画标注须避让
         self.segments: list[tuple[Vec2, Vec2]] = []
         self.bounds = bounds  # labels are kept inside this (x, y, w, h)
         # Balloon crowding control: >1 pushes labels further apart with
@@ -1036,8 +1037,8 @@ class _Canvas:
             self.pdf.set_dash_pattern(dash=dash, gap=dash * 0.8)
             self.pdf.line(a[0], a[1], b[0], b[1])
         if record:
-            # 虚线也是可见几何：登记进避让集合，否则标注评分看不见接图
-            # 虚线/幻影虚线，标签会压上去
+            # 虚线也是可见几何：登记进避让集合，否则后画标注评分看不见
+            # 接图/幻影虚线
             self.segments.append((a, b))
 
     def polyline(self, pts: list[Vec2], width: float = 0.4, close: bool = False,
@@ -1965,6 +1966,13 @@ def _render_document(
                 piece.sheet = f"p{sheet_no}"
         pipe_labels = {c.comp_index: c.label
                        for c in cut_pieces if c.comp_index is not None}
+    # 变径「大X小」就地标签：固定跨向抬 gap 原位绘制、登记墨迹框——
+    # 位置权威，让后画的球标/仪表圈避它（用户定稿：不是标签避别人）；
+    # 放在球标之前，球标 place_label 评分即见其框
+    for tag_anchor, tag_along, tag_text, tag_gap in bore_tags:
+        _draw_bore_tag(canvas, projector, tag_anchor, tag_along, tag_text,
+                       gap=tag_gap)
+
     callouts: list[Callout] = []
     if options.show_bom and not options.preview:
         # 预览不出 BOM 表，项号球标无对照意义（管材切名/材料项号一并跳过）
@@ -1973,12 +1981,6 @@ def _render_document(
                                   every_instance=options.balloon_every_instance,
                                   weld_dots=weld_dots,
                                   tolerance=geometry.model_tolerance(doc) * 4)
-
-    # 变径「大X小」就地标签统一延后放置（先于仪表圈——标签贴符号就地，
-    # 气泡带引线可移远）：环扫避让已画几何与已放标签框，自然位=跨向抬
-    for tag_anchor, tag_along, tag_text, tag_gap in bore_tags:
-        _draw_bore_tag(canvas, projector, tag_anchor, tag_along, tag_text,
-                       gap=tag_gap, avoid=True)
 
     # 仪表位号圈统一延后放置（标注链最末，先于图框家具）：尺寸线/球标
     # 引线/接图虚线都已登记 segments 或 label_boxes，place_label 避让
@@ -5180,13 +5182,13 @@ def _bore_tag_text(bores) -> str | None:
 
 def _draw_bore_tag(canvas: _Canvas, proj: "Projector", anchor: Vec2,
                    along: Vec2, text: str, gap: float = 3.0,
-                   bore_tags: list | None = None, avoid: bool = False) -> None:
+                   bore_tags: list | None = None) -> None:
     """变径件旁的 '大X小' 就地标签：沿管向倾斜、跨向抬 gap 避开本体线。
 
     anchor 为标签参考点（变径本体中点、三通中心点或支管端），along 为主管向。
     页面 y 向下，text 旋转角取 atan2(-u.y, u.x)（同 F.W. 标签约定）。
-    bore_tags 非空时只收集不画——全部组件画完后在标注链最末统一放置
-    （avoid=True 入场）：随件绘制时避让只见文档序在前的线段，与仪表圈同因。
+    bore_tags 非空时只收集不画——统一在球标之前画（用户定稿：标签位置
+    权威、固定原位，登记墨迹框让球标/仪表圈避它，标签不避别人）。
     """
     u = _v2_norm(along)
     if u == (0.0, 0.0):
@@ -5198,57 +5200,39 @@ def _draw_bore_tag(canvas: _Canvas, proj: "Projector", anchor: Vec2,
         return
     across = _iso_cross_dir(proj, u)
     angle = math.degrees(math.atan2(-u[1], u[0]))
-    if avoid:
-        # 就地语义=跨向抬 gap：沿管向左右滑移 ±14mm，仍全脏再抬高兜底。
-        # 压线/压框罚远大于滑移代价（25 对 ~1.5）——宁可挪远也不压线，
-        # 虚线同样登记在 segments 里一样扣；全窗无 0 分位才取最轻位。
-        # 评分框=旋转墨迹真实 AABB（实测 fpdf 正角=视觉逆时针，墨迹中心
-        # 相对基线点偏移 (-cap/2·sinθ, -cap/2·cosθ)）——水平框会在斜管
-        # 上躲错区域
-        canvas.pdf.set_font("Helvetica", size=5.0)
-        text_w = canvas.pdf.get_string_width(text)
-        cap = _cap_height_mm(5.0)
-        w = text_w * abs(u[0]) + cap * abs(u[1])
-        h = text_w * abs(u[1]) + cap * abs(u[0])
-        seg_boxes = [(p, q, min(p[0], q[0]) - 0.3, min(p[1], q[1]) - 0.3,
-                      abs(q[0] - p[0]) + 0.6, abs(q[1] - p[1]) + 0.6)
-                     for p, q in canvas.segments]
-        best, best_box = None, None
-        best_score = None
-        for lift in (gap, gap + 2.5, gap + 5.0, gap + 7.5, gap + 10.0):
-            for slide in (-14.0, -12.0, -10.0, -8.0, -6.0, -4.0, -2.0,
-                          0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0):
-                at = _v2_add(anchor, _v2_add(_v2_scale(across, lift),
-                                             _v2_scale(u, slide)))
-                centre = _v2_add(at, (-cap / 2 * math.sin(math.radians(angle)),
-                                      -cap / 2 * math.cos(math.radians(angle))))
-                bx, by, bw, bh = _text_aabb(centre, w, cap, angle)
-                box = (bx - 0.4, by - 0.4, bw + 0.8, bh + 0.8)
-                score = 0.0
-                if canvas.bounds is not None:
-                    lx0, ly0, lw0, lh0 = canvas.bounds
-                    if (box[0] < lx0 or box[1] < ly0
-                            or box[0] + box[2] > lx0 + lw0
-                            or box[1] + box[3] > ly0 + lh0):
-                        score += 100.0  # 越出绘图窗（压 BOM/标题栏区）
-                for p, q, px, py, pw, ph in seg_boxes:
-                    if (px > box[0] + box[2] or px + pw < box[0]
-                            or py > box[1] + box[3] or py + ph < box[1]):
-                        continue
-                    if _seg_hits_box(p, q, box):
-                        score += 25.0
-                for lx, ly, lw, lh in canvas.label_boxes:
-                    if (box[0] < lx + lw and lx < box[0] + box[2]
-                            and box[1] < ly + lh and ly < box[1] + box[3]):
-                        score += 30.0
-                score += (0.05 * math.dist(anchor, at) + 0.1 * abs(slide)
-                          + (0.8 * (lift - gap) if lift > gap else 0.0))
-                if best_score is None or score < best_score:
-                    best, best_box, best_score = at, box, score
-        at = best
-        canvas.label_boxes.append(best_box)
-    else:
-        at = _v2_add(anchor, _v2_scale(across, gap))
+    cap = _cap_height_mm(5.0)
+    rot_off = (-cap / 2 * math.sin(math.radians(angle)),
+               -cap / 2 * math.cos(math.radians(angle)))
+
+    def _box_at(lift: float, slide: float) -> tuple[Vec2, tuple]:
+        a = _v2_add(anchor, _v2_add(_v2_scale(across, lift),
+                                    _v2_scale(u, slide)))
+        c = _v2_add(a, rot_off)
+        return a, _text_aabb(c, canvas.pdf.get_string_width(text), cap, angle)
+
+    def _crowded(b: tuple) -> int:
+        return sum(1 for lb in canvas.label_boxes
+                   if b[0] < lb[0] + lb[2] and lb[0] < b[0] + b[2]
+                   and b[1] < lb[1] + lb[3] and lb[1] < b[1] + b[3])
+
+    # 原位（跨向抬 gap）首选；仅当压上已放文字框（尺寸数字等）才沿管向
+    # 小幅滑移 ±4mm ×抬一档找空位——标签无引线不能走远（用户定稿：
+    # 标签位置权威、几何线不避，球标/仪表圈来避它）
+    at, box = _box_at(gap, 0.0)
+    crowd = _crowded(box)
+    if crowd:
+        for lift in (gap, gap + 2.5):
+            for slide in (-4.0, -2.0, 2.0, 4.0):
+                cand_at, cand_box = _box_at(lift, slide)
+                n = _crowded(cand_box)
+                if n == 0:
+                    at, box, crowd = cand_at, cand_box, 0
+                    break
+                if n < crowd:
+                    at, box, crowd = cand_at, cand_box, n
+            if crowd == 0:
+                break
+    canvas.label_boxes.append(box)
     canvas.text(at, text, size=5.0, angle=angle)
 
 

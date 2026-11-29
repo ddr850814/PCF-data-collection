@@ -108,7 +108,7 @@ py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 - callout 单一风格，裸标签靠邻近推断在繁忙图纸/NTS 拉近时失效；leader foot 与邻件锚/焊点留白；切割件标注点中点优先、四分点逃生；垫片/螺栓并入任一端法兰，无法兰单独球标；标题栏标签比值低一级（原有层级），仅值用 _SHEET_FONT 8.0
 - 管材球标跳过 CONTINUATION/EXCLUDE 虚线副本：虚线边界管走组件遍历有锚点，同料号键会命中实管 BOM 行，给虚线标项号=假记料（BR3S-30001 虚线上标 3，6→5）；虚线弯头走 _draw_phantom_mate 无锚点天然不标，勿"顺手"统一
 - 仪表位号圈在标注链最末统一放置（组件遍历时只收集，画在 callouts 之后、图框家具之前）：随件绘制时避让只见文档序在前的线段（XV 阀体/尺寸线/球标引线画在其后，圈叠上阀体而评分=0 假干净）；尺寸线本体与球标引线不避让已放圈，故圈必须最后画。验证=PDF 矢量扫描气泡圆心 60% 区穿线数（329 圈重叠 13→0）
-- 变径「大X小」标签同链统一放置（_draw_bore_tag bore_tags 收集 → callouts 后 avoid=True 入场，先于仪表圈——标签贴符号就地、气泡带引线可移远）：不走 place_label 全向环扫（跨向远处走会压接图虚线），沿管向左右滑 ±14mm×跨向抬 5 档兜底；压线/压框罚 25/30 远大于滑移代价 ~1.5——宁可挪远不压线；评分框=旋转墨迹真实 AABB（实测 fpdf rotation 正角=视觉逆时针 y-down，墨迹中心相对基线点偏移 (-cap/2·sinθ, -cap/2·cosθ)，水平框在斜管上躲错区域=根因）；canvas.dashed 默认 record=True（虚线也是可见几何，接图/幻影虚线不入避让集合则标签压虚线）；bounds=draw_region 越窗 +100 罚防挪进 BOM 区。残留 1~2 段命中为 fitz word 框字体余量膨胀的擦边（距墨迹中心 ≥1.2mm 实际够不着）；虚线命中全清零
+- 变径「大X小」标签定稿：**标签就位、别人避它**（用户定稿：标签无引线不能走远，位置权威）——_draw_bore_tag 固定跨向抬 gap 原位绘制、登记旋转墨迹真实 AABB 进 label_boxes，画在球标之前（尺寸线后）：球标 place_label/仪表圈评分据此避让。仅当原位压上已放文字框（尺寸数字）才沿管向 ±4mm×抬一档找空位，全脏取重叠最少位；不避几何线（虚线/管子线），残留 fitz 框角擦碰经收缩 25% 验证墨迹不相交。旋转墨迹框偏移=实测 fpdf 正角视觉逆时针 y-down，墨迹中心相对基线点 (-cap/2·sinθ, -cap/2·cosθ)；canvas.dashed record=True 登记进 segments（虚线是可见几何，后画标注评分须见）
 - 预览模式跳过球标：`if options.show_bom and not options.preview`——预览不出 BOM 表，项号球标无对照意义（管材切名/材料项号一并跳过）
 - 预览旋转文字须与出图同向：场景 rotation 矩阵按 y-down 页面视觉合成 `(cos, -sin, sin, cos)`（fpdf2 自身的 y-up 内容空间矩阵数值直接搬进场景会视觉镜像——变径就地标签/F.W. 预览曾反向即此因）；iso_text 自建矩阵本就是 y-down 约定不受影响
 - revision join 容差——未动焊点世界坐标相同（distance 0），容差只消化模型微调；pull-back 容差——地图项自放置，未动 marker 与行差 <1px
