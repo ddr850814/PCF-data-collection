@@ -2464,11 +2464,29 @@ def _draw_phantom_mate(canvas: _Canvas, proj: Projector, doc: PcfDocument,
                 canvas.dashed(e0, corner, width=0.3)
                 canvas.dashed(corner, e1, width=0.3)
             elif cls in ("TEE", "OLET") and comp.centre_points:
-                centre = pmap(comp.centre_points[0].xyz)
-                canvas.dashed(e0, centre, width=0.3)
-                canvas.dashed(centre, e1, width=0.3)
+                # 与实线同款自然腿长（恒定示意尺寸）：原回退直接画 σ 缩
+                # 放真实几何，断点两侧压缩比 0.003~1.0 时虚线三通从不足
+                # 1mm 漂到接近真实尺寸（TE** 库缺符号，幻影三通全走此回
+                # 退）。中心锚在断点外侧一腿长处（EXIT 对齐断点，同变径
+                # 管 anchor_exit 约定），腿不压接缝内侧实线。
+                leg = _SCHEMATIC_LEG_MM * getattr(proj, "schematic_scale", 1.0)
+                raw_c = pmap(comp.centre_points[0].xyz)
+                ref = _v2_sub(raw_c, at)
+                ln = _v2_len(ref)
+                u_out = _v2_scale(ref, 1.0 / ln) if ln > 1e-9 else u
+                centre = _v2_add(at, _v2_scale(u_out, leg))
+                canvas.dashed(centre, at, width=0.3)
+                canvas.dashed(centre,
+                              _v2_add(centre, _v2_scale(u_out, leg)),
+                              width=0.3)
                 for bp in (*comp.branch1_points, *comp.branch2_points):
-                    canvas.dashed(centre, pmap(bp.xyz), width=0.3)
+                    d = _v2_sub(pmap(bp.xyz), raw_c)
+                    bl = _v2_len(d)
+                    v = (_v2_scale(d, 1.0 / bl) if bl > 1e-9
+                         else (-u_out[1], u_out[0]))
+                    canvas.dashed(centre,
+                                  _v2_add(centre, _v2_scale(v, leg)),
+                                  width=0.3)
             else:
                 canvas.dashed(e0, e1, width=0.3)
 
