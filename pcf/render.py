@@ -1010,8 +1010,10 @@ class _Canvas:
         self.label_boxes: list[tuple[float, float, float, float]] = []
         # Solid geometry drawn so far; dimension placement scores candidate
         # positions against these segments to pick the least-colliding side.
-        # 虚线（接图/幻影）也在内：虚线是可见几何，后画标注须避让
         self.segments: list[tuple[Vec2, Vec2]] = []
+        # 虚线单独成集：变径标签评分里虚线罚 25 重于实线 8——接图/幻影
+        # 虚线是跨图指示线，压上必躲；实线压碰一条可容忍保就地
+        self.dashed_segments: list[tuple[Vec2, Vec2]] = []
         self.bounds = bounds  # labels are kept inside this (x, y, w, h)
         # Balloon crowding control: >1 pushes labels further apart with
         # longer leaders, <1 packs them tighter and tolerates near-touching.
@@ -1037,9 +1039,9 @@ class _Canvas:
             self.pdf.set_dash_pattern(dash=dash, gap=dash * 0.8)
             self.pdf.line(a[0], a[1], b[0], b[1])
         if record:
-            # 虚线也是可见几何：登记进避让集合，否则后画标注评分看不见
-            # 接图/幻影虚线
-            self.segments.append((a, b))
+            # 虚线也是可见几何：单独登记供变径标签评分重罚；气泡等其余
+            # 标注评分只看 segments（气泡带引线可移远，不必重罚）
+            self.dashed_segments.append((a, b))
 
     def polyline(self, pts: list[Vec2], width: float = 0.4, close: bool = False,
                  record: bool = True) -> None:
@@ -5188,7 +5190,7 @@ def _draw_bore_tag(canvas: _Canvas, proj: "Projector", anchor: Vec2,
     anchor 为标签参考点（变径本体中点、三通中心点或支管端），along 为主管向。
     页面 y 向下，text 旋转角取 atan2(-u.y, u.x)（同 F.W. 标签约定）。
     bore_tags 非空时只收集不画——统一在球标之前画（用户定稿：标签位置
-    权威、固定原位，登记墨迹框让球标/仪表圈避它，标签不避别人）。
+    权威，画在球标前让球标/仪表圈避它；压线时只 ±6mm 小滑不离位）。
     """
     u = _v2_norm(along)
     if u == (0.0, 0.0):
@@ -5210,28 +5212,45 @@ def _draw_bore_tag(canvas: _Canvas, proj: "Projector", anchor: Vec2,
         c = _v2_add(a, rot_off)
         return a, _text_aabb(c, canvas.pdf.get_string_width(text), cap, angle)
 
-    def _crowded(b: tuple) -> int:
-        return sum(1 for lb in canvas.label_boxes
-                   if b[0] < lb[0] + lb[2] and lb[0] < b[0] + b[2]
-                   and b[1] < lb[1] + lb[3] and lb[1] < b[1] + b[3])
+    # 墨迹真实 OBB（旋转条带，半长/半宽各留 0.5mm 呼吸位）——标签沿管向
+    # 倾斜与邻管线常平行，AABB 会把平行紧邻线罩进框里误报压实、白挪标签
+    text_w = canvas.pdf.get_string_width(text)
+    half_len = text_w / 2 + 0.5
+    half_wid = cap / 2 + 0.5
 
-    # 原位（跨向抬 gap）首选；仅当压上已放文字框（尺寸数字等）才沿管向
-    # 小幅滑移 ±4mm ×抬一档找空位——标签无引线不能走远（用户定稿：
-    # 标签位置权威、几何线不避，球标/仪表圈来避它）
+    def _score(a: Vec2) -> float:
+        c = _v2_add(a, rot_off)
+        s = 0.0
+        for p, q in canvas.segments:
+            if _seg_hits_obb(p, q, c, u, half_len, half_wid):
+                s += 8.0
+        for p, q in canvas.dashed_segments:
+            if _seg_hits_obb(p, q, c, u, half_len, half_wid):
+                s += 25.0
+        bx, by, bw, bh = _text_aabb(c, text_w, cap, angle)
+        box = (bx - 0.4, by - 0.4, bw + 0.8, bh + 0.8)
+        for lb in canvas.label_boxes:
+            if (box[0] < lb[0] + lb[2] and lb[0] < box[0] + box[2]
+                    and box[1] < lb[1] + lb[3] and lb[1] < box[1] + box[3]):
+                s += 30.0
+        return s
+
+    # 原位（跨向抬 gap）首选；压上可见几何（管线/尺寸线/虚线）或已放
+    # 文字框时沿管向小幅滑移 ±6mm×抬一档——标签无引线不能走远（用户
+    # 定稿），±6mm 仍贴着变径件可辨归属；虚线罚 25 重于实线 8（接图
+    # 指示压上必躲），压框 30，挪动代价温和（0.6·dist+0.3·slide）
     at, box = _box_at(gap, 0.0)
-    crowd = _crowded(box)
-    if crowd:
-        for lift in (gap, gap + 2.5):
-            for slide in (-4.0, -2.0, 2.0, 4.0):
+    best_s = _score(at)
+    if best_s:
+        for lift in (gap, gap + 2.5, gap + 5.0):
+            for slide in (-8.0, -6.0, -4.0, -2.0, 2.0, 4.0, 6.0, 8.0):
                 cand_at, cand_box = _box_at(lift, slide)
-                n = _crowded(cand_box)
-                if n == 0:
-                    at, box, crowd = cand_at, cand_box, 0
-                    break
-                if n < crowd:
-                    at, box, crowd = cand_at, cand_box, n
-            if crowd == 0:
-                break
+                cand = (_score(cand_at)
+                        + 0.6 * math.dist(anchor, cand_at)
+                        + 0.3 * abs(slide)
+                        + (1.5 * (lift - gap) if lift > gap else 0.0))
+                if cand < best_s:
+                    at, box, best_s = cand_at, cand_box, cand
     canvas.label_boxes.append(box)
     canvas.text(at, text, size=5.0, angle=angle)
 
@@ -5436,6 +5455,33 @@ def _text_aabb(centre: Vec2, w: float, h: float,
     ww = abs(w * math.cos(theta)) + abs(h * math.sin(theta))
     hh = abs(w * math.sin(theta)) + abs(h * math.cos(theta))
     return (centre[0] - ww / 2, centre[1] - hh / 2, ww, hh)
+
+
+def _seg_hits_obb(p: Vec2, q: Vec2, centre: Vec2, u: Vec2,
+                  half_len: float, half_wid: float) -> bool:
+    """线段是否穿过旋转矩形（OBB）：分离轴 SAT 五轴判定。
+
+    变径标签沿管向倾斜，与邻管线常平行——AABB 会把平行紧邻线罩进框里
+    误报压实，白挪标签；OBB 只在真穿过墨迹条带时命中。
+    """
+    v = (-u[1], u[0])
+    corners = []
+    for sx in (-half_len, half_len):
+        for sy in (-half_wid, half_wid):
+            corners.append((centre[0] + u[0] * sx + v[0] * sy,
+                            centre[1] + u[1] * sx + v[1] * sy))
+    axes = (u, v, (q[0] - p[0], q[1] - p[1]))
+    for ax in axes:
+        n = math.hypot(*ax)
+        if n == 0:
+            continue
+        axu = (ax[0] / n, ax[1] / n)
+        proj = [c[0] * axu[0] + c[1] * axu[1] for c in corners]
+        pp = p[0] * axu[0] + p[1] * axu[1]
+        qq = q[0] * axu[0] + q[1] * axu[1]
+        if max(pp, qq) < min(proj) or min(pp, qq) > max(proj):
+            return False
+    return True
 
 
 def _iso_text_frame(run: Vec2, offset: Vec2) -> tuple[Vec2, Vec2]:
