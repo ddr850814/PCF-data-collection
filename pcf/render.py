@@ -1193,6 +1193,11 @@ class _Canvas:
                     if not _seg_hits_box(p, q, clear_box):
                         continue
                     score += 3.0 if _seg_hits_box(p, q, box) else 1.5
+            # 罩住/贴住自己锚点的候选不配提前返回（见 _MIN_LEADER_GAP_MM）。
+            if (_v2_len(_v2_sub(anchor,
+                                _box_edge_toward(candidate, anchor, w, h)))
+                    <= _MIN_LEADER_GAP_MM):
+                score += 4.0
             if score <= 0.0:
                 return candidate, box, 0.0
             score += 0.05 * dist + 0.4 * abs(ang)
@@ -1233,6 +1238,15 @@ def _boxes_overlap(a: tuple[float, float, float, float],
         a[0] + a[2] + pad < b[0] or b[0] + b[2] + pad < a[0]
         or a[1] + a[3] + pad < b[1] or b[1] + b[3] + pad < a[1]
     )
+
+
+# 布点下限：方块边缘到自身锚点距离低于此值时引线画不出（绘制端同为
+# 0.8mm 门槛，且锚点被罩进方块时 _box_edge_toward 返回锚点本身），
+# 白底方块直接压在图面上。接续示意短管/幻影线是 dashed(record=False)
+# 不进避让集合，罩锚候选常得 0 分被提前返回——_best_placement 给这种
+# 候选记 4.0 罚分（重于压线 3.0、轻于压标签 5.0）阻止其当选，只有所
+# 有候选都无处安放时才允许 least-bad 落回这种位置。
+_MIN_LEADER_GAP_MM = 0.8
 
 
 def render_pdf(
