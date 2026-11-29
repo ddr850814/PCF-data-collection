@@ -1336,11 +1336,15 @@ def _measure_chain(doc: PcfDocument, comps: list[tuple[Component, str]],
     pipes: list[bool] = []
     pipe_axes: list = []
     bom_keys: list = []
-    for comp, _ref in comps:
+    riders: set[int] = set()
+    for ci, (comp, _ref) in enumerate(comps):
         pts = [p.xyz for p in (*comp.connection_points(), *comp.centre_points)
                if p.xyz in pos]
         pts_list.append(pts)
         cls = classify(comp.type, comp.skey)
+        if cls == "SUPPORT" or comp.type.upper().replace("_", "-").startswith(
+                "FLOW-ARROW"):
+            riders.add(ci)
         is_pipe = cls == "PIPE" and len(pts) >= 2
         if is_pipe:
             eps = comp.end_points
@@ -1369,7 +1373,8 @@ def _measure_chain(doc: PcfDocument, comps: list[tuple[Component, str]],
             boxes.append(None)
         bom_keys.append(_bom_row_key(comp, materials, pipe_codes))
     sheet_info = SheetInfo(boxes=boxes, pts=pts_list, pipes=pipes,
-                           pipe_axes=pipe_axes, bom_keys=bom_keys, pos=pos)
+                           pipe_axes=pipe_axes, bom_keys=bom_keys, pos=pos,
+                           riders=frozenset(riders))
     return delta, sheet_info
 
 

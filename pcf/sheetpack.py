@@ -29,6 +29,7 @@ class SheetInfo:
     pipe_axes: list[tuple[Vec3, Vec3] | None]  # 直管轴向两端(世界坐标)
     bom_keys: list[tuple | None]   # BOM 行 key（None=不进 BOM）
     pos: dict[Vec3, tuple[float, float]] = field(default_factory=dict)  # 打包位表
+    riders: frozenset[int] = frozenset()  # 管架/流向箭头索引（归页跟随依附管段）
 
 
 @dataclass
@@ -402,6 +403,52 @@ def _chain_plan(info: SheetInfo, usable: tuple[float, float, float, float],
     return pages, [], comp_cell, {}, []
 
 
+def _move_riders(info: SheetInfo, comp_cell: list[tuple[int, int]],
+                   pages: list[PagePlan]) -> None:
+    """管架/流向箭头跟随依附管段：切格边界斜穿管线时，管段按连通簇归页、
+    这类无端点标注件按盒中心独立归格，会落到无管页成图外漂浮符号
+    （2105-CWS-30002 SHT2 管架 8/9、SHT6 流向箭头）。按 CO-ORDS 找最近
+    直管轴的已归格组件取其格，并同步把它们挪进新页 comp_ids（页点位采集
+    按 comp_ids 走，不同源会回退错位）。"""
+    riders = info.riders
+    if not riders:
+        return
+    for i in riders:
+        if i >= len(comp_cell) or comp_cell[i][0] < 0 or not info.pts[i]:
+            continue
+        p = info.pts[i][0]
+        best = None
+        for j, ax in enumerate(info.pipe_axes):
+            if ax is None or j >= len(comp_cell) or comp_cell[j][0] < 0:
+                continue
+            a, b = ax
+            dx, dy, dz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+            l2 = dx * dx + dy * dy + dz * dz
+            t = 0.0 if l2 <= 1e-18 else (
+                (p[0] - a[0]) * dx + (p[1] - a[1]) * dy
+                + (p[2] - a[2]) * dz) / l2
+            tc = max(0.0, min(1.0, t))
+            q = (a[0] + dx * tc, a[1] + dy * tc, a[2] + dz * tc)
+            d = math.dist(p, q)
+            if best is None or d < best[0]:
+                best = (d, comp_cell[j])
+        if best is not None:
+            comp_cell[i] = best[1]
+    cell_to_page = {p.cell: p for p in pages}
+    for i in riders:
+        target = cell_to_page.get(comp_cell[i])
+        if target is None:
+            continue
+        for page in pages:
+            if page is target:
+                continue
+            if i in page.comp_ids:
+                page.comp_ids.remove(i)
+                target.comp_ids.append(i)
+                page.comp_ids.sort()
+                target.comp_ids.sort()
+
+
 def plan(info: SheetInfo,
          usable: tuple[float, float, float, float],
          capacity_rows: int,
@@ -415,6 +462,7 @@ def plan(info: SheetInfo,
     chained = _chain_plan(info, usable, conn_tol)
     if chained is not None:
         pages, cuts, comp_cell, seg_cells, notes = chained
+        _move_riders(info, comp_cell, pages)
         for page in pages:
             nkeys = len({info.bom_keys[j] for j in page.comp_ids
                          if info.bom_keys[j] is not None})
@@ -425,7 +473,10 @@ def plan(info: SheetInfo,
                     f"sheet {page.cell} holds {nkeys + npipe} BOM rows, over the "
                     f"{capacity_rows}-row capacity; table will be truncated")
         return pages, cuts, comp_cell, seg_cells, notes
-    return _plan_grid(info, usable, capacity_rows, show_cut_table, conn_tol)
+    pages, cuts, comp_cell, seg_cells, notes = _plan_grid(
+        info, usable, capacity_rows, show_cut_table, conn_tol)
+    _move_riders(info, comp_cell, pages)
+    return pages, cuts, comp_cell, seg_cells, notes
 
 
 def _plan_grid(info: SheetInfo,
