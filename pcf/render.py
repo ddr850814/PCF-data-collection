@@ -2461,17 +2461,28 @@ def _draw_phantom_mate(canvas: _Canvas, proj: Projector, doc: PcfDocument,
                                 run3=run3, wp=at3, across=across,
                                 proportional=proj.proportional,
                                 width=0.3, dashed=True,
-                                anchor_exit=near_last,
-                                drop_isolated=(cls == "REDUCER"
-                                               and not (comp.branch1_points
-                                                        or comp.branch2_points))):
+                                anchor_exit=near_last):
                 continue
             # ASC 库缺符号时的手写虚线回退：弯头画两腿折线，三通/支管台
             # 画主管加支管腿，其余退化为两端虚线
             if cls == "ELBOW" and comp.centre_points:
-                corner = pmap(comp.centre_points[0].xyz)
-                canvas.dashed(e0, corner, width=0.3)
-                canvas.dashed(corner, e1, width=0.3)
+                # 与三通同款恒定腿长：pmap σ 缩放真实几何会随断点压缩比漂移
+                # （虚线弯头忽大忽小）。corner 锚断点外侧一腿长，朝断点腿
+                # 精确落 at，出口腿保持真实投影方向、长度恒定。
+                leg = _SCHEMATIC_LEG_MM * getattr(proj, "schematic_scale", 1.0)
+                raw_c = pmap(comp.centre_points[0].xyz)
+                ref = _v2_sub(raw_c, at)
+                ln = _v2_len(ref)
+                u_out = _v2_scale(ref, 1.0 / ln) if ln > 1e-9 else u
+                corner = _v2_add(at, _v2_scale(u_out, leg))
+                canvas.dashed(corner, at, width=0.3)
+                far = (e0 if _v2_len(_v2_sub(e1, raw_c)) > _v2_len(_v2_sub(e0, raw_c))
+                       else e1)
+                d = _v2_sub(far, raw_c)
+                bl = _v2_len(d)
+                v = _v2_scale(d, 1.0 / bl) if bl > 1e-9 else (-u_out[1], u_out[0])
+                canvas.dashed(corner, _v2_add(corner, _v2_scale(v, leg)),
+                              width=0.3)
             elif cls in ("TEE", "OLET") and comp.centre_points:
                 # 与实线同款自然腿长（恒定示意尺寸）：原回退直接画 σ 缩
                 # 放真实几何，断点两侧压缩比 0.003~1.0 时虚线三通从不足
@@ -4063,8 +4074,6 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
         if _draw_symbol_2pt(canvas, comp.skey, sp0, sp1,
                             proj=proj, run3=run3, axis=axis_override,
                             wp=ep3[0].xyz if ep3 else None,
-                            drop_isolated=(cls == "REDUCER"
-                                           and not (b1s or b2s)),
                             bore_ratio=bore_ratio,
                             proportional=proj.proportional,
                             dashed=cont_copy,
@@ -4735,7 +4744,7 @@ def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,
                      proj: "Projector | None" = None,
                      run3: tuple | None = None, wp: tuple | None = None,
                      axis: Vec2 | None = None,
-                     drop_isolated: bool = False,
+                     drop_isolated: bool = True,
                      width: float = 0.4,
                      height_mm: float = 4.5,
                      across: Vec2 | None = None,
@@ -4765,9 +4774,9 @@ def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,
     正算小端高度和偏心量，X 基始终沿主管轴，平齐底边保持平行。小端侧
     管线由 Projector.point_offsets 整体接到正算出口，不画折线连接。
     未查到符号或几何退化时返回 False，调用方走手写回退分支。
-    drop_isolated：剔除与任何其他腿不共端点的孤立腿——大小头的 tap 标记
-    线（支管接入位置指示，RE** 中部短竖线），PCF 无 BRANCH-POINT 时不画
-    （ISOGEN 同约定：真有支管接上才显示）。
+    drop_isolated：所有 skey 通用的 tap 指示线剔除——孤立腿（不与任何
+    腿共端点）中只剔竖直短杠（长 ≤250、中心在符号 x 中带），即 RE/RC/
+    II/NC 的中位短竖线；横线/斜线/长线/成组填充是符号本体笔画不剔。
     """
     try:
         from .asc_symbols import find_symbol_full
@@ -4877,10 +4886,16 @@ def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,
         x0 += p1[0] - ex[0]
         y0 += p1[1] - ex[1]
     if drop_isolated and len(sym) > 1:
-        # 孤立腿 = 与其他任何腿都不共端点的腿：轮廓腿围成闭环共端点，tap 标记线
-        # 浮在体内（端点落在轮廓边线内部）——按 ISOGEN 约定组件无 BRANCH-POINT 时不画
+        # 孤立腿里只剔「tap 指示线」：与任何腿不共端点，且竖直短杠
+        # （|dx|≈0、长 ≤250 符号单位）、中心位于符号 x 中带 15%~85%
+        # （RE/RC/II/NC 的中位短竖线，ISOGEN 约定真有支管接上才显示）。
+        # 横线/斜线/长线是符号本体笔画——NZFE 管口双长线、FLSW 平行杠、
+        # VG 闸阀 bowtie 交叉填充、CKXX 端部法兰杠、VYXX 对角线全保。
         def _near(p, q, tol=1.0):
             return abs(p[0] - q[0]) <= tol and abs(p[1] - q[1]) <= tol
+        xs = [p for s in sym for p in (s[0], s[2])]
+        xmin, xmax = min(xs), max(xs)
+        span = max(xmax - xmin, 1e-6)
         kept = []
         for i, s1 in enumerate(sym):
             a1, b1 = (s1[0], s1[1]), (s1[2], s1[3])
@@ -4892,6 +4907,15 @@ def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,
                 for j, s2 in enumerate(sym))
             if touches:
                 kept.append(s1)
+                continue
+            dx = abs(s1[2] - s1[0])
+            dy = abs(s1[3] - s1[1])
+            length = (dx * dx + dy * dy) ** 0.5
+            cx = (s1[0] + s1[2]) / 2
+            if (dx <= 1e-6 and 0 < length <= 250
+                    and 0.15 <= (cx - xmin) / span <= 0.85):
+                continue  # tap 指示线：不画
+            kept.append(s1)
         if kept:
             sym = kept
     draw = canvas.dashed if dashed else canvas.line

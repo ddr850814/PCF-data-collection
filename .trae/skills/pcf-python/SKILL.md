@@ -56,6 +56,7 @@ py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 - 管架选线：优先世界距离≈0（真立管线上）的管段再按页面距离——39021 管架曾对到邻跨接续短管画成斜线；候选集含弯头/三通腿
 - 管架 SKEY 语义出自 SystemMaterialData.xml Supports 段：01HG/空=承重、ANCH/GUID/SPRG/HANG；.ASC 方向模式（501 尾参）：0=顺管、2=UP/DOWN 翻转、3=三轴六向
 - 符号库优先（START→eps[0]、EXIT→eps[1] 双点仿射），手绘仅回退；SAFETY-DISC 归 GASKET 但必须画官方符号，仅普通垫片不画并父标；WT 支管台=主管中心→支管端对齐
+- drop_isolated 扩大到所有 skey（_draw_symbol_2pt 默认 True）：孤立腿（不与任何腿共端点）里只剔竖直短杠（长≤250 符号单位、中心在符号 x 中带 15%~85%）的 tap/接口指示线（RE/RC/II/NC 中位短竖线）；横线/斜线/长线是符号本体笔画不剔——NZFE 管口双长线、FLSW 平行杠、VG 闸阀 bowtie 交叉填充（只剔其中心竖线 1 条）、CK 端部法兰杠、VY 对角线。全语料孤立腿扫描 10 个 skey 甄别定稿：曾试「孤立腿全剔」误伤 32225 闸阀实线 269→259（VG 交叉 10 条被剔）、BR4R 798→795（NZFE/FLSW），收紧后 32225 只少 1 段、BR4R 零差异
 - 法兰常误导出为 COUPLING，派发兼看 description，BOM 只用 classify()
 - 阀柄独立 skey（01SP/03SP/04SP/10SP）已归一 START=(0,0)，+X 旋到 SPINDLE-DIRECTION 投影、+Y 旋到轮盘平面内管轴方向投影（臂顺管：立管阀臂竖直、平管阀臂顺管；operator 三元组）
 
@@ -92,7 +93,7 @@ py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 - 连接簇整体归页（网格回退路径）：实际相接的组件簇（容差桶+3×3×3 邻域聚类，簇=共享一个连接点的组件集合，非传递闭包）联合盒装得进一格时整簇归联合盒中心所在格；装不下的大簇保持盒中心归格由切管+接续处理。一件组件常属多个簇（弯头/直管两端各接一串），多簇争抢按"移动成本"（需改变盒中心归属的成员数）升序归页且归页即锁定，后续簇 target 与锁定成员冲突整簇跳过——无锁定时后处理簇会把已归页成员拉走（BR3R-30001 立管盒中心距行界 0.15mm 落错格；弯头 68 被含长管 70 的簇以 0.13mm 擦边 target 拉回邻页）
 - junction 检测：同簇成员 presence 集不相交的对两侧页各挂接续（pipe_idx=-1），dedupe key=(cell_me, cell_ot, round4 断点)——同点接多件时文字相同，重复挂只叠盒子
 - 管架/流向箭头等无连接端点标注件（SUPPORT/FLOW-ARROW）归页跟随最近直管轴的已归格组件（_move_supports：CO-ORDS 投影 clamp 最近轴），并同步挪入该页 comp_ids——page_deltas 点位注册须与 page_of 同源，异源时 REG MISS 回退错位；盒中心独立归格曾致图外漂浮（CWS-30002 SHT2 管架8/9、SHT6 箭头）
-- 幻影件形态定稿：变径管 EXIT 对齐断点（anchor_exit——START 锚定符号主体越断点压接缝内侧实线、大端贴缝 BR3S-30001）并 drop_isolated 剔除符号中部 tap 短线；三通/支管台按实线同款自然腿长 6.75mm 恒定绘制、中心锚断点外侧一腿长（σ 缩放真实几何随断点压缩比漂移 0.7~248mm；TE**/EL** 库缺符号，幻影管件从不命中符号库）
+- 幻影件形态定稿：变径管 EXIT 对齐断点（anchor_exit——START 锚定符号主体越断点压接缝内侧实线、大端贴缝 BR3S-30001）并 drop_isolated 剔除符号中部 tap 短线；三通/支管台/弯头按实线同款自然腿长 6.75mm 恒定绘制、中心锚断点外侧一腿长（σ 缩放真实几何随断点压缩比漂移 0.7~248mm；TE**/EL** 库缺符号，幻影管件从不命中符号库）；弯头恒定腿长=corner 锚断点外侧一腿长、朝断点腿精确落断点、出口腿保真实投影方向（pmap σ 缩放曾致虚线弯头忽大忽小）
 - 幻影对侧断点（_draw_phantom_mate）用 σ 局部压缩比锚定：σ=|page(inboard)-at|/|raw(inboard)-base_raw|，幻影所有点 at+(raw-base_raw)·σ，绕过 offset_nearest 回退——否则接图线歪斜
 - junction tag 无 CONNECTION-REFERENCE 时冠 "SEE ISO"；跨页断开后尺寸链穿过管件延伸到对侧，尺寸值变化属预期（如 1328 变 1433=底到总管中心线，1328 仍在切割表作下料长）
 
