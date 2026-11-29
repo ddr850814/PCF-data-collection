@@ -6326,6 +6326,10 @@ def _draw_callouts(canvas: _Canvas, proj: Projector, comps, anchors, bom_rows,
     for idx, (comp, _ref) in enumerate(comps):
         if idx not in anchors or classify(comp.type, comp.skey) != "PIPE":
             continue
+        # 对侧边界虚线副本（CONTINUATION/EXCLUDE）不在 BOM/切割表：同料号键
+        # 会命中实管行，给它标项号等于虚线管假记料（BR3S-30001 虚线上标 3）
+        if comp.is_continuation_copy() or comp.material_excluded():
+            continue
         row = bom_rows.get(_bom_key(comp))
         label = str(row["item"]) if row else pipe_labels.get(idx)
         if not label:
