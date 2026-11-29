@@ -3901,7 +3901,10 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                     ecc_dir = _v2_sub(pb, pa)
         op_kw = {}
         if cls == "VALVE":
-            # 阀柄：映射表查柄 skey，SPINDLE-DIRECTION 投影成页面方向
+            # 阀柄：映射表查柄 skey，SPINDLE-DIRECTION 投影成页面方向。第二线
+            # （手轮横杆）取轮盘平面内"管轴"的投影——阀杆垂直于管线，管轴天然
+            # 落在轮盘平面内：立管阀臂竖直、平管阀臂顺管，两线不再页面刚性
+            # 垂直；管轴与杆平行等退化回退世界竖直滚转，竖杆再回退刚性垂直。
             op_skey = _valve_operator_skey(comp.skey)
             sd3 = _FLAT_DIRECTIONS.get(
                 (comp.get("SPINDLE-DIRECTION") or "").strip().upper())
@@ -3913,8 +3916,44 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                 dv = _v2_sub(pb, pa)
                 ln3 = _v2_len(dv)
                 if ln3 > 1e-9:
-                    op_kw["operator"] = (op_skey,
-                                         (dv[0] / ln3, dv[1] / ln3))
+                    ex = (dv[0] / ln3, dv[1] / ln3)
+                    ey = None
+                    r3 = tuple(ep3[-1].xyz[i] - c3[i] for i in range(3))
+                    rl = math.sqrt(r3[0] ** 2 + r3[1] ** 2 + r3[2] ** 2)
+                    if rl > 1e-9:
+                        r3 = (r3[0] / rl, r3[1] / rl, r3[2] / rl)
+                        dt = (r3[0] * sd3[0] + r3[1] * sd3[1]
+                              + r3[2] * sd3[2])
+                        w3 = (r3[0] - dt * sd3[0], r3[1] - dt * sd3[1],
+                              r3[2] - dt * sd3[2])
+                        lnw = math.sqrt(
+                            w3[0] ** 2 + w3[1] ** 2 + w3[2] ** 2)
+                        if lnw > 1e-9:
+                            pw = proj.page(
+                                tuple(c3[i] + w3[i] / lnw for i in range(3)),
+                                apply_offset=False)
+                            dw = _v2_sub(pw, pa)
+                            lw = _v2_len(dw)
+                            if lw > 1e-9:
+                                ey = (dw[0] / lw, dw[1] / lw)
+                                # 臂朝页面上方（水平时朝左），方向定则
+                                if ey[1] > 1e-9 or (abs(ey[1]) <= 1e-9
+                                                    and ey[0] > 0):
+                                    ey = (-ey[0], -ey[1])
+                    if ey is None:
+                        if abs(sd3[2]) > 0.999:
+                            ey = (ex[1], -ex[0])
+                        else:
+                            w3 = (-sd3[0] * sd3[2], -sd3[1] * sd3[2],
+                                  1.0 - sd3[2] ** 2)
+                            pw = proj.page(
+                                tuple(c3[i] + w3[i] for i in range(3)),
+                                apply_offset=False)
+                            dw = _v2_sub(pw, pa)
+                            lnw = _v2_len(dw)
+                            ey = ((dw[0] / lnw, dw[1] / lnw) if lnw > 1e-9
+                                  else (ex[1], -ex[0]))
+                    op_kw["operator"] = (op_skey, ex, ey)
         prop_kw = {}
         if proj.proportional:
             # 按比例模式才需要生长空间（示意模式符号恒等比不生长）
@@ -4613,7 +4652,7 @@ def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,
                      no_grow: bool = False,
                      ecc_dir: Vec2 | None = None,
                      width_mm: float | None = None,
-                     operator: tuple[str, Vec2] | None = None) -> bool:
+                     operator: tuple[str, Vec2, Vec2] | None = None) -> bool:
     """SKEY 符号库双接点对齐绘制（ASC 优先 → skeys.json 官方库）。
 
     两种出图模式（proportional）：按比例=True 时符号铺满实际端距——
@@ -4766,14 +4805,16 @@ def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,
         # 阀柄叠加：柄是独立 skey 的符号（01SP=T 形柄、03SP=杠杆、04SP=手轮、
         # 10SP=疏水器浮子…，独立块见 ALIAS.asc 的 N**SP），厂商坐标系以阀中心
         # 连接点为 START、阀杆沿符号 +X 伸出；已归一到 START=(0,0)，锚到阀中心
-        # 连接点、+X 旋到 SPINDLE-DIRECTION 图面投影，缩放沿用阀体高度标尺 sy。
-        op_skey, sp2 = operator
+        # 连接点、+X 旋到 SPINDLE-DIRECTION 图面投影，+Y 旋到轮盘平面内管轴
+        # 方向的投影（臂顺管：立管阀臂竖直、平管阀臂顺管），缩放沿用阀体高度
+        # 标尺 sy。
+        op_skey, sp2, spy = operator
         from .asc_symbols import find_symbol_full
         op_sym = find_symbol_full(op_skey)[0] if op_skey else None
         dl = (sp2[0] * sp2[0] + sp2[1] * sp2[1]) ** 0.5
         if op_sym and dl > 1e-9:
             ex = (sp2[0] / dl, sp2[1] / dl)          # 符号 +X=阀杆伸出方向
-            ey = (ex[1], -ex[0])
+            ey = spy                                  # 符号 +Y=轮盘竖直方向投影
             anchor = (x0 + stop[0] / 2.0 * bx[0],
                       y0 + stop[0] / 2.0 * bx[1])    # 阀中心连接点
             for x1, y1, x2, y2 in op_sym:

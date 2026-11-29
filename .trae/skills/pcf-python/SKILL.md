@@ -57,7 +57,7 @@ py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 - 管架 SKEY 语义出自 SystemMaterialData.xml Supports 段：01HG/空=承重、ANCH/GUID/SPRG/HANG；.ASC 方向模式（501 尾参）：0=顺管、2=UP/DOWN 翻转、3=三轴六向
 - 符号库优先（START→eps[0]、EXIT→eps[1] 双点仿射），手绘仅回退；SAFETY-DISC 归 GASKET 但必须画官方符号，仅普通垫片不画并父标；WT 支管台=主管中心→支管端对齐
 - 法兰常误导出为 COUPLING，派发兼看 description，BOM 只用 classify()
-- 阀柄独立 skey（01SP/03SP/04SP/10SP）已归一 START=(0,0)，+X 旋到 SPINDLE-DIRECTION 投影、沿用阀体 sy
+- 阀柄独立 skey（01SP/03SP/04SP/10SP）已归一 START=(0,0)，+X 旋到 SPINDLE-DIRECTION 投影、+Y 旋到轮盘平面内管轴方向投影（臂顺管：立管阀臂竖直、平管阀臂顺管；operator 三元组）
 
 ### 宽度体系
 - 按比例图：孔径正比 2·_bore_half_w，法兰类×B16.5 突面比（1/2"≈1.64→24"≈1.14，C150 全表 21 档最小二乘拟合偏差≤0.05≈0.15mm；锚点 2"→1.53、6"→1.28、12"→1.18）
