@@ -1039,8 +1039,10 @@ class _Canvas:
             self.pdf.set_dash_pattern(dash=dash, gap=dash * 0.8)
             self.pdf.line(a[0], a[1], b[0], b[1])
         if record:
-            # 虚线也是可见几何：单独登记供变径标签评分重罚；气泡等其余
-            # 标注评分只看 segments（气泡带引线可移远，不必重罚）
+            # 双登记：segments 供 place_label/尺寸等通用评分看见虚线（否则
+            # 接图盒子落虚线上白底盖线——34a6404 单集曾致回归）；dashed_
+            # segments 供变径标签 OBB 评分重罚 25（接图指示压上必躲）
+            self.segments.append((a, b))
             self.dashed_segments.append((a, b))
 
     def polyline(self, pts: list[Vec2], width: float = 0.4, close: bool = False,
@@ -1817,6 +1819,9 @@ def _render_document(
     instrument_tags: list[tuple[Vec2, Component]] = []
     # 变径「大X小」就地标签同链收集：标注链最末统一避让放置
     bore_tags: list[tuple[Vec2, Vec2, str, float]] = []
+    # 接图/终点坐标盒子（tags, 锚点, 文字行, 图心）同链收集：延后到
+    # 全部幻影/示意虚线画完后统一 place（见 flush 处注释）
+    junction_boxes: list[tuple[tuple[str, ...], Vec2, list[str], Vec2]] = []
     for idx, (comp, ref) in enumerate(comps):
         # 语义标签：直管段按管线号（拆图/分图按 run 定位），其余元件按
         # UCI（缺省退回序号）。PDF 出图后端原样忽略。
@@ -1912,10 +1917,10 @@ def _render_document(
         with canvas.tagged("cont", cont.reference):
             if _junction_kind(doc, cont, options) == "line":
                 _draw_line_tie_in(canvas, projector, cont, doc, options,
-                                  draw_centre)
+                                  draw_centre, junction_boxes)
             else:
                 _draw_continuation(canvas, projector, cont, doc, options,
-                                   draw_centre)
+                                   draw_centre, junction_boxes)
                 _draw_phantom_mate(canvas, projector, doc, cont, options)
         drawn_continuations.append(cont)
         if not cont.resolved:
@@ -1934,9 +1939,17 @@ def _render_document(
         if any(geometry.dist(point, c.point) <= tol_end
                for c in drawn_continuations):
             continue
-        with canvas.tagged("endpos", _coordinate_text(point, doc, options)):
-            _draw_end_position(canvas, projector, point, doc, options,
-                               draw_centre)
+        _draw_end_position(canvas, projector, point, doc, options,
+                           draw_centre, junction_boxes)
+
+    # ---- 接图/终点盒子延后统一放置 ------------------------------------------
+    # 时序盲区修复：同 cont 循环内盒子先 place、幻影/示意虚线后画，评分时
+    # 虚线不在集合里，盒子才"拉回来"压线（CWS-30002 19 处后画虚线穿盒实锤）。
+    # 此刻全部接图几何已登记 segments，place 评分看全；盒子框先入
+    # label_boxes，后续尺寸/球标/仪表圈照旧避它（互避顺序不变）。
+    for tags, anchor, lines, dc in junction_boxes:
+        with canvas.tagged(*tags):
+            _place_box_callout(canvas, anchor, lines, dc)
 
     # ---- dimensions --------------------------------------------------------
     dimensions: list[Dimension] = []
@@ -2206,20 +2219,18 @@ def _coordinate_text(point: Vec3, doc: PcfDocument,
     return "  ".join(_coordinate_lines(point, doc, options))
 
 
-def _draw_continuation(canvas: _Canvas, proj: Projector, cont: Continuation,
-                       doc: PcfDocument, options: RenderOptions,
+def _place_box_callout(canvas: _Canvas, anchor: Vec2, lines: list[str],
                        draw_centre: Vec2) -> None:
-    """分图接续标记：SEE ISO 管线号/SHT/坐标文字块（仅分图型）。
+    """接图/终点坐标盒子盒体共通绘制：place 选位→白底框→文字→引线。
 
-    断口处不再画箭头/短管——虚线幻影接续线已表达方向与对侧内容。
+    三处盒体（分图接续/跨管线接点/END-POSITION）原是同款代码；抽出
+    供就地路径与主流程延后 flush 共用。
     """
-    at = proj.page(cont.point)
-    lines = _cont_callout_lines(doc, cont, options)
     canvas.pdf.set_font("Helvetica", size=_CONT_FONT)
     text_w = max(canvas.pdf.get_string_width(line) for line in lines)
     w = text_w + 2 * _CONT_PAD_MM
     h = len(lines) * _CONT_LINE_MM + 2 * _CONT_PAD_MM - (_CONT_LINE_MM - _CONT_CAP)
-    pos = canvas.place_label(at, w, h, draw_centre, min_leader=7.0,
+    pos = canvas.place_label(anchor, w, h, draw_centre, min_leader=7.0,
                              avoid_geometry=True, clearance=_CONT_CLEARANCE_MM)
 
     with canvas.pdf.local_context():
@@ -2230,9 +2241,27 @@ def _draw_continuation(canvas: _Canvas, proj: Projector, cont: Continuation,
     for n, line in enumerate(lines):
         canvas.text((pos[0], top + n * _CONT_LINE_MM), line, size=_CONT_FONT)
 
-    edge = _box_edge_toward(pos, at, w, h)
-    if _v2_len(_v2_sub(at, edge)) > 0.8:
-        canvas.line(edge, at, width=0.15)
+    edge = _box_edge_toward(pos, anchor, w, h)
+    if _v2_len(_v2_sub(anchor, edge)) > 0.8:
+        canvas.line(edge, anchor, width=0.15)
+
+
+def _draw_continuation(canvas: _Canvas, proj: Projector, cont: Continuation,
+                       doc: PcfDocument, options: RenderOptions,
+                       draw_centre: Vec2,
+                       junction_boxes: list | None = None) -> None:
+    """分图接续标记：SEE ISO 管线号/SHT/坐标文字块（仅分图型）。
+
+    断口处不再画箭头/短管——虚线幻影接续线已表达方向与对侧内容。
+    junction_boxes 传入时只收集不绘制：盒子延后到全部幻影/示意虚线
+    画完后统一 place（评分才看得见它们，见主流程 flush 处注释）。
+    """
+    at = proj.page(cont.point)
+    lines = _cont_callout_lines(doc, cont, options)
+    if junction_boxes is not None:
+        junction_boxes.append((("cont", cont.reference), at, lines, draw_centre))
+        return
+    _place_box_callout(canvas, at, lines, draw_centre)
 
 
 def _declared_end_positions(doc: PcfDocument) -> list[Vec3]:
@@ -2248,28 +2277,20 @@ def _declared_end_positions(doc: PcfDocument) -> list[Vec3]:
 
 def _draw_end_position(canvas: _Canvas, proj: Projector, point: Vec3,
                        doc: PcfDocument, options: RenderOptions,
-                       draw_centre: Vec2) -> None:
-    """终点坐标标注：白底坐标块 + 引线钉在声明点上，不画接续线。"""
+                       draw_centre: Vec2,
+                       junction_boxes: list | None = None) -> None:
+    """终点坐标标注：白底坐标块 + 引线钉在声明点上，不画接续线。
+
+    junction_boxes 传入时只收集不绘制（同 _draw_continuation）。
+    """
     at = proj.page(point)
     lines = _coordinate_lines(point, doc, options)
-    canvas.pdf.set_font("Helvetica", size=_CONT_FONT)
-    text_w = max(canvas.pdf.get_string_width(line) for line in lines)
-    w = text_w + 2 * _CONT_PAD_MM
-    h = len(lines) * _CONT_LINE_MM + 2 * _CONT_PAD_MM - (_CONT_LINE_MM - _CONT_CAP)
-    pos = canvas.place_label(at, w, h, draw_centre, min_leader=7.0,
-                             avoid_geometry=True, clearance=_CONT_CLEARANCE_MM)
-
-    with canvas.pdf.local_context():
-        canvas.pdf.set_fill_color(255, 255, 255)
-        canvas.pdf.set_line_width(0.3)
-        canvas.pdf.rect(pos[0] - w / 2, pos[1] - h / 2, w, h, style="DF")
-    top = pos[1] - h / 2 + _CONT_PAD_MM + _CONT_CAP
-    for n, line in enumerate(lines):
-        canvas.text((pos[0], top + n * _CONT_LINE_MM), line, size=_CONT_FONT)
-
-    edge = _box_edge_toward(pos, at, w, h)
-    if _v2_len(_v2_sub(at, edge)) > 0.8:
-        canvas.line(edge, at, width=0.15)
+    if junction_boxes is not None:
+        junction_boxes.append(
+            (("endpos", _coordinate_text(point, doc, options)),
+             at, lines, draw_centre))
+        return
+    _place_box_callout(canvas, at, lines, draw_centre)
 
 
 _PHANTOM_STUB_MM = 10.0   # 幻影直管虚线延伸段的图面长度上限
@@ -2601,13 +2622,16 @@ def _tie_in_geometry_present(doc: PcfDocument, cont: Continuation) -> bool:
 
 def _draw_line_tie_in(canvas: _Canvas, proj: Projector, cont: Continuation,
                       doc: PcfDocument, options: RenderOptions,
-                      draw_centre: Vec2) -> None:
+                      draw_centre: Vec2,
+                      junction_boxes: list | None = None) -> None:
     """跨管线延续：接点画虚线示意短管 + SEE ISO 对方线号文字。
 
     两条管线数据独立，对方管件一律不画——虚线沿本图管线在接点的
     逼近方向（inboard→接点，重合时用紧邻零件本体方向）延长，
     示意"线在那边继续"。接点上已有延续示意（双写副本/支管台/三通）
-    时省略短管，文字块直接锚在接点，避免与边界几何重复。"""
+    时省略短管，文字块直接锚在接点，避免与边界几何重复。
+    虚线短管就地先画；盒体 junction_boxes 传入时只收集不绘制（同
+    _draw_continuation，anchor 用短管端 tip）。"""
     at = proj.page(cont.point)
     if _tie_in_geometry_present(doc, cont):
         tip = at
@@ -2617,24 +2641,10 @@ def _draw_line_tie_in(canvas: _Canvas, proj: Projector, cont: Continuation,
         canvas.dashed(at, tip, width=0.35)
 
     lines = _cont_callout_lines(doc, cont, options)
-    canvas.pdf.set_font("Helvetica", size=_CONT_FONT)
-    text_w = max(canvas.pdf.get_string_width(line) for line in lines)
-    w = text_w + 2 * _CONT_PAD_MM
-    h = len(lines) * _CONT_LINE_MM + 2 * _CONT_PAD_MM - (_CONT_LINE_MM - _CONT_CAP)
-    pos = canvas.place_label(tip, w, h, draw_centre, min_leader=7.0,
-                             avoid_geometry=True, clearance=_CONT_CLEARANCE_MM)
-
-    with canvas.pdf.local_context():
-        canvas.pdf.set_fill_color(255, 255, 255)
-        canvas.pdf.set_line_width(0.3)
-        canvas.pdf.rect(pos[0] - w / 2, pos[1] - h / 2, w, h, style="DF")
-    top = pos[1] - h / 2 + _CONT_PAD_MM + _CONT_CAP
-    for n, line in enumerate(lines):
-        canvas.text((pos[0], top + n * _CONT_LINE_MM), line, size=_CONT_FONT)
-
-    edge = _box_edge_toward(pos, tip, w, h)
-    if _v2_len(_v2_sub(tip, edge)) > 0.8:
-        canvas.line(edge, tip, width=0.15)
+    if junction_boxes is not None:
+        junction_boxes.append((("cont", cont.reference), tip, lines, draw_centre))
+        return
+    _place_box_callout(canvas, tip, lines, draw_centre)
 
 
 # ---------------------------------------------------------------------------

@@ -66,6 +66,7 @@ py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 
 ### END-POSITION 与接图点
 - END-POSITION-OPEN/CLOSED 是文件声明的止点，置信高于连通图行走（模型内 field weld 两端容差内重合，否则 spool 边界无 landmark）；非盲信，经 _is_run_terminus()；END-CONNECTION-* 为跨管线接续跳过；接图点由 continuation 阶段画（图上要的是下一张图名）
+- 接图/终点盒子（_draw_continuation/_draw_line_tie_in/_draw_end_position 三处盒体共通 _place_box_callout）只收集进 junction_boxes，在全部幻影/示意虚线画完后（END-POSITION 循环后、尺寸前）统一 place——同 cont 循环内盒先 place、幻影后画的时序盲区曾致评分集合里没有后画虚线，盒子被迫"拉回来"压线（CWS-30002 19 处穿盒实锤，延后后归零）；盒子 flush 带 tagged 上下文保留场景分组；盒子框先入 label_boxes，尺寸/球标/仪表圈照旧后画避它，互避顺序不变
 
 ### 偏心变径
 - 不建弦 leg；轴向取邻接管段（大端优先小端兜底），绝不沿斜弦标注；warp 用区间保护（点对规则在有中间坐标时把偏心撑成折线撕掉小端）
