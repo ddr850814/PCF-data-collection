@@ -2429,8 +2429,13 @@ def _draw_phantom_mate(canvas: _Canvas, proj: Projector, doc: PcfDocument,
                 canvas.pdf.ellipse(at[0] - 0.7, at[1] - 0.7, 1.4, 1.4, style="D")
             continue
         if len(eps) >= 2:
-            # 幻影管件：SKEY 符号虚线，符号首点对齐断点（与设备管口
-            # 虚线画法同模式，法兰等符号按真实朝向落在幻影位置）
+            # 幻影管件：SKEY 符号虚线，接缝侧端面对齐断点（法兰等符号按
+            # 真实朝向落在幻影位置）。示意模式符号按自然长度从 START 锚
+            # 伸出，σ 压缩端距小于自然长度时符号会画过断点压到接缝内侧
+            # （BR3S-30001 SHT2 接缝变径管大端贴缝）——接缝侧是收笔端时
+            # 改锚收笔点，符号主体退到断点外侧。
+            near_last = (geometry.dist(eps[-1].xyz, at3)
+                         < geometry.dist(eps[0].xyz, at3))
             e0 = pmap(eps[0].xyz)
             e1 = pmap(eps[-1].xyz)
             u = _v2_norm(_v2_sub(e1, e0))
@@ -2441,7 +2446,8 @@ def _draw_phantom_mate(canvas: _Canvas, proj: Projector, doc: PcfDocument,
             if _draw_symbol_2pt(canvas, comp.skey, e0, e1, proj=proj,
                                 run3=run3, wp=at3, across=across,
                                 proportional=proj.proportional,
-                                width=0.3, dashed=True):
+                                width=0.3, dashed=True,
+                                anchor_exit=near_last):
                 continue
             # ASC 库缺符号时的手写虚线回退：弯头画两腿折线，三通/支管台
             # 画主管加支管腿，其余退化为两端虚线
@@ -4697,6 +4703,7 @@ def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,
                      no_grow: bool = False,
                      ecc_dir: Vec2 | None = None,
                      width_mm: float | None = None,
+                     anchor_exit: bool = False,
                      operator: tuple[str, Vec2, Vec2] | None = None) -> bool:
     """SKEY 符号库双接点对齐绘制（ASC 优先 → skeys.json 官方库）。
 
@@ -4816,6 +4823,15 @@ def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,
         ry = diff[1] - d * u[1]
         bx = (bx[0] + rx / span, bx[1] + ry / span)
     x0, y0 = p0
+    if anchor_exit and not proportional:
+        # 收笔点锚定（幻影件用）：整体平移让 EXIT（收笔接点）精确落 p1。
+        # 示意模式 START 锚 p0 沿轴伸出自然长度，端距被 σ 压缩到小于自然
+        # 长度时符号会画过断点；改锚收笔点后主体退到断点外侧，接缝侧
+        # 端面（收笔端）贴住断点。
+        ex = (x0 + stop[0] * bx[0] + stop[1] * by[0],
+              y0 + stop[0] * bx[1] + stop[1] * by[1])
+        x0 += p1[0] - ex[0]
+        y0 += p1[1] - ex[1]
     if drop_isolated and len(sym) > 1:
         # 孤立腿 = 与其他任何腿都不共端点的腿：轮廓腿围成闭环共端点，tap 标记线
         # 浮在体内（端点落在轮廓边线内部）——按 ISOGEN 约定组件无 BRANCH-POINT 时不画
