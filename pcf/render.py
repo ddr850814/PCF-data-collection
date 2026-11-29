@@ -2447,7 +2447,10 @@ def _draw_phantom_mate(canvas: _Canvas, proj: Projector, doc: PcfDocument,
                                 run3=run3, wp=at3, across=across,
                                 proportional=proj.proportional,
                                 width=0.3, dashed=True,
-                                anchor_exit=near_last):
+                                anchor_exit=near_last,
+                                drop_isolated=(cls == "REDUCER"
+                                               and not (comp.branch1_points
+                                                        or comp.branch2_points))):
                 continue
             # ASC 库缺符号时的手写虚线回退：弯头画两腿折线，三通/支管台
             # 画主管加支管腿，其余退化为两端虚线
