@@ -1808,6 +1808,8 @@ def _render_document(
     olet_branch_conn = _olet_branch_connected(doc)
     flange_bar_mm = max(1.0, options.flange_bar_mm)
     anchors: dict[int, Vec2] = {}
+    # 仪表位号圈只在此收集，画在标注链最末（callouts 之后）统一放置
+    instrument_tags: list[tuple[Vec2, Component]] = []
     for idx, (comp, ref) in enumerate(comps):
         # 语义标签：直管段按管线号（拆图/分图按 run 定位），其余元件按
         # UCI（缺省退回序号）。PDF 出图后端原样忽略。
@@ -1818,7 +1820,7 @@ def _render_document(
                 anchor = _draw_component(canvas, projector, comp, doc,
                                          flange_face_pts, flange_bar_mm,
                                          olet_header_pts, olet_branch_conn,
-                                         reducer_runs)
+                                         reducer_runs, instrument_tags)
         except Exception as exc:  # defensive: a bad record must not kill the sheet
             warnings.append(f"component {idx} ({comp.type}): not drawn ({exc})")
             anchor = None
@@ -1966,6 +1968,13 @@ def _render_document(
                                   every_instance=options.balloon_every_instance,
                                   weld_dots=weld_dots,
                                   tolerance=geometry.model_tolerance(doc) * 4)
+
+    # 仪表位号圈统一延后放置（标注链最末，先于图框家具）：尺寸线/球标
+    # 引线/接图虚线都已登记 segments 或 label_boxes，place_label 避让
+    # 可见完整标注几何——随件绘制时只看得见文档序在前的线段，圈会叠上
+    # 画在其后的阀体；尺寸线与球标引线也不避让已放圈，故须放最后
+    for tag_anchor, tag_comp in instrument_tags:
+        _draw_instrument_tag(canvas, tag_anchor, tag_comp)
 
     # ---- furniture ----------------------------------------------------------
     # 预览模式仍画北向标/注释/NTS 戳（图面内容），只跳过图框/BOM/切割表/标题栏
@@ -3853,6 +3862,7 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                     olet_header_pts: dict[int, tuple[Vec3, Vec3, float]] | None = None,
                     olet_branch_connected: set[int] | None = None,
                     reducer_runs: dict[int, tuple[Vec3, Vec3]] | None = None,
+                    instrument_tags: list | None = None,
                     ) -> Vec2 | None:
     cls = classify(comp.type, comp.skey)
     # 宽度体系按出图模式分开：按比例=孔径正比宽度 2·_bore_half_w(D)，法兰
@@ -4070,9 +4080,14 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                                    axis_override or _v2_sub(eps[1], eps[0]),
                                    tag)
             anchor = cps[0] if cps else _v2_mid(eps[0], eps[1])
-            # 仪表位号圈与手绘分支同一保证：符号库路径也要标
+            # 仪表位号圈与手绘分支同一保证：符号库路径也要标。延后到全部
+            # 组件画完统一放置——随件绘制时避让只看得见文档序在前的线段，
+            # XV 阀本体常在其后才画（输入为空，圈叠上阀体）。
             if cls == "INSTRUMENT" and not cont_copy:
-                _draw_instrument_tag(canvas, anchor, comp)
+                if instrument_tags is None:
+                    _draw_instrument_tag(canvas, anchor, comp)
+                else:
+                    instrument_tags.append((anchor, comp))
             return anchor
 
     face_pt = (flange_face_pts or {}).get(id(comp))
@@ -4377,9 +4392,12 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
             canvas.circle(cos[0], 1.6, width=0.3)
             anchor = cos[0]
         # 仪表位号圆圈：圈内写 TAG 文本（$ 拆行），幻影对侧副本不标
-        # （那是邻图实体的虚线示意）
+        # （那是邻图实体的虚线示意）；延后放置理由同符号库路径
         if cls == "INSTRUMENT" and anchor is not None and not cont_copy:
-            _draw_instrument_tag(canvas, anchor, comp)
+            if instrument_tags is None:
+                _draw_instrument_tag(canvas, anchor, comp)
+            else:
+                instrument_tags.append((anchor, comp))
         return anchor
 
     elif cls == "BOLT":
