@@ -1985,21 +1985,43 @@ def _render_document(
                         if _ecc_same_face(face, end):
                             ecc_alias[end_key(end)] = end_key(face)
         chain_dirs: dict[tuple, Vec2] = {}
+
+        def canon(k: tuple) -> tuple:
+            return ecc_alias.get(k, k)
+
+        # outside 短跨文本站位（用户定稿 2026-12）：预扫描端点共享——
+        # 经偏心别名归一后被 ≥2 档共享的端与邻档连接，不再是本档的
+        # "起点/末端"。按实际自由端站位：a 端自由站 a 端（near）；a 端
+        # 被接、b 端自由站 b 端（far）；两端都被接站中点外侧引线（mid，
+        # 不占任何一端——连续链中间档惯例）。只影响 outside 形式，inline/
+        # leader 文本本就嵌线中点不站端。文本位置不进偏移侧评分。
+        end_use: dict[tuple, int] = {}
+        for d in draw_dims:
+            for k in (canon(end_key(d.p_from)), canon(end_key(d.p_to))):
+                end_use[k] = end_use.get(k, 0) + 1
+
         for dim in _chain_reducer_groups(draw_dims):
             kf, kt = end_key(dim.p_from), end_key(dim.p_to)
+            ckf, ckt = canon(kf), canon(kt)
             prefer = (chain_dirs.get(kf)
-                      or chain_dirs.get(ecc_alias.get(kf, kf))
+                      or chain_dirs.get(ckf)
                       or chain_dirs.get(kt)
-                      or chain_dirs.get(ecc_alias.get(kt, kt)))
+                      or chain_dirs.get(ckt))
+            free_from = end_use.get(ckf, 0) <= 1
+            free_to = end_use.get(ckt, 0) <= 1
+            text_pos = ("near" if free_from
+                        else ("far" if free_to else "mid"))
             ok, direction = _draw_dimension(canvas, projector, dim,
                                             doc.units_coords, draw_centre,
-                                            prefer=prefer)
+                                            prefer=prefer,
+                                            text_pos=text_pos)
             if not ok:
                 warnings.append(
                     f"dimension {dim.landmark_from} -> {dim.landmark_to} "
                     f"({dim.computed_text(doc.units_coords)}) too small to draw "
                     f"-- it is in the sidecar but not on the sheet")
-            elif direction is not None:
+                continue
+            if direction is not None:
                 chain_dirs.setdefault(kf, direction)
                 chain_dirs.setdefault(kt, direction)
 
@@ -5614,7 +5636,7 @@ def _skew_text_box(baseline: Vec2, width: float, cap: float, along: Vec2,
 
 def _plan_dim_geometry(canvas: _Canvas, a: Vec2, b: Vec2, direction: Vec2,
                        offset_mm: float, text: str, *,
-                       text_far: bool = False,
+                       text_pos: str = "near",
                        gap_shift: float = 0.0) -> dict:
     """Geometry for one dimension pushed off the measured segment along
     ``direction`` (a projected world-axis unit vector).
@@ -5667,10 +5689,14 @@ def _plan_dim_geometry(canvas: _Canvas, a: Vec2, b: Vec2, direction: Vec2,
         if span > 0.25:
             segs.append((da, db))
         arrows = [(da, back), (db, axis)]
-        # 短跨（outside）文本默认站 a 端尾线外；a 端是共享端时文本倒灌进
-        # 前档跨内压住前档文本（124|127：两框同点）。text_far 把文本换到
-        # b 端尾线外——各档文本都在自己跨的前方，链条永不叠字。
-        leader = tail_b if text_far else tail_a
+        # 短跨（outside）文本站哪里看链上端点的实际自由端（用户定稿
+        # 2026-12）：被邻档连接的端不再是本档"起点/末端"。near 站 a 端
+        # 尾线外（a 端自由）；far 站 b 端尾线外（a 端被接、b 端自由）；
+        # mid 站中点外侧引线（两端都被接，不占任何一端）。
+        if text_pos == "mid":
+            leader = mid
+        else:
+            leader = tail_b if text_pos == "far" else tail_a
         centre = _v2_add(leader, stand_off)
     elif span >= tw + 2 * (_ARROW_MM * 1.6 + _DIM_TEXT_GAP_MM):
         style = "inline"
@@ -5695,7 +5721,7 @@ def _plan_dim_geometry(canvas: _Canvas, a: Vec2, b: Vec2, direction: Vec2,
             "segs": segs, "arrows": arrows, "leader": leader,
             "text_centre": centre, "baseline": baseline, "along": along,
             "up": up, "text": text, "text_box": text_box,
-            "direction": direction, "text_far": text_far}
+            "direction": direction, "text_pos": text_pos}
 
 
 def _dim_leader_edge(geom: dict) -> Vec2 | None:
@@ -5747,7 +5773,8 @@ def _score_dim_geometry(canvas: _Canvas, geom: dict, away: Vec2, *,
 def _plan_best_dim(canvas: _Canvas, proj: Projector, p3a: Vec3, p3b: Vec3,
                    text: str, offset_mm: float, span_axes: list[int],
                    draw_centre: Vec2, *, coaxial: bool = False,
-                   prefer: Vec2 | None = None) -> tuple[dict | None, float]:
+                   prefer: Vec2 | None = None,
+                   text_pos: str = "near") -> tuple[dict | None, float]:
     """Best-scoring placement for a dimension between two 3D points.
 
     Offset candidates are the world axes NOT spanned by the measured
@@ -5759,6 +5786,12 @@ def _plan_best_dim(canvas: _Canvas, proj: Projector, p3a: Vec3, p3b: Vec3,
     "推向图面开阔侧"的 ±0.5 偏好、让共享端点的档落在同一条 offset 直线
     上（用户定稿：变径处链条分档、标注保持连续），但压不过任何实碰撞
     （延伸线近邻 +1.0 起步）。
+
+    ``text_pos``：outside 短跨文本站位——near 站 a 端尾线外（默认）、
+    far 站 b 端尾线外（a 端被接、b 端自由）、mid 站中点外侧引线（两端
+    都被接，不占任何一端）；判定用链上端点的实际自由端，见调用循环。
+    文本位置不参与偏移侧评分（会级联翻链），只随候选一同建形，硬碰撞
+    仍由 _chain_text_alt 换位。
     """
     a, b = proj.page(p3a, snap_nearest=True), proj.page(p3b, snap_nearest=True)
     if coaxial:
@@ -5789,7 +5822,8 @@ def _plan_best_dim(canvas: _Canvas, proj: Projector, p3a: Vec3, p3b: Vec3,
     away = _v2_norm(_v2_sub(_v2_mid(a, b), draw_centre))
     best, best_score = None, 0.0
     for direction in cands:
-        geom = _plan_dim_geometry(canvas, a, b, direction, offset_mm, text)
+        geom = _plan_dim_geometry(canvas, a, b, direction, offset_mm, text,
+                                  text_pos=text_pos)
         # 链连续命中：与相邻档同侧——延伸线重叠是正确图面（一根延伸线
         # 两档共用），豁免其碰撞。
         hit = prefer is not None and direction[0] * prefer[0] + direction[1] * prefer[1] > 0.99
@@ -5819,8 +5853,9 @@ def _chain_text_alt(canvas: _Canvas, geom: dict, text: str, a: Vec2, b: Vec2,
                     direction: Vec2, offset_mm: float) -> dict | None:
     """链档文本硬碰撞时的同线换位（不动尺寸线本体，共线不受影响）。
 
-    outside：短跨文本默认站 a 端尾线外，a 端是共享端时文本倒灌进前档
-    跨内压住前档文本（124|127 两框同点）——换到另一端尾线外。
+    outside：near/far 互换（落到空的尾线端）；mid（两端都被接站中点）
+    被撞时先沿轴滑一个文本宽（引线斜连中点，仍不占任何一端——31051 的
+    907|106 两个 mid 同线互撞），滑不动再依次退 far、near 兜底。
     leader：文本由引线连回线中点，中点处被邻档文本占住时沿轴滑一个
     文本宽，引线自然拉长（39003 的 229 与变径档 140 的文本同点互压）。
     inline：文本嵌线内缺口中点，被引线等穿线时缺口沿轴滑一个文本宽
@@ -5829,10 +5864,27 @@ def _chain_text_alt(canvas: _Canvas, geom: dict, text: str, a: Vec2, b: Vec2,
     canvas.pdf.set_font("Helvetica", size=_DIM_FONT)
     tw = canvas.pdf.get_string_width(text)
     if geom["style"] == "outside":
-        alt = _plan_dim_geometry(canvas, a, b, direction, offset_mm, text,
-                                 text_far=not geom["text_far"])
-        if not _dim_text_blocked(canvas, alt["text_box"]):
-            return alt
+        cands: list[dict] = []
+        if geom["text_pos"] == "mid":
+            for sign in (1.0, -1.0):
+                alt = dict(geom)
+                centre = _v2_add(geom["text_centre"],
+                                 _v2_scale(geom["axis"], sign * (tw + 2.5)))
+                alt["text_centre"] = centre
+                alt["baseline"] = _v2_sub(
+                    centre, _v2_scale(geom["up"], _DIM_CAP / 2))
+                alt["text_box"] = _skew_text_box(alt["baseline"], tw,
+                                                 _DIM_CAP, geom["along"],
+                                                 geom["up"])
+                cands.append(alt)
+        pos = {"near": ["far"], "far": ["near"],
+               "mid": ["far", "near"]}[geom["text_pos"]]
+        cands.extend(_plan_dim_geometry(canvas, a, b, direction, offset_mm,
+                                        text, text_pos=p)
+                     for p in pos)
+        for alt in cands:
+            if not _dim_text_blocked(canvas, alt["text_box"]):
+                return alt
         return None
     if geom["style"] == "leader":
         for sign in (1.0, -1.0):
@@ -6318,7 +6370,8 @@ def _draw_support_symbol(canvas: _Canvas, at: Vec2, comp,
 
 def _draw_dimension(canvas: _Canvas, proj: Projector, dim: Dimension,
                     units_coords: str, draw_centre: Vec2, *,
-                    prefer: Vec2 | None = None) -> tuple[bool, Vec2 | None]:
+                    prefer: Vec2 | None = None,
+                    text_pos: str = "near") -> tuple[bool, Vec2 | None]:
     """Draw one dimension. False when it was inferred but could not be drawn.
 
     A dropped dimension used to be a bare `return`. It still went into
@@ -6329,7 +6382,8 @@ def _draw_dimension(canvas: _Canvas, proj: Projector, dim: Dimension,
     返回 (是否画出, 实际选用的偏移方向)：偏移盒档无单一方向，返回 None。
     调用循环把方向注册到共享端点上，相邻档继承同一方向——链条在图面上
     是连续的一串（用户定稿：变径处链条分档、标注保持连续），而不是逐档
-    各自选边。
+    各自选边。``text_pos``：outside 短跨文本站位（near/far/mid），见
+    _plan_best_dim。
     """
     delta = tuple(t - f for f, t in zip(dim.p_from, dim.p_to))
     span_axes = _span_axes(proj, dim.p_from, delta,
@@ -6347,7 +6401,8 @@ def _draw_dimension(canvas: _Canvas, proj: Projector, dim: Dimension,
     geom, _ = _plan_best_dim(canvas, proj, dim.p_from, dim.p_to,
                              dim.computed_text(units_coords),
                              offset_mm, span_axes, draw_centre,
-                             coaxial=dim.coaxial, prefer=prefer)
+                             coaxial=dim.coaxial, prefer=prefer,
+                             text_pos=text_pos)
     if geom is None:
         return False, None   # both ends project to the same page point
     _render_dim(canvas, geom)
