@@ -114,10 +114,6 @@ class _Landmark:
     point: Vec3
     name: str
     rank: int   # lower rank wins when landmarks coincide or crowd
-    # id() of the owning component, when it has one: a component contributing
-    # *two* landmarks (only reducers) must never be dimensioned across itself --
-    # that is its catalogue length, so the chain walk refuses a same-owner pair.
-    owner: int | None = None
 
 
 def _collect_landmarks(doc: PcfDocument) -> list[_Landmark]:
@@ -128,21 +124,20 @@ def _collect_landmarks(doc: PcfDocument) -> list[_Landmark]:
 
     landmarks: list[_Landmark] = []
 
-    def add(point: Vec3, name: str, rank: int, owner: int | None = None) -> None:
+    def add(point: Vec3, name: str, rank: int) -> None:
         for existing in landmarks:
             if geometry.dist(existing.point, point) <= tol * 4:
                 if rank < existing.rank:
                     existing.name = name
                     existing.rank = rank
-                    existing.owner = owner
                 return
-        landmarks.append(_Landmark(point=point, name=name, rank=rank, owner=owner))
+        landmarks.append(_Landmark(point=point, name=name, rank=rank))
 
     # -- pass 1: the points a fitter lays out to ---------------------------
     speaks_for_itself: set[int] = set()
     for idx, comp in enumerate(comps):
         for point, name, rank in _own_landmarks(comp, comps, graph, idx, tol):
-            add(point, name, rank, owner=id(comp))
+            add(point, name, rank)
             speaks_for_itself.add(id(comp))
 
     # -- pass 2: genuinely open ends, only where nothing better exists -----
@@ -530,7 +525,9 @@ def _leg_segments(comp: Component) -> list[tuple[Vec3, Vec3]]:
             comp.type, comp.description, comp.skey):
         # 偏心变径不建弦 leg：两端在平行中心线上，弦是斜线而非管线走的线
         # （与弯头不建弦同理），偏心端点会挂上斜弦配出倾斜尺寸。两端各自落
-        # 在相邻管段的 leg 上，本体长度由 _reducer_body_dimensions 沿主管轴标注。
+        # 在相邻管段的 leg 上；偏心量小于 off_tol 时两腿在容差内合并，链
+        # 直接把 RED LG→RED SM 标为链档，大偏心本体长度由
+        # _reducer_body_dimensions 沿主管轴补独立档。
         if (classify(comp.type, comp.skey) == "REDUCER"
                 and reducer_is_eccentric(comp.type, comp.skey)):
             return []
@@ -653,8 +650,6 @@ def infer_dimensions(doc: PcfDocument) -> list[Dimension]:
                       if lo - off_tol <= t <= hi + off_tol]
             chain = _thin_by_rank(window, min_span)
             for (_t1, lm1), (_t2, lm2) in zip(chain, chain[1:]):
-                if lm1.owner is not None and lm1.owner == lm2.owner:
-                    continue  # a component's own body length is a catalogue number
                 # 同轴化：端点取 leg 轴线上的垂足。偏心变径端点带横向偏心
                 # （小端中心线平移了半圈壁厚差），直接配对会让尺寸线倾斜、
                 # 渲染端多出 offset 盒——链式尺寸量的是沿线距离，端点应落在线上。
@@ -678,22 +673,21 @@ def infer_dimensions(doc: PcfDocument) -> list[Dimension]:
 def _reducer_body_dimensions(comps: list[Component], legs: list[_Leg],
                              dims: list[Dimension],
                              off_tol: float) -> list[Dimension]:
-    """The face-to-face length of every reducer, along the run.
+    """Axial face-to-face length of reducers the chain walk cannot reach.
 
-    The chain walk will not produce these. It refuses any pair of landmarks
-    sharing an ``owner`` -- a component's own body length is a catalogue
-    number, not something the shop lays out -- and that is the right rule for
-    a flange or a valve. A reducer is different: it is where the line changes
-    size, the fitter has to lay the change out, and on an eccentric reducer
-    the walk never even gets the chance, because the two ends sit on parallel
-    centrelines an inch apart and no single leg holds both.
+    用户定稿：变径体长是链上的一档——链走到变径处分档、标注保持连续。
+    链式行走先行：两端落在同一条 leg 上的变径（同心，或偏心量在 off_tol
+    内合并的小偏心）会配出 RED LG→RED SM 链档，其端点（垂足）与本函数的
+    big→far 重合、id 相同，被 seen 去重，这里自然跳过。只有链没标出的
+    才兜底：两端分属平行中心线的**大偏心**，以及 RED LG 被近旁 rank-0
+    中心按 min_span 规则顶替的变径（2105-WT-32054，RED LG 距 BRANCH CL
+    142mm < min_span 340mm，链把小端直接配到支管中心线）。
 
     The dimension is **axial**: from the large face to the small face
-    *projected onto the run*, which is the longest of the two legs an
-    eccentric reducer's ends make and the number a fitter measures. The
-    diagonal between the faces is neither. The run direction comes from a leg
-    through the large end that is not the reducer's own chord -- on a
-    concentric reducer no such leg exists and the chord is the axis anyway.
+    *projected onto the run*, the number a fitter measures. The diagonal
+    between the faces is neither. The run direction comes from a leg through
+    either end that is not the reducer's own chord -- the adjacent pipe axis,
+    never the slanted line the eccentric offset would draw.
 
     No ``min_span`` floor: a reducer body is short by nature and would fail
     it on any sheet of a decent size. The renderer still declines to draw a
@@ -713,8 +707,8 @@ def _reducer_body_dimensions(comps: list[Component], legs: list[_Leg],
             continue
         chord = geometry.normalize(delta)
         # 轴向取邻接管段：大端优先，无则取小端（客侧副本变径大端悬空，而两侧
-        # 中心线平行，小端管段同样给出主管轴）。拿不到才回退弦线本身——同心
-        # 变径弦即轴，偏心变径两腿至少一端有管。绝不沿斜弦标注：那不是同轴尺寸。
+        # 中心线平行，小端管段同样给出主管轴）；大偏心两腿至少一端有管。绝不
+        # 沿斜弦标注：那不是同轴尺寸。
         axis = chord
         for want in (big, small):
             hit = next((leg.unit for leg in legs

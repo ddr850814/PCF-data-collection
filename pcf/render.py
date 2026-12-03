@@ -1962,15 +1962,25 @@ def _render_document(
         dimensions = infer_dimensions(doc)
         if options.dims_sidecar:
             dimensions = merge_with_sidecar(dimensions, load_sidecar(options.dims_sidecar))
+        # 链连续：共享端点的相邻档继承同一偏移方向（_plan_best_dim 对该
+        # 方向的候选减分），链条沿一条 offset 直线连续分档，不逐档各自选边。
+        chain_dirs: dict[tuple, Vec2] = {}
         for dim in dimensions:
             if dim.suppressed:
                 continue
-            if not _draw_dimension(canvas, projector, dim, doc.units_coords,
-                                   draw_centre):
+            prefer = (chain_dirs.get(tuple(round(v, 3) for v in dim.p_from))
+                      or chain_dirs.get(tuple(round(v, 3) for v in dim.p_to)))
+            ok, direction = _draw_dimension(canvas, projector, dim,
+                                            doc.units_coords, draw_centre,
+                                            prefer=prefer)
+            if not ok:
                 warnings.append(
                     f"dimension {dim.landmark_from} -> {dim.landmark_to} "
                     f"({dim.computed_text(doc.units_coords)}) too small to draw "
                     f"-- it is in the sidecar but not on the sheet")
+            elif direction is not None:
+                for end in (dim.p_from, dim.p_to):
+                    chain_dirs.setdefault(tuple(round(v, 3) for v in end), direction)
 
     # ---- callouts -----------------------------------------------------------
     # 预览不出 BOM 表/切割表/球标，构建它们是纯浪费：整段短路
@@ -5698,13 +5708,19 @@ def _score_dim_geometry(canvas: _Canvas, geom: dict, away: Vec2) -> float:
 
 def _plan_best_dim(canvas: _Canvas, proj: Projector, p3a: Vec3, p3b: Vec3,
                    text: str, offset_mm: float, span_axes: list[int],
-                   draw_centre: Vec2, *, coaxial: bool = False) -> tuple[dict | None, float]:
+                   draw_centre: Vec2, *, coaxial: bool = False,
+                   prefer: Vec2 | None = None) -> tuple[dict | None, float]:
     """Best-scoring placement for a dimension between two 3D points.
 
     Offset candidates are the world axes NOT spanned by the measured
     segment (both signs), so the leader bars and dimension line stay on an
     isometric plane. Falls back to the screen perpendicular only for fully
     skew segments (all three axes spanned, e.g. an overridden diagonal).
+
+    ``prefer`` 是链上相邻档已选的偏移方向：命中它的候选小幅减分——压过
+    "推向图面开阔侧"的 ±0.5 偏好、让共享端点的档落在同一条 offset 直线
+    上（用户定稿：变径处链条分档、标注保持连续），但压不过任何实碰撞
+    （延伸线近邻 +1.0 起步）。
     """
     a, b = proj.page(p3a, snap_nearest=True), proj.page(p3b, snap_nearest=True)
     if coaxial:
@@ -5737,6 +5753,8 @@ def _plan_best_dim(canvas: _Canvas, proj: Projector, p3a: Vec3, p3b: Vec3,
     for direction in cands:
         geom = _plan_dim_geometry(canvas, a, b, direction, offset_mm, text)
         score = _score_dim_geometry(canvas, geom, away)
+        if prefer is not None and direction[0] * prefer[0] + direction[1] * prefer[1] > 0.99:
+            score -= 0.75   # 链连续：与相邻档同侧（不压实碰撞）
         if best is None or score < best_score:
             best, best_score = geom, score
     return best, best_score
@@ -6111,35 +6129,41 @@ def _draw_support_symbol(canvas: _Canvas, at: Vec2, comp,
 
 
 def _draw_dimension(canvas: _Canvas, proj: Projector, dim: Dimension,
-                    units_coords: str, draw_centre: Vec2) -> bool:
+                    units_coords: str, draw_centre: Vec2, *,
+                    prefer: Vec2 | None = None) -> tuple[bool, Vec2 | None]:
     """Draw one dimension. False when it was inferred but could not be drawn.
 
     A dropped dimension used to be a bare `return`. It still went into
     `RenderResult.dimensions` and still got written to the sidecar with a
     real value, so the only evidence that a number was missing from the sheet
     was noticing the gap by eye. The caller now turns a False into a warning.
+
+    返回 (是否画出, 实际选用的偏移方向)：偏移盒档无单一方向，返回 None。
+    调用循环把方向注册到共享端点上，相邻档继承同一方向——链条在图面上
+    是连续的一串（用户定稿：变径处链条分档、标注保持连续），而不是逐档
+    各自选边。
     """
     delta = tuple(t - f for f, t in zip(dim.p_from, dim.p_to))
     span_axes = _span_axes(proj, dim.p_from, delta,
                            coord_to_inch_factor(units_coords))
     if not span_axes:
-        return False  # nothing measurable at this scale
+        return False, None  # nothing measurable at this scale
     # Magnitude only: the side is chosen by collision scoring, and an
     # explicit sidecar offset_mm of 0 (flush on the run) is honoured.
     offset_mm = abs(dim.offset_mm)
     if len(span_axes) >= 2 and not dim.text:
         _draw_offset_box(canvas, proj, dim, delta, span_axes,
                          units_coords, draw_centre, offset_mm)
-        return True
+        return True, None
     # Axis-aligned (or overridden-text) segment: one dimension.
     geom, _ = _plan_best_dim(canvas, proj, dim.p_from, dim.p_to,
                              dim.computed_text(units_coords),
                              offset_mm, span_axes, draw_centre,
-                             coaxial=dim.coaxial)
+                             coaxial=dim.coaxial, prefer=prefer)
     if geom is None:
-        return False   # both ends project to the same page point
+        return False, None   # both ends project to the same page point
     _render_dim(canvas, geom)
-    return True
+    return True, geom["direction"]
 
 
 def _offset_box_corners(p_from: Vec3, delta: Vec3,
