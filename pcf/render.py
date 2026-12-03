@@ -1963,13 +1963,33 @@ def _render_document(
         if options.dims_sidecar:
             dimensions = merge_with_sidecar(dimensions, load_sidecar(options.dims_sidecar))
         # 链连续：共享端点的相邻档继承同一偏移方向（_plan_best_dim 对该
-        # 方向的候选减分），链条沿一条 offset 直线连续分档，不逐档各自选边。
-        chain_dirs: dict[tuple, Vec2] = {}
-        for dim in dimensions:
-            if dim.suppressed:
+        # 方向的候选直接采用），链条沿一条 offset 直线连续分档，不逐档各
+        # 自选边。偏心变径两端地标分居大小端轴线（轴向同位、横向差一个
+        # 偏心量），round-3 键对不上——ecc_alias 把远端腿档的键别名到变
+        # 径档的大端轴远点，链在变径处不断；聚组重排让变径档先于远端腿
+        # 档绘制（见 _chain_reducer_groups）。
+
+        def end_key(p: Vec3) -> tuple:
+            return tuple(round(v, 3) for v in p)
+
+        draw_dims = [d for d in dimensions if not d.suppressed]
+        ecc_alias: dict[tuple, tuple] = {}
+        for c in draw_dims:
+            if not c.coaxial:
                 continue
-            prefer = (chain_dirs.get(tuple(round(v, 3) for v in dim.p_from))
-                      or chain_dirs.get(tuple(round(v, 3) for v in dim.p_to)))
+            for d in draw_dims:
+                if d is c:
+                    continue
+                for end in (d.p_from, d.p_to):
+                    if _ecc_same_face(c.p_to, end):
+                        ecc_alias[end_key(end)] = end_key(c.p_to)
+        chain_dirs: dict[tuple, Vec2] = {}
+        for dim in _chain_reducer_groups(draw_dims):
+            kf, kt = end_key(dim.p_from), end_key(dim.p_to)
+            prefer = (chain_dirs.get(kf)
+                      or chain_dirs.get(ecc_alias.get(kf, kf))
+                      or chain_dirs.get(kt)
+                      or chain_dirs.get(ecc_alias.get(kt, kt)))
             ok, direction = _draw_dimension(canvas, projector, dim,
                                             doc.units_coords, draw_centre,
                                             prefer=prefer)
@@ -1979,8 +1999,8 @@ def _render_document(
                     f"({dim.computed_text(doc.units_coords)}) too small to draw "
                     f"-- it is in the sidecar but not on the sheet")
             elif direction is not None:
-                for end in (dim.p_from, dim.p_to):
-                    chain_dirs.setdefault(tuple(round(v, 3) for v in end), direction)
+                chain_dirs.setdefault(kf, direction)
+                chain_dirs.setdefault(kt, direction)
 
     # ---- callouts -----------------------------------------------------------
     # 预览不出 BOM 表/切割表/球标，构建它们是纯浪费：整段短路
@@ -5592,7 +5612,8 @@ def _skew_text_box(baseline: Vec2, width: float, cap: float, along: Vec2,
 
 
 def _plan_dim_geometry(canvas: _Canvas, a: Vec2, b: Vec2, direction: Vec2,
-                       offset_mm: float, text: str) -> dict:
+                       offset_mm: float, text: str, *,
+                       text_far: bool = False) -> dict:
     """Geometry for one dimension pushed off the measured segment along
     ``direction`` (a projected world-axis unit vector).
 
@@ -5644,8 +5665,11 @@ def _plan_dim_geometry(canvas: _Canvas, a: Vec2, b: Vec2, direction: Vec2,
         if span > 0.25:
             segs.append((da, db))
         arrows = [(da, back), (db, axis)]
-        leader = tail_a
-        centre = _v2_add(tail_a, stand_off)
+        # 链档短跨（outside）文本默认站在 a 端尾线外；a 端是共享端时文本
+        # 倒灌进前档跨内压住前档文本（124|127：两框同点）。text_far 把文
+        # 本换到 b 端尾线外——各档文本都在自己跨的前方，链条永不叠字。
+        leader = tail_b if text_far else tail_a
+        centre = _v2_add(leader, stand_off)
     elif span >= tw + 2 * (_ARROW_MM * 1.6 + _DIM_TEXT_GAP_MM):
         style = "inline"
         half = _v2_scale(axis, tw / 2 + _DIM_TEXT_GAP_MM)
@@ -5677,8 +5701,15 @@ def _dim_leader_edge(geom: dict) -> Vec2 | None:
                             bw + 0.8, bh + 0.8)
 
 
-def _score_dim_geometry(canvas: _Canvas, geom: dict, away: Vec2) -> float:
-    """Collision cost of a candidate placement (lower is better)."""
+def _score_dim_geometry(canvas: _Canvas, geom: dict, away: Vec2, *,
+                        ignore_ext: bool = False) -> float:
+    """Collision cost of a candidate placement (lower is better).
+
+    ``ignore_ext``：链连续候选（与相邻档同侧，prefer 命中）豁免延伸线碰撞
+    ——共享 landmark 的相邻档延伸线必然共端点甚至重叠，那是正确的图面
+    （一根延伸线两档共用），计碰撞会把链条挤到管线另一侧断开；尺寸线
+    交叉、压文本框、压 label、出界等真碰撞照罚。
+    """
     score = 0.0
     edge = _dim_leader_edge(geom)
     for seg in canvas.segments:
@@ -5687,10 +5718,11 @@ def _score_dim_geometry(canvas: _Canvas, geom: dict, away: Vec2) -> float:
                 score += 3.0
         if _seg_hits_box(seg[0], seg[1], geom["text_box"]):
             score += 2.0
-        for e in geom["ext"]:
-            if (_segs_cross(e[0], e[1], seg[0], seg[1])
-                    or _segs_close(e[0], e[1], seg[0], seg[1])):
-                score += 1.0
+        if not ignore_ext:
+            for e in geom["ext"]:
+                if (_segs_cross(e[0], e[1], seg[0], seg[1])
+                        or _segs_close(e[0], e[1], seg[0], seg[1])):
+                    score += 1.0
         if edge is not None and _segs_cross(edge, geom["leader"], seg[0], seg[1]):
             score += 1.0
     for box in canvas.label_boxes:
@@ -5752,12 +5784,124 @@ def _plan_best_dim(canvas: _Canvas, proj: Projector, p3a: Vec3, p3b: Vec3,
     best, best_score = None, 0.0
     for direction in cands:
         geom = _plan_dim_geometry(canvas, a, b, direction, offset_mm, text)
-        score = _score_dim_geometry(canvas, geom, away)
-        if prefer is not None and direction[0] * prefer[0] + direction[1] * prefer[1] > 0.99:
-            score -= 0.75   # 链连续：与相邻档同侧（不压实碰撞）
+        # 链连续命中：与相邻档同侧——延伸线重叠是正确图面（一根延伸线
+        # 两档共用），豁免其碰撞。
+        hit = prefer is not None and direction[0] * prefer[0] + direction[1] * prefer[1] > 0.99
+        score = _score_dim_geometry(canvas, geom, away, ignore_ext=hit)
+        if hit:
+            # 用户定稿：链档必须共线共方向——prefer 位直接采用，不再与
+            # 反侧比分（"开阔侧"偏好、延伸线/箭头相接的轻碰与断链相比
+            # 都不值一提）；只有文字放不下（压 label 框/压已有线段）或
+            # 出界这类不可读硬碰撞才回退普通评分。outside 风格文本压字
+            # 时先换端（text_far）再判：文本挪到自己跨的前方即化解，不
+            # 值得为此断链。
+            if _dim_text_blocked(canvas, geom["text_box"]) \
+                    and geom["style"] == "outside":
+                alt = _plan_dim_geometry(canvas, a, b, direction, offset_mm,
+                                         text, text_far=True)
+                if not _dim_text_blocked(canvas, alt["text_box"]):
+                    geom = alt
+                    score = _score_dim_geometry(canvas, alt, away,
+                                                ignore_ext=True)
+            if not _dim_text_blocked(canvas, geom["text_box"]):
+                return geom, score - 0.75
+            score -= 0.75
         if best is None or score < best_score:
             best, best_score = geom, score
     return best, best_score
+
+
+def _dim_text_blocked(canvas: _Canvas,
+                      tb: tuple[float, float, float, float]) -> bool:
+    """链档文本框是否硬碰撞：压 label 框、压已有线段或出界。"""
+    for box in canvas.label_boxes:
+        if _boxes_overlap(tb, box, 0.3):
+            return True
+    if canvas.segments:
+        for seg in canvas.segments:
+            if _seg_hits_box(seg[0], seg[1], tb):
+                return True
+    if canvas.bounds is not None:
+        bx, by, bw, bh = canvas.bounds
+        return (tb[0] < bx or tb[1] < by
+                or tb[0] + tb[2] > bx + bw or tb[1] + tb[3] > by + bh)
+    return False
+
+
+# 偏心变径大小端同轴面对判定的距离上限：(D-D')/2 量级，DN600→DN150
+# 也只到 225mm；取 150 覆盖常规口径跳档。
+_ECC_ALIAS_MM = 150.0
+
+
+def _ecc_same_face(a: Vec3, b: Vec3) -> bool:
+    """两点是否为偏心变径的大小端同轴面对（非精确重合、距在偏心量级）。
+
+    变径体长档（coaxial）的远端点取在大端轴上（轴向投影），远端腿档
+    的地标在小端轴上：轴向位置相同、横向差一个偏心量。
+    """
+    return 1e-6 < geometry.dist(a, b) <= _ECC_ALIAS_MM
+
+
+def _chain_reducer_groups(dims: list[Dimension]) -> list[Dimension]:
+    """偏心变径链聚组重排：[近端腿档, 变径体长档, 远端腿档] 连续绘制。
+
+    dims 按 spool 走，远端腿档常先于变径档生成（31051 分支 B 原序
+    5699→124→127）。方向注册表是绘制序的函数：先画的远端腿档拿不到
+    后画变径档注册的方向，链在变径处断开。聚组插到三档原序最早处：
+    近端腿先定方向，变径档共享端点继承并向远端腿档注册（后者经偏心
+    别名查到），链条连成一条线。孤立变径档（找不到腿档）保持原序。
+    """
+    if not any(d.coaxial for d in dims):
+        return dims
+    pos_of = {id(d): i for i, d in enumerate(dims)}
+
+    def key(p: Vec3) -> tuple:
+        return tuple(round(v, 3) for v in p)
+
+    def first_sharer(point: Vec3, skip: Dimension) -> Dimension | None:
+        for d in dims:
+            if d is skip:
+                continue
+            if key(d.p_from) == key(point) or key(d.p_to) == key(point):
+                return d
+        return None
+
+    grouped: dict[int, list[Dimension]] = {}
+    taken: set[int] = set()
+    for c in dims:
+        if not c.coaxial or id(c) in taken:
+            continue
+        near = first_sharer(c.p_from, c)
+        far = first_sharer(c.p_to, c)
+        if far is None:
+            for d in dims:
+                if d is c or d.coaxial:
+                    continue
+                if _ecc_same_face(c.p_to, d.p_from) \
+                        or _ecc_same_face(c.p_to, d.p_to):
+                    far = d
+                    break
+        group = [d for d in (near, c, far) if d is not None]
+        if len(group) < 2 or any(id(d) in taken for d in group):
+            continue
+        pos = min(pos_of[id(d)] for d in group)
+        if pos in grouped:
+            continue
+        grouped[pos] = group
+        taken.update(id(d) for d in group)
+    if not grouped:
+        return dims
+    out: list[Dimension] = []
+    emitted: set[int] = set()
+    for i, d in enumerate(dims):
+        for g in grouped.get(i, []):
+            if id(g) not in emitted:
+                out.append(g)
+                emitted.add(id(g))
+        if id(d) not in emitted:
+            out.append(d)
+            emitted.add(id(d))
+    return out
 
 
 def _goalpost_pieces(a: Vec2, b: Vec2,
