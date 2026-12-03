@@ -1856,7 +1856,7 @@ def _render_document(
 
     if equip_recs:
         _draw_equipment_connections(canvas, projector, equip_recs, comps,
-                                    draw_centre)
+                                    draw_centre, doc, options)
 
     # ---- welds (dots only) ------------------------------------------------
     # Numbered balloons live in the weld-tracking overlay, not on the sheet; every
@@ -3885,12 +3885,14 @@ def _flange_faces(doc: PcfDocument) -> dict[int, Vec3]:
 
 
 def _draw_nozzle_tag(canvas: _Canvas, anchor: Vec2, ref: str,
-                     draw_centre: Vec2) -> None:
-    """设备管口信息块：CONNECTION-REFERENCE 拆成"管口号/连接信息"两行。
+                     draw_centre: Vec2, point: Vec3, doc: PcfDocument,
+                     options: RenderOptions) -> None:
+    """设备管口信息块：CONNECTION-REFERENCE 拆成"管口号/连接信息"两行，
+    末尾追加管口点 N/E/EL 坐标行（与接图/终点坐标块同源格式）。
 
     PCF 的 CONNECTION-REFERENCE 形如 ``P39004/Suction$80 mm RFFE 150``：
     ``$`` 前是 设备号/管口号，后是 尺寸 连接型式 压力等级。画成带边框的
-    两行块并引线指向管口，先于尺寸/球标放置并注册进避让集合。
+    块并引线指向管口，先于尺寸/球标放置并注册进避让集合。
     """
     tag, _, info = ref.partition("$")
     lines = [tag.strip()]
@@ -3898,6 +3900,7 @@ def _draw_nozzle_tag(canvas: _Canvas, anchor: Vec2, ref: str,
         lines.append(info.strip())
     if not lines[0]:
         return
+    lines.extend(_coordinate_lines(point, doc, options))
     size = 4.5
     canvas.pdf.set_font("Helvetica", size=size)
     cap = _cap_height_mm(size)
@@ -3922,7 +3925,8 @@ def _draw_nozzle_tag(canvas: _Canvas, anchor: Vec2, ref: str,
 
 def _draw_equipment_connections(canvas: _Canvas, proj: Projector,
                                 equip_recs: list, comps: list,
-                                draw_centre: Vec2) -> None:
+                                draw_centre: Vec2, doc: PcfDocument,
+                                options: RenderOptions) -> None:
     """设备管口：官方 NZ 符号以虚线画在设备侧，法兰面落在连接点。"""
     ends: list[tuple[Vec2, Vec2, Vec3, Vec3]] = []   # (端点, 来向, 3D 端, 3D 来向)
     for comp, _ref in comps:
@@ -3988,9 +3992,10 @@ def _draw_equipment_connections(canvas: _Canvas, proj: Projector,
                          run3=run3, wp=we, across=across, height_mm=h,
                          proportional=proj.proportional,
                          width=0.3, dashed=True)
-        # 管口信息块：锚在设备侧颈端，引线指向管口本体
+        # 管口信息块：锚在设备侧颈端，引线指向管口本体；坐标取管口世界点
         if ref:
-            _draw_nozzle_tag(canvas, p0, ref, draw_centre)
+            _draw_nozzle_tag(canvas, p0, ref, draw_centre,
+                             pts[0].xyz, doc, options)
 
 
 def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
