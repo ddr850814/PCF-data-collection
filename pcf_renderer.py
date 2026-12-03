@@ -371,7 +371,7 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
     split_warnings: dict[str, str] = {}
     try:
         for path, doc in loaded:
-            warn = _split_warning(path, doc)
+            warn = _split_warning(path, doc, not common.get("to_scale", False))
             if warn:
                 split_warnings[path.name] = warn
     except Exception:
@@ -472,8 +472,13 @@ def _prepare_options(path: Path, common: dict, continuations,
     return options
 
 
-def _split_warning(path: Path, doc) -> str | None:
-    """断连预检（只读）：文件含多个不连通管段组时的警告文案，无则 None。"""
+def _split_warning(path: Path, doc, not_to_scale: bool = True) -> str | None:
+    """断连预检（只读）：文件含多个不连通管段组时的警告文案，无则 None。
+
+    NTS 下分页规划已按连通组隔离：各组自动独立成页、管架跟随最近管段
+    不单独成页，文案改为告知拆页结果；1:1 按比例整图无法拆页，保留
+    先拆分再出图的建议。
+    """
     try:
         if is_sheet_pcf(path):
             return None
@@ -483,8 +488,11 @@ def _split_warning(path: Path, doc) -> str | None:
         distance = default_split_distance(doc.units_coords)
         groups = ConnectivityGraph(comps, distance).connected_sets()
         if len(groups) > 1:
-            return (f"包含 {len(groups)} 个不连通管段组（间距阈值 {distance:g} "
-                    f"{doc.units_coords}），建议先拆分再出图，否则多段会挤在同一张图上")
+            head = (f"包含 {len(groups)} 个不连通管段组（间距阈值 {distance:g} "
+                    f"{doc.units_coords}）")
+            if not_to_scale:
+                return head + "，不按比例出图时各组自动拆分独立成页，无需手工拆分"
+            return head + "，建议先拆分再出图，否则多段会挤在同一张图上"
     except Exception:
         return None
     return None
@@ -540,7 +548,8 @@ def _par_render_one(path_str: str, common: dict, weld_override) -> dict:
         _write_cuts_csv(result, doc, _cuts_csv_path(pdf_path), encoding=csv_encoding)
         write_sidecar(dims_file, result.dimensions, doc.units_coords)
 
-        split_warning = _split_warning(path, doc)
+        split_warning = _split_warning(path, doc,
+                                       not common.get("to_scale", False))
         warnings = list(result.warnings)
         if split_warning:
             warnings.insert(0, split_warning)
