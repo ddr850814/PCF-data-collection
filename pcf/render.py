@@ -2536,8 +2536,12 @@ def _draw_phantom_mate(canvas: _Canvas, proj: Projector, doc: PcfDocument,
             u = _v2_norm(_v2_sub(e1, e0))
             if u == (0.0, 0.0):
                 continue
-            across = _iso_cross_dir(proj, u)
             run3 = tuple(eps[-1].xyz[i] - eps[0].xyz[i] for i in range(3))
+            # 与实线 SKEY 符号/设备管口幻影同族：端面沿垂直于管轴的世界横
+            # 轴投影（等轴测 30° 斜向族）。_iso_cross_dir 的竖直面杠语义是
+            # 法兰标注杠专用——幻影符号用它会把端面画到与断点对侧实线法兰
+            # 不同的 iso 平面（2105-DWC-31103 分页断点法兰幻影歪斜）。
+            across = _across_v(proj, run3, at3, u) or _v2_perp(u)
             if _draw_symbol_2pt(canvas, comp.skey, e0, e1, proj=proj,
                                 run3=run3, wp=at3, across=across,
                                 proportional=proj.proportional,
