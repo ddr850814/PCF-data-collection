@@ -695,17 +695,17 @@ def _reducer_body_dimensions(comps: list[Component], legs: list[_Leg],
 
     用户定稿：变径体长是链上的一档——链走到变径处分档、标注保持连续。
     同心变径两端在同一条 leg 上，链配出 RED LG→RED SM 链档，与本函数的
-    big→far 端点重合、id 相同，被 seen 去重，这里自然跳过。偏心变径
-    （用户定稿：跟大端轴线、轴向值）链上成对跳过（ecc_ends），由本函数
-    兜底；另有 RED LG 被近旁 rank-0 中心按 min_span 规则顶替的变径
-    （2105-WT-32054，RED LG 距 BRANCH CL 142mm < min_span 340mm，链把
-    小端直接配到支管中心线）。
+    端点重合、id 相同，被 seen 去重，这里自然跳过。偏心变径（用户定稿
+    2026-12：跟 ISOGEN 惯例锚小端轴线、轴向值）链上成对跳过（ecc_ends），
+    由本函数兜底；另有 RED LG 被近旁 rank-0 中心按 min_span 规则顶替的
+    变径（2105-WT-32054，RED LG 距 BRANCH CL 142mm < min_span 340mm，
+    链把小端直接配到支管中心线）。
 
-    The dimension is **axial**: from the large face to the small face
-    *projected onto the run*, the number a fitter measures. The diagonal
-    between the faces is neither. The run direction comes from a leg through
-    either end that is not the reducer's own chord -- the adjacent pipe axis,
-    never the slanted line the eccentric offset would draw.
+    The dimension is **axial**: from the small face to the large face
+    *projected onto the small end's axis*, the number a fitter measures. The
+    diagonal between the faces is neither. The run direction comes from a leg
+    through either end that is not the reducer's own chord -- the adjacent
+    pipe axis, never the slanted line the eccentric offset would draw.
 
     No ``min_span`` floor: a reducer body is short by nature and would fail
     it on any sheet of a decent size. The renderer still declines to draw a
@@ -720,15 +720,15 @@ def _reducer_body_dimensions(comps: list[Component], legs: list[_Leg],
         if len(ends) < 2:
             continue
         big, small = ends[0][0], ends[1][0]
-        delta = geometry.sub(small, big)
+        delta = geometry.sub(big, small)
         if geometry.length(delta) <= off_tol:
             continue
         chord = geometry.normalize(delta)
-        # 轴向取邻接管段：大端优先，无则取小端（客侧副本变径大端悬空，而两侧
-        # 中心线平行，小端管段同样给出主管轴）；大偏心两腿至少一端有管。绝不
-        # 沿斜弦标注：那不是同轴尺寸。
+        # 轴向取邻接管段：小端优先（ISOGEN 锚小端轴），无则取大端（客侧副
+        # 本变径小端悬空，而两侧中心线平行，大端管段同样给出主管轴）；大
+        # 偏心两腿至少一端有管。绝不沿斜弦标注：那不是同轴尺寸。
         axis = chord
-        for want in (big, small):
+        for want in (small, big):
             hit = next((leg.unit for leg in legs
                         if _off_line(leg, want)[1] <= off_tol
                         and abs(geometry.dot(leg.unit, chord)) < 0.9999),
@@ -739,14 +739,14 @@ def _reducer_body_dimensions(comps: list[Component], legs: list[_Leg],
         axial = geometry.dot(delta, axis)
         if abs(axial) <= off_tol:
             continue
-        far = geometry.add(big, geometry.scale(axis, axial))
-        dim_id = _dim_id(big, far)
+        far = geometry.add(small, geometry.scale(axis, axial))
+        dim_id = _dim_id(small, far)
         if dim_id in seen:
             continue
         seen.add(dim_id)
         out.append(Dimension(
-            id=dim_id, kind="auto", p_from=big, p_to=far,
-            landmark_from="RED LG", landmark_to="RED SM",
+            id=dim_id, kind="auto", p_from=small, p_to=far,
+            landmark_from="RED SM", landmark_to="RED LG",
             coaxial=True,
         ))
     return out

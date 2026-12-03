@@ -1965,9 +1965,9 @@ def _render_document(
         # 链连续：共享端点的相邻档继承同一偏移方向（_plan_best_dim 对该
         # 方向的候选直接采用），链条沿一条 offset 直线连续分档，不逐档各
         # 自选边。偏心变径两端地标分居大小端轴线（轴向同位、横向差一个
-        # 偏心量），round-3 键对不上——ecc_alias 把远端腿档的键别名到变
-        # 径档的大端轴远点，链在变径处不断；聚组重排让变径档先于远端腿
-        # 档绘制（见 _chain_reducer_groups）。
+        # 偏心量），round-3 键对不上——ecc_alias 把腿档的键别名到变径档
+        # 的端面（小端面/大端投影点），链在变径处不断；聚组重排让变径档
+        # 先于共享端点的腿档绘制（见 _chain_reducer_groups）。
 
         def end_key(p: Vec3) -> tuple:
             return tuple(round(v, 3) for v in p)
@@ -1981,8 +1981,9 @@ def _render_document(
                 if d is c:
                     continue
                 for end in (d.p_from, d.p_to):
-                    if _ecc_same_face(c.p_to, end):
-                        ecc_alias[end_key(end)] = end_key(c.p_to)
+                    for face in (c.p_from, c.p_to):
+                        if _ecc_same_face(face, end):
+                            ecc_alias[end_key(end)] = end_key(face)
         chain_dirs: dict[tuple, Vec2] = {}
         for dim in _chain_reducer_groups(draw_dims):
             kf, kt = end_key(dim.p_from), end_key(dim.p_to)
@@ -5613,7 +5614,8 @@ def _skew_text_box(baseline: Vec2, width: float, cap: float, along: Vec2,
 
 def _plan_dim_geometry(canvas: _Canvas, a: Vec2, b: Vec2, direction: Vec2,
                        offset_mm: float, text: str, *,
-                       text_far: bool = False) -> dict:
+                       text_far: bool = False,
+                       gap_shift: float = 0.0) -> dict:
     """Geometry for one dimension pushed off the measured segment along
     ``direction`` (a projected world-axis unit vector).
 
@@ -5672,10 +5674,14 @@ def _plan_dim_geometry(canvas: _Canvas, a: Vec2, b: Vec2, direction: Vec2,
         centre = _v2_add(leader, stand_off)
     elif span >= tw + 2 * (_ARROW_MM * 1.6 + _DIM_TEXT_GAP_MM):
         style = "inline"
+        # 长档文本嵌线内缺口中点；gap_shift 沿轴滑动缺口（链档文本被引线
+        # 等穿线时避让——线不动、缺口挪位），滑动量夹在缺口出界以内。
+        room = max((span - tw - 2 * _DIM_TEXT_GAP_MM) / 2, 0.0)
+        centre = _v2_add(mid, _v2_scale(
+            axis, max(-room, min(room, gap_shift))))
         half = _v2_scale(axis, tw / 2 + _DIM_TEXT_GAP_MM)
-        segs = [(da, _v2_sub(mid, half)), (_v2_add(mid, half), db)]
+        segs = [(da, _v2_sub(centre, half)), (_v2_add(centre, half), db)]
         arrows = [(da, axis), (db, back)]
-        centre = mid
     else:
         style = "leader"
         segs = [(da, db)]
@@ -5781,23 +5787,6 @@ def _plan_best_dim(canvas: _Canvas, proj: Projector, p3a: Vec3, p3b: Vec3,
         perp = _v2_perp(screen_axis)
         cands = [perp, _v2_scale(perp, -1.0)]
     away = _v2_norm(_v2_sub(_v2_mid(a, b), draw_centre))
-
-    def _far_text(geom: dict | None) -> dict | None:
-        """偏心体长档（coaxial）选中文本换到 b 端（小端侧）。
-
-        a 端是大端、与远端腿档共享端点，outside 短跨文本站 a 侧会伸进远
-        端腿档跨内（39003 的 140 文本压进 229 区，读作独立标注）；b 端
-        邻的是近端管段——inline 长档文本在中点，不撞。评分与链条注册仍
-        按 a 端判——方向选择不因文本挪动翻边（文本位置进分会级联翻转
-        链头方向、后继档掉链）；只挪文本不动线，b 端放不下保持 a 端。
-        """
-        if (not coaxial or geom is None or geom["style"] != "outside"
-                or geom["text_far"]):
-            return geom
-        alt = _plan_dim_geometry(canvas, a, b, geom["direction"], offset_mm,
-                                 text, text_far=True)
-        return alt if not _dim_text_blocked(canvas, alt["text_box"]) else geom
-
     best, best_score = None, 0.0
     for direction in cands:
         geom = _plan_dim_geometry(canvas, a, b, direction, offset_mm, text)
@@ -5819,11 +5808,11 @@ def _plan_best_dim(canvas: _Canvas, proj: Projector, p3a: Vec3, p3b: Vec3,
                     score = _score_dim_geometry(canvas, alt, away,
                                                 ignore_ext=True)
             if not _dim_text_blocked(canvas, geom["text_box"]):
-                return _far_text(geom), score - 0.75
+                return geom, score - 0.75
             score -= 0.75
         if best is None or score < best_score:
             best, best_score = geom, score
-    return _far_text(best), best_score
+    return best, best_score
 
 
 def _chain_text_alt(canvas: _Canvas, geom: dict, text: str, a: Vec2, b: Vec2,
@@ -5834,7 +5823,11 @@ def _chain_text_alt(canvas: _Canvas, geom: dict, text: str, a: Vec2, b: Vec2,
     跨内压住前档文本（124|127 两框同点）——换到另一端尾线外。
     leader：文本由引线连回线中点，中点处被邻档文本占住时沿轴滑一个
     文本宽，引线自然拉长（39003 的 229 与变径档 140 的文本同点互压）。
+    inline：文本嵌线内缺口中点，被引线等穿线时缺口沿轴滑一个文本宽
+    （39003 的 2382 文本被焊点引线穿过，滑动即避）。
     """
+    canvas.pdf.set_font("Helvetica", size=_DIM_FONT)
+    tw = canvas.pdf.get_string_width(text)
     if geom["style"] == "outside":
         alt = _plan_dim_geometry(canvas, a, b, direction, offset_mm, text,
                                  text_far=not geom["text_far"])
@@ -5842,8 +5835,6 @@ def _chain_text_alt(canvas: _Canvas, geom: dict, text: str, a: Vec2, b: Vec2,
             return alt
         return None
     if geom["style"] == "leader":
-        canvas.pdf.set_font("Helvetica", size=_DIM_FONT)
-        tw = canvas.pdf.get_string_width(text)
         for sign in (1.0, -1.0):
             alt = dict(geom)
             centre = _v2_add(geom["text_centre"],
@@ -5853,6 +5844,12 @@ def _chain_text_alt(canvas: _Canvas, geom: dict, text: str, a: Vec2, b: Vec2,
                                       _v2_scale(geom["up"], _DIM_CAP / 2))
             alt["text_box"] = _skew_text_box(alt["baseline"], tw, _DIM_CAP,
                                              geom["along"], geom["up"])
+            if not _dim_text_blocked(canvas, alt["text_box"]):
+                return alt
+    if geom["style"] == "inline":
+        for sign in (1.0, -1.0):
+            alt = _plan_dim_geometry(canvas, a, b, direction, offset_mm, text,
+                                     gap_shift=sign * (tw + 2.5))
             if not _dim_text_blocked(canvas, alt["text_box"]):
                 return alt
     return None
