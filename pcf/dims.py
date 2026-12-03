@@ -525,9 +525,9 @@ def _leg_segments(comp: Component) -> list[tuple[Vec3, Vec3]]:
             comp.type, comp.description, comp.skey):
         # 偏心变径不建弦 leg：两端在平行中心线上，弦是斜线而非管线走的线
         # （与弯头不建弦同理），偏心端点会挂上斜弦配出倾斜尺寸。两端各自落
-        # 在相邻管段的 leg 上；偏心量小于 off_tol 时两腿在容差内合并，链
-        # 直接把 RED LG→RED SM 标为链档，大偏心本体长度由
-        # _reducer_body_dimensions 沿主管轴补独立档。
+        # 在相邻管段的 leg 上；本体长度（偏心量小于 off_tol 两腿合并时链
+        # 也不配对，见 infer_dimensions 的 ecc_ends）一律由
+        # _reducer_body_dimensions 沿主管轴标独立档。
         if (classify(comp.type, comp.skey) == "REDUCER"
                 and reducer_is_eccentric(comp.type, comp.skey)):
             return []
@@ -632,6 +632,21 @@ def infer_dimensions(doc: PcfDocument) -> list[Dimension]:
     dims: list[Dimension] = []
     seen: set[str] = set()
 
+    # 偏心变径体长归 _reducer_body_dimensions 的轴向独立档（用户定稿：
+    # 偏心跟大端轴线、轴向值）。链走查在偏心量小于 off_tol 时两端腿在容
+    # 差内合并、两端 landmark 的垂足会被配上链档——垂足落在大端还是小
+    # 端腿取决于腿合并顺序，与独立档 big→far 端点不重合、id 去不上，
+    # 同一变径标两次（39003 的两个 140）。链上成对跳过，偏心一律走独立档。
+    ecc_ends: set[frozenset] = set()
+    for comp in comps:
+        if classify(comp.type, comp.skey) != "REDUCER" \
+                or not reducer_is_eccentric(comp.type, comp.skey):
+            continue
+        ends = _reducer_ends(comp)
+        if len(ends) >= 2:
+            ecc_ends.add(frozenset(
+                tuple(round(v, 3) for v in e[0]) for e in ends))
+
     legs = _collect_legs(comps, off_tol)
     for leg in legs:
         on_leg = []
@@ -650,6 +665,9 @@ def infer_dimensions(doc: PcfDocument) -> list[Dimension]:
                       if lo - off_tol <= t <= hi + off_tol]
             chain = _thin_by_rank(window, min_span)
             for (_t1, lm1), (_t2, lm2) in zip(chain, chain[1:]):
+                if frozenset((tuple(round(v, 3) for v in lm1.point),
+                              tuple(round(v, 3) for v in lm2.point))) in ecc_ends:
+                    continue
                 # 同轴化：端点取 leg 轴线上的垂足。偏心变径端点带横向偏心
                 # （小端中心线平移了半圈壁厚差），直接配对会让尺寸线倾斜、
                 # 渲染端多出 offset 盒——链式尺寸量的是沿线距离，端点应落在线上。
@@ -673,15 +691,15 @@ def infer_dimensions(doc: PcfDocument) -> list[Dimension]:
 def _reducer_body_dimensions(comps: list[Component], legs: list[_Leg],
                              dims: list[Dimension],
                              off_tol: float) -> list[Dimension]:
-    """Axial face-to-face length of reducers the chain walk cannot reach.
+    """Axial face-to-face length of eccentric reducers the chain walk skips.
 
     用户定稿：变径体长是链上的一档——链走到变径处分档、标注保持连续。
-    链式行走先行：两端落在同一条 leg 上的变径（同心，或偏心量在 off_tol
-    内合并的小偏心）会配出 RED LG→RED SM 链档，其端点（垂足）与本函数的
-    big→far 重合、id 相同，被 seen 去重，这里自然跳过。只有链没标出的
-    才兜底：两端分属平行中心线的**大偏心**，以及 RED LG 被近旁 rank-0
-    中心按 min_span 规则顶替的变径（2105-WT-32054，RED LG 距 BRANCH CL
-    142mm < min_span 340mm，链把小端直接配到支管中心线）。
+    同心变径两端在同一条 leg 上，链配出 RED LG→RED SM 链档，与本函数的
+    big→far 端点重合、id 相同，被 seen 去重，这里自然跳过。偏心变径
+    （用户定稿：跟大端轴线、轴向值）链上成对跳过（ecc_ends），由本函数
+    兜底；另有 RED LG 被近旁 rank-0 中心按 min_span 规则顶替的变径
+    （2105-WT-32054，RED LG 距 BRANCH CL 142mm < min_span 340mm，链把
+    小端直接配到支管中心线）。
 
     The dimension is **axial**: from the large face to the small face
     *projected onto the run*, the number a fitter measures. The diagonal

@@ -5792,14 +5792,12 @@ def _plan_best_dim(canvas: _Canvas, proj: Projector, p3a: Vec3, p3b: Vec3,
             # 用户定稿：链档必须共线共方向——prefer 位直接采用，不再与
             # 反侧比分（"开阔侧"偏好、延伸线/箭头相接的轻碰与断链相比
             # 都不值一提）；只有文字放不下（压 label 框/压已有线段）或
-            # 出界这类不可读硬碰撞才回退普通评分。outside 风格文本压字
-            # 时先换端（text_far）再判：文本挪到自己跨的前方即化解，不
-            # 值得为此断链。
-            if _dim_text_blocked(canvas, geom["text_box"]) \
-                    and geom["style"] == "outside":
-                alt = _plan_dim_geometry(canvas, a, b, direction, offset_mm,
-                                         text, text_far=True)
-                if not _dim_text_blocked(canvas, alt["text_box"]):
+            # 出界这类不可读硬碰撞才回退普通评分。硬碰撞先试同线换位
+            # （见 _chain_text_alt）：文本挪开即化解，不值得为此断链。
+            if _dim_text_blocked(canvas, geom["text_box"]):
+                alt = _chain_text_alt(canvas, geom, text, a, b, direction,
+                                      offset_mm)
+                if alt is not None:
                     geom = alt
                     score = _score_dim_geometry(canvas, alt, away,
                                                 ignore_ext=True)
@@ -5809,6 +5807,38 @@ def _plan_best_dim(canvas: _Canvas, proj: Projector, p3a: Vec3, p3b: Vec3,
         if best is None or score < best_score:
             best, best_score = geom, score
     return best, best_score
+
+
+def _chain_text_alt(canvas: _Canvas, geom: dict, text: str, a: Vec2, b: Vec2,
+                    direction: Vec2, offset_mm: float) -> dict | None:
+    """链档文本硬碰撞时的同线换位（不动尺寸线本体，共线不受影响）。
+
+    outside：短跨文本默认站 a 端尾线外，a 端是共享端时文本倒灌进前档
+    跨内压住前档文本（124|127 两框同点）——换到 b 端尾线外。leader：
+    文本由引线连回线中点，中点处被邻档文本占住时沿轴滑一个文本宽，
+    引线自然拉长（39003 的 229 与变径档 140 的文本同点互压）。
+    """
+    if geom["style"] == "outside":
+        alt = _plan_dim_geometry(canvas, a, b, direction, offset_mm, text,
+                                 text_far=True)
+        if not _dim_text_blocked(canvas, alt["text_box"]):
+            return alt
+        return None
+    if geom["style"] == "leader":
+        canvas.pdf.set_font("Helvetica", size=_DIM_FONT)
+        tw = canvas.pdf.get_string_width(text)
+        for sign in (1.0, -1.0):
+            alt = dict(geom)
+            centre = _v2_add(geom["text_centre"],
+                             _v2_scale(geom["axis"], sign * (tw + 2.5)))
+            alt["text_centre"] = centre
+            alt["baseline"] = _v2_sub(centre,
+                                      _v2_scale(geom["up"], _DIM_CAP / 2))
+            alt["text_box"] = _skew_text_box(alt["baseline"], tw, _DIM_CAP,
+                                             geom["along"], geom["up"])
+            if not _dim_text_blocked(canvas, alt["text_box"]):
+                return alt
+    return None
 
 
 def _dim_text_blocked(canvas: _Canvas,
