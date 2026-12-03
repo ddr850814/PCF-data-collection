@@ -5665,9 +5665,9 @@ def _plan_dim_geometry(canvas: _Canvas, a: Vec2, b: Vec2, direction: Vec2,
         if span > 0.25:
             segs.append((da, db))
         arrows = [(da, back), (db, axis)]
-        # 链档短跨（outside）文本默认站在 a 端尾线外；a 端是共享端时文本
-        # 倒灌进前档跨内压住前档文本（124|127：两框同点）。text_far 把文
-        # 本换到 b 端尾线外——各档文本都在自己跨的前方，链条永不叠字。
+        # 短跨（outside）文本默认站 a 端尾线外；a 端是共享端时文本倒灌进
+        # 前档跨内压住前档文本（124|127：两框同点）。text_far 把文本换到
+        # b 端尾线外——各档文本都在自己跨的前方，链条永不叠字。
         leader = tail_b if text_far else tail_a
         centre = _v2_add(leader, stand_off)
     elif span >= tw + 2 * (_ARROW_MM * 1.6 + _DIM_TEXT_GAP_MM):
@@ -5689,7 +5689,7 @@ def _plan_dim_geometry(canvas: _Canvas, a: Vec2, b: Vec2, direction: Vec2,
             "segs": segs, "arrows": arrows, "leader": leader,
             "text_centre": centre, "baseline": baseline, "along": along,
             "up": up, "text": text, "text_box": text_box,
-            "direction": direction}
+            "direction": direction, "text_far": text_far}
 
 
 def _dim_leader_edge(geom: dict) -> Vec2 | None:
@@ -5781,6 +5781,23 @@ def _plan_best_dim(canvas: _Canvas, proj: Projector, p3a: Vec3, p3b: Vec3,
         perp = _v2_perp(screen_axis)
         cands = [perp, _v2_scale(perp, -1.0)]
     away = _v2_norm(_v2_sub(_v2_mid(a, b), draw_centre))
+
+    def _far_text(geom: dict | None) -> dict | None:
+        """偏心体长档（coaxial）选中文本换到 b 端（小端侧）。
+
+        a 端是大端、与远端腿档共享端点，outside 短跨文本站 a 侧会伸进远
+        端腿档跨内（39003 的 140 文本压进 229 区，读作独立标注）；b 端
+        邻的是近端管段——inline 长档文本在中点，不撞。评分与链条注册仍
+        按 a 端判——方向选择不因文本挪动翻边（文本位置进分会级联翻转
+        链头方向、后继档掉链）；只挪文本不动线，b 端放不下保持 a 端。
+        """
+        if (not coaxial or geom is None or geom["style"] != "outside"
+                or geom["text_far"]):
+            return geom
+        alt = _plan_dim_geometry(canvas, a, b, geom["direction"], offset_mm,
+                                 text, text_far=True)
+        return alt if not _dim_text_blocked(canvas, alt["text_box"]) else geom
+
     best, best_score = None, 0.0
     for direction in cands:
         geom = _plan_dim_geometry(canvas, a, b, direction, offset_mm, text)
@@ -5802,11 +5819,11 @@ def _plan_best_dim(canvas: _Canvas, proj: Projector, p3a: Vec3, p3b: Vec3,
                     score = _score_dim_geometry(canvas, alt, away,
                                                 ignore_ext=True)
             if not _dim_text_blocked(canvas, geom["text_box"]):
-                return geom, score - 0.75
+                return _far_text(geom), score - 0.75
             score -= 0.75
         if best is None or score < best_score:
             best, best_score = geom, score
-    return best, best_score
+    return _far_text(best), best_score
 
 
 def _chain_text_alt(canvas: _Canvas, geom: dict, text: str, a: Vec2, b: Vec2,
@@ -5814,13 +5831,13 @@ def _chain_text_alt(canvas: _Canvas, geom: dict, text: str, a: Vec2, b: Vec2,
     """链档文本硬碰撞时的同线换位（不动尺寸线本体，共线不受影响）。
 
     outside：短跨文本默认站 a 端尾线外，a 端是共享端时文本倒灌进前档
-    跨内压住前档文本（124|127 两框同点）——换到 b 端尾线外。leader：
-    文本由引线连回线中点，中点处被邻档文本占住时沿轴滑一个文本宽，
-    引线自然拉长（39003 的 229 与变径档 140 的文本同点互压）。
+    跨内压住前档文本（124|127 两框同点）——换到另一端尾线外。
+    leader：文本由引线连回线中点，中点处被邻档文本占住时沿轴滑一个
+    文本宽，引线自然拉长（39003 的 229 与变径档 140 的文本同点互压）。
     """
     if geom["style"] == "outside":
         alt = _plan_dim_geometry(canvas, a, b, direction, offset_mm, text,
-                                 text_far=True)
+                                 text_far=not geom["text_far"])
         if not _dim_text_blocked(canvas, alt["text_box"]):
             return alt
         return None
