@@ -1621,7 +1621,7 @@ def _merge_results(results: list[RenderResult], output_path: Path) -> RenderResu
         bom_truncated=any(r.bom_truncated for r in results),
         cut_truncated=any(r.cut_truncated for r in results),
         warnings=[w for r in results for w in r.warnings],
-        pages=len(results),
+        pages=sum(r.pages for r in results),
     )
 
 
@@ -2036,12 +2036,38 @@ def _render_document(
         if bom_truncated or cut_truncated:
             which = " & ".join(name for name, hit in
                                (("BOM", bom_truncated), ("CUT LIST", cut_truncated)) if hit)
-            warnings.append(f"{which} truncated on the sheet -- split this drawing "
-                            "into smaller spools")
+            warnings.append(f"{which} truncated on the sheet -- continued on "
+                            "the following sheet(s)")
             _draw_overflow_warning(canvas, draw_region, which)
         _draw_title_block(canvas, doc, options, x=border, y=page_h - border - title_h,
                           w=page_w - 2 * border, h=title_h,
                           sheet=(sheet_no, sheet_total) if sheet_total > 1 else None)
+
+        # 材料表满自动续页：图框/标题栏沿用本页 SHEET 号，图面区留白并标明
+        # "材料表接上页"，BOM/切割面板从截断处继续画（项号/球标跨页对齐）
+        cont_pages = 0
+        if (bom_truncated or cut_truncated) and options.show_bom:
+            bom_h = page_h - 2 * border - title_h - 4
+            n_parts = len(_bom_panel_pages(len(bom_rows), len(cut_pieces),
+                                           bom_h, options.show_cut_table))
+            pdf = canvas.pdf
+            for j in range(1, n_parts):
+                pdf.add_page()
+                _draw_border(canvas, page_w, page_h, border)
+                canvas.text(((draw_region[0] + draw_region[2]) / 2,
+                             (draw_region[1] + draw_region[3]) / 2),
+                            "MATERIAL LIST CONTINUED FROM PREVIOUS SHEET",
+                            size=8.0)
+                _draw_bom_panel(
+                    canvas, bom_rows, cut_pieces, welds, doc,
+                    x=page_w - border - bom_w, y=border + 2,
+                    w=bom_w - 2, h=bom_h,
+                    show_cut_table=options.show_cut_table, part=j)
+                _draw_title_block(
+                    canvas, doc, options, x=border, y=page_h - border - title_h,
+                    w=page_w - 2 * border, h=title_h,
+                    sheet=(sheet_no, sheet_total) if sheet_total > 1 else None)
+            cont_pages = n_parts - 1
 
     bom_lines = [
         BomLine(item=str(r["item"]), description=r["description"], nps=r["nps"],
@@ -2065,7 +2091,7 @@ def _render_document(
         bom_truncated=bom_truncated,
         cut_truncated=cut_truncated,
         warnings=warnings,
-        pages=sheet_total or 1,
+        pages=(sheet_total or 1) + cont_pages,
     )
 
 
@@ -6654,6 +6680,7 @@ _BOM_HEAD_MM = 9.4       # 面板头(cursor=y+4,+2.0)+表头(+3.4)
 _BOM_TAIL_MM = 8.0       # 无切割表时行区底部保留
 _CUT_HEAD_MM = 10.2      # CUT LIST 标题(+3.0+4.0)+表头(+3.2)
 _CUT_TAIL_MM = 12.0      # 切割表行区底部保留（含 WELDS 摘要）
+_CUT_BAND_MM = 30.0      # 带切割表时 BOM 行区的底部总预留（旧版魔数 30）
 
 
 def _bom_capacity(region_h: float, show_cut_table: bool) -> int:
@@ -6663,11 +6690,54 @@ def _bom_capacity(region_h: float, show_cut_table: bool) -> int:
     return max(4, int((region_h - head - tail) / _BOM_ROW_MM))
 
 
+def _bom_panel_pages(n_rows: int, n_cuts: int, h: float,
+                     show_cut_table: bool) -> list[tuple[int, int, int, int]]:
+    """BOM 面板行分片的唯一权威：材料表满自动续页的预判与绘制共用。
+
+    返回 [(bom_lo, bom_hi, cut_lo, cut_hi), ...]——第 0 片对应主图页面板，
+    其后每片对应一张"材料表续"页（同面板几何，从上片截断处继续）。
+    精确模拟旧版逐行绘制的 cursor 判定（含截断时 "..." 占 3mm 挤压后续
+    切割行空间的效果），保证分片边界与实际绘制完全一致。
+    """
+    tail = _CUT_BAND_MM if show_cut_table else _BOM_TAIL_MM
+    pages: list[tuple[int, int, int, int]] = []
+    bom_lo = cut_lo = 0
+    for _ in range(10000):
+        slots_bom = max(0, int((h - _BOM_HEAD_MM - tail) // _BOM_ROW_MM) + 1)
+        bom_hi = min(bom_lo + slots_bom, n_rows)
+        bom_trunc = bom_hi < n_rows
+        cursor = _BOM_HEAD_MM + _BOM_ROW_MM * (bom_hi - bom_lo)
+        if bom_trunc:
+            cursor += _BOM_ROW_MM       # "..." 占位，挤压后续切割行空间
+        cut_hi = cut_lo
+        if show_cut_table and n_cuts:
+            slots_cut = int((h - _CUT_TAIL_MM - cursor - _CUT_HEAD_MM)
+                            // _BOM_ROW_MM) + 1
+            cut_hi = min(cut_lo + max(0, slots_cut), n_cuts)
+        if (n_rows or n_cuts) and bom_hi == bom_lo and cut_hi == cut_lo:
+            # 病态小面板（一行都装不下）防死循环：该片强制各含 1 行不丢行；
+            # 正常面板 BOM 满页挤压切割行 0 行属真实语义，不受影响
+            bom_hi = bom_lo + 1
+            if cut_lo < n_cuts:
+                cut_hi = cut_lo + 1
+        pages.append((bom_lo, bom_hi, cut_lo, cut_hi))
+        if bom_hi >= n_rows and cut_hi >= n_cuts:
+            return pages
+        bom_lo, cut_lo = bom_hi, cut_hi
+    return pages
+
+
 def _draw_bom_panel(canvas: _Canvas, bom_rows: dict, cut_pieces: list[CutPiece],
                     welds: list[Weld], doc: PcfDocument,
                     x: float, y: float, w: float, h: float,
-                    show_cut_table: bool) -> tuple[bool, bool]:
-    """Draw the BOM/cut-list panel; return (bom_truncated, cut_truncated)."""
+                    show_cut_table: bool,
+                    part: int = 0) -> tuple[bool, bool]:
+    """Draw the BOM/cut-list panel; return (bom_truncated, cut_truncated).
+
+    ``part`` selects which slice of ``_bom_panel_pages`` to draw: 0 = the
+    on-drawing panel, >=1 = a "material list continued" page that resumes
+    from the previous slice's truncation point.
+    """
     bom_truncated = False
     cut_truncated = False
     pdf = canvas.pdf
@@ -6693,13 +6763,11 @@ def _draw_bom_panel(canvas: _Canvas, bom_rows: dict, cut_pieces: list[CutPiece],
     pdf.line(x, cursor, x + w, cursor)
 
     rows = sorted(bom_rows.values(), key=lambda r: _item_sort_key(r["item"]))
+    cuts_sorted = sorted(cut_pieces, key=lambda p: -p.cut_length)
+    bom_lo, bom_hi, cut_lo, cut_hi = _bom_panel_pages(
+        len(rows), len(cuts_sorted), h, show_cut_table)[part]
     max_desc_chars = max(int((col_nps - col_desc) / 1.55), 8)
-    for row in rows:
-        if cursor > y + h - (30 if show_cut_table else 8):
-            pdf.text(col_item, cursor + 2.6, "...")
-            cursor += 3.0
-            bom_truncated = True
-            break
+    for row in rows[bom_lo:bom_hi]:
         if row["class"] == "PIPE":
             qty = (format_mm(row["length_in"] * 25.4) if metric_qty
                    else format_feet_inches(row["length_in"]))
@@ -6716,6 +6784,10 @@ def _draw_bom_panel(canvas: _Canvas, bom_rows: dict, cut_pieces: list[CutPiece],
         pdf.text(col_nps, cursor + 2.6, row["nps"])
         pdf.text(col_qty, cursor + 2.6, qty)
         cursor += 3.0
+    if bom_hi < len(rows):
+        pdf.set_font("Helvetica", size=5.5)
+        pdf.text(col_item, cursor + 2.6, "...")
+        bom_truncated = True
 
     if show_cut_table and cut_pieces:
         cursor += 3.0
@@ -6727,16 +6799,15 @@ def _draw_bom_panel(canvas: _Canvas, bom_rows: dict, cut_pieces: list[CutPiece],
         pdf.text(col_nps, cursor + 2.4, "LENGTH")
         cursor += 3.2
         pdf.line(x, cursor, x + w, cursor)
-        for piece in sorted(cut_pieces, key=lambda p: -p.cut_length):
-            if cursor > y + h - 12:
-                pdf.text(col_item, cursor + 2.6, "...")
-                cursor += 3.0
-                cut_truncated = True
-                break
+        for piece in cuts_sorted[cut_lo:cut_hi]:
             pdf.text(col_item, cursor + 2.6, piece.label)
             pdf.text(col_desc, cursor + 2.6, piece.nps)
             pdf.text(col_nps, cursor + 2.6, piece.cut_length_text(doc.units_coords))
             cursor += 3.0
+        if cut_hi < len(cuts_sorted):
+            pdf.set_font("Helvetica", size=5.5)
+            pdf.text(col_item, cursor + 2.6, "...")
+            cut_truncated = True
 
     # Weld summary at panel bottom.
     counts: dict[str, int] = {}
