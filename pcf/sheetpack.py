@@ -3,8 +3,10 @@
 分页优先沿管线邻接链划分连续区间：每页是链上连续的一段，小支路跟随
 主链节点、超窗长支路拆成独立连续链，页联合盒不得超过可用窗口；在最少
 可行页数下用动态规划使各页零件数尽量均匀。单件自身超窗等不能按整件
-划分的情形，回退到窗口网格切片（长直管可在穿越点切开）。BOM 行数超容量
-仅警告（绘制侧截断兜底）。
+划分的情形，回退到窗口网格切片（长直管可在穿越点切开）。链式区间 DP
+的页可行性同时受图幅窗口与 BOM 行容量约束（材料表满的页自动再拆，
+单链节点自身超容量的保底整页塞、由绘制侧截断+警告兜底；网格回退路径
+BOM 行数仅警告）。
 """
 
 from __future__ import annotations
@@ -170,27 +172,55 @@ def _decompose_groups(groups: list[list[int]], adj: dict[int, set[int]],
 
 
 def _partition_groups(groups: list[list[int]], boxes: list,
-                      uw: float, uh: float) -> list[tuple[int, int]] | None:
-    """连续区间 DP：先用最少页数装下，再最小化各页零件数方差。"""
+                      uw: float, uh: float,
+                      info: SheetInfo | None = None,
+                      capacity_rows: int | None = None,
+                      show_cut_table: bool = True) -> list[tuple[int, int]] | None:
+    """连续区间 DP：先用最少页数装下，再最小化各页零件数方差。
+
+    info/capacity_rows 给定时，页 BOM 行数（unique 行 key + 切割表行数）
+    超容量的多节点区间不可行——材料表满的页自动再拆；单节点区间不受
+    BOM 约束（单节点自身超容量无法靠整件划分解决，保底整页塞，由绘制
+    侧截断兜底），避免把链式整体打回网格回退。
+    """
     weights = [len(g) for g in groups]
     m = len(groups)
     group_boxes = []
+    group_keys: list[set] = []
+    group_pipes: list[int] = []
     for group in groups:
         box = None
+        keys: set = set()
+        npipes = 0
         for i in group:
             box = _union(box, boxes[i])
+            if info is not None and info.bom_keys[i] is not None:
+                keys.add(info.bom_keys[i])
+            if info is not None and info.pipes[i]:
+                npipes += 1
         if box is not None and not _fits(box, uw, uh):
             return None             # 单节点连同其支路已超窗，交给切管回退
         group_boxes.append(box)
+        group_keys.append(keys)
+        group_pipes.append(npipes)
 
     # ends[i] = 从第 i 组开始且装得进一页的所有右端点（左闭右开）。
     ends: dict[int, list[int]] = {}
     for i in range(m):
         box = None
+        keys: set = set()
+        npipes = 0
         for j in range(i + 1, m + 1):
             box = _union(box, group_boxes[j - 1])
+            keys |= group_keys[j - 1]
+            npipes += group_pipes[j - 1]
             if box is not None and not _fits(box, uw, uh):
                 break               # 区间再向右扩，联合盒不可能重新变小
+            if (info is not None and capacity_rows is not None
+                    and j > i + 1
+                    and len(keys) + (npipes if show_cut_table else 0)
+                    > capacity_rows):
+                break               # 区间再向右扩，BOM 行数只增不减
             ends.setdefault(i, []).append(j)
         if i not in ends:
             return None
@@ -227,8 +257,12 @@ def _partition_groups(groups: list[list[int]], boxes: list,
 
 
 def _chain_plan(info: SheetInfo, usable: tuple[float, float, float, float],
-                conn_tol: float):
-    """链式连续均匀分页；不能按整件划分时返回 None，由网格切片兜底。"""
+                conn_tol: float, capacity_rows: int | None = None,
+                show_cut_table: bool = True):
+    """链式连续均匀分页；不能按整件划分时返回 None，由网格切片兜底。
+
+    capacity_rows 给定时区间 DP 同时受 BOM 行容量约束（_partition_groups）。
+    """
     if conn_tol <= 1e-9:
         return None
     boxes = info.boxes
@@ -355,7 +389,8 @@ def _chain_plan(info: SheetInfo, usable: tuple[float, float, float, float],
         if sequences is None:
             return None
         for sequence in sequences:
-            intervals = _partition_groups(sequence, boxes, uw, uh)
+            intervals = _partition_groups(sequence, boxes, uw, uh,
+                                          info, capacity_rows, show_cut_table)
             if intervals is None:
                 return None
             for start, end in intervals:
@@ -458,8 +493,12 @@ def plan(info: SheetInfo,
                     list[tuple[int, int]],
                     dict[int, list[tuple[float, float, tuple[int, int]]]],
                     list[str]]:
-    """连续、不超框优先，零件数均匀次之；异常拓扑回退网格切片。"""
-    chained = _chain_plan(info, usable, conn_tol)
+    """连续、不超框优先，零件数均匀次之；异常拓扑回退网格切片。
+
+    链式路径把 capacity_rows 作为区间 DP 的 BOM 行容量约束（材料表满的
+    页自动再拆）；超容量仅对单节点页等无法整件划分的情形兜底警告。
+    """
+    chained = _chain_plan(info, usable, conn_tol, capacity_rows, show_cut_table)
     if chained is not None:
         pages, cuts, comp_cell, seg_cells, notes = chained
         _move_riders(info, comp_cell, pages)
