@@ -686,15 +686,20 @@ class PcfApp:
         self.pipe_tree.selection_set(iid)
         menu = tk.Menu(self.root, tearoff=0)
         pdf = r.get("pdf")
-        menu.add_command(label="打开 PDF", state=tk.NORMAL if pdf else tk.DISABLED,
+        pdf_ok = bool(pdf and os.path.isfile(pdf))
+        menu.add_command(label="打开 PDF", state=tk.NORMAL if pdf_ok else tk.DISABLED,
                          command=lambda: self._open_path(pdf))
         folder = r.get("folder") or os.path.dirname(r["path"])
+        drawings = os.path.join(folder, "drawings")
         menu.add_command(label="打开输出目录",
-                         command=lambda: self._open_path(os.path.join(folder, "drawings")))
+                         state=tk.NORMAL if os.path.isdir(drawings) else tk.DISABLED,
+                         command=lambda: self._open_path(drawings))
+        pcf_ok = os.path.isfile(r["path"])
         menu.add_command(label="在资源管理器中选中 PCF",
+                         state=tk.NORMAL if pcf_ok else tk.DISABLED,
                          command=lambda: self._reveal_file(r["path"]))
         menu.add_separator()
-        menu.add_command(label="重新预览",
+        menu.add_command(label="重新预览", state=tk.NORMAL if pcf_ok else tk.DISABLED,
                          command=lambda: self._start_live_preview(r["path"], r["ref"]))
         try:
             menu.tk_popup(event.x_root, event.y_root)
@@ -711,13 +716,16 @@ class PcfApp:
 
     @staticmethod
     def _reveal_file(path):
-        """资源管理器中选中文件（/select 参数）；失败退回打开所在目录"""
+        """资源管理器中选中文件（/select,<path> 必须是同一参数）；
+        路径不存在或调用失败时退回打开所在目录"""
+        if not path or not os.path.exists(path):
+            return
         try:
             import subprocess
-            subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+            subprocess.Popen(["explorer", "/select," + os.path.normpath(path)])
         except OSError:
             try:
-                os.startfile(os.path.dirname(path))
+                os.startfile(path if os.path.isdir(path) else os.path.dirname(path))
             except OSError:
                 pass
 
