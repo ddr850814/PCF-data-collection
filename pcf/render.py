@@ -92,6 +92,10 @@ class RenderOptions:
     # 焊点圆点/编号绘制开关（derive_welds 与 RenderResult.welds 数据不受
     # 影响）。合并总图只看走向/接图关系，关掉后图面不出焊点。
     show_welds: bool = True
+    # 合并总图管线配色：{管线号: (r,g,b)}。设置后每条管线的管线/元件按线
+    # 着色（接图块/图框等公共件保持黑色），原材料表栏位改画管线图例——
+    # PDF 出带框面板，预览画同栏位的无框图例（版面与 PDF 一致）。
+    pipeline_colors: dict[str, tuple[int, int, int]] | None = None
     # Page length (mm) of the bar drawn across a flange's gasket face; 按比例
     # 图按孔径拟合，此值仅在缺孔径时兜底。
     flange_bar_mm: float = 3.8
@@ -1417,7 +1421,8 @@ def _render_pdf_nts(doc: PcfDocument, options: RenderOptions, backend, pdf,
     """
     warnings: list[str] = []
     border = 6.0
-    bom_w = page_w * 0.24 if options.show_bom else 0.0
+    # 合并总图管线图例占原材料表栏位（图例每页都出，与 BOM 面板同几何）
+    bom_w = page_w * 0.24 if (options.show_bom or options.pipeline_colors) else 0.0
     title_h = page_h * 0.16
     draw_region = (border + 2, border + 2,
                    page_w - 2 * border - bom_w - 4,
@@ -1645,6 +1650,32 @@ def render_scene(
     return scene, result
 
 
+def _draw_pipeline_legend(canvas: _Canvas, colors: dict,
+                          x: float, y: float, w: float, h: float,
+                          bordered: bool) -> None:
+    """合并总图管线图例：色样 + 管线号，占用原材料表栏位。
+
+    行序即管线在合并文档中的顺序（与配色调色板分配同序）。行数超出
+    面板高度时截断（合并条数远超行容量时图例本身已失去对照意义）。
+    """
+    with canvas.tagged("legend"):
+        if bordered:
+            with canvas.pdf.local_context():
+                canvas.pdf.set_line_width(0.3)
+                canvas.pdf.rect(x, y, w, h, style="D")
+        canvas.text((x + 4, y + 9), "PIPELINES", size=8.0, centred=False)
+        row = y + 20
+        row_h = 8.5
+        for ref, rgb in colors.items():
+            if row > y + h - 4:
+                break
+            with canvas.pdf.local_context():
+                canvas.pdf.set_draw_color(*rgb)
+                canvas.line((x + 4, row), (x + 24, row), width=1.1)
+            canvas.text((x + 28, row + 1), ref, size=7.0, centred=False)
+            row += row_h
+
+
 def _render_document(
     doc: PcfDocument,
     options: RenderOptions,
@@ -1663,7 +1694,12 @@ def _render_document(
 
     # ---- layout regions -------------------------------------------------
     border = 6.0
-    bom_w = page_w * 0.24 if (options.show_bom and not options.preview) else 0.0
+    # 合并总图（pipeline_colors）：图例栏与 PDF 同位——预览版面与 PDF 一致；
+    # 单线预览（无配色）保持整页图面不变
+    if options.pipeline_colors:
+        bom_w = page_w * 0.24
+    else:
+        bom_w = page_w * 0.24 if (options.show_bom and not options.preview) else 0.0
     title_h = 0.0 if options.preview else page_h * 0.16
     draw_region = (
         border + 2, border + 2,
@@ -1839,6 +1875,7 @@ def _render_document(
     # 接图/终点坐标盒子（tags, 锚点, 文字行, 图心）同链收集：延后到
     # 全部幻影/示意虚线画完后统一 place（见 flush 处注释）
     junction_boxes: list[tuple[tuple[str, ...], Vec2, list[str], Vec2]] = []
+    pcolors = options.pipeline_colors or {}
     for idx, (comp, ref) in enumerate(comps):
         # 语义标签：直管段按管线号（拆图/分图按 run 定位），其余元件按
         # UCI（缺省退回序号）。PDF 出图后端原样忽略。
@@ -1846,6 +1883,10 @@ def _render_document(
                else ("component", comp.uci or str(idx)))
         try:
             with canvas.tagged(*tag):
+                rgb = pcolors.get(ref or "")
+                if rgb is not None:
+                    canvas.pdf.set_draw_color(*rgb)
+                    canvas.pdf.set_text_color(*rgb)
                 anchor = _draw_component(canvas, projector, comp, doc,
                                          flange_face_pts, flange_bar_mm,
                                          olet_header_pts, olet_branch_conn,
@@ -1856,6 +1897,10 @@ def _render_document(
             anchor = None
         if anchor is not None:
             anchors[idx] = anchor
+    if pcolors:
+        # 公共件（设备管口/接图块/图框/图例）恢复黑色
+        canvas.pdf.set_draw_color(0, 0, 0)
+        canvas.pdf.set_text_color(0, 0, 0)
 
     if equip_recs:
         _draw_equipment_connections(canvas, projector, equip_recs, comps,
@@ -2081,6 +2126,14 @@ def _render_document(
     # 等图纸家具。
     with canvas.tagged("furniture"):
         _draw_north_arrow(canvas, projector, (draw_region[0] + 8, draw_region[1] + 10))
+    # 合并总图管线图例：预览画在图例栏（无框，不进 furniture——GUI 回放
+    # 只重画指北针/NTS，图例要作为普通图元随缩放走）；PDF 走下方带框面板
+    if options.pipeline_colors and options.preview:
+        with canvas.tagged("legend"):
+            _draw_pipeline_legend(canvas, options.pipeline_colors,
+                                  x=page_w - bom_w + 4, y=border + 6,
+                                  w=bom_w - 10, h=page_h - 2 * border - 8,
+                                  bordered=False)
     bom_truncated = cut_truncated = False
     cont_pages = 0                  # 函数级初始化：预览跳过家具块也要算总页数
     if not options.preview:
@@ -2091,6 +2144,12 @@ def _render_document(
                 x=page_w - border - bom_w, y=border + 2,
                 w=bom_w - 2, h=page_h - 2 * border - title_h - 4,
                 show_cut_table=options.show_cut_table)
+        elif options.pipeline_colors:
+            # 合并总图：原材料表栏位改画管线图例（带框面板，几何同 BOM 面板）
+            _draw_pipeline_legend(canvas, options.pipeline_colors,
+                                  x=page_w - border - bom_w, y=border + 2,
+                                  w=bom_w - 2, h=page_h - 2 * border - title_h - 4,
+                                  bordered=True)
         if bom_truncated or cut_truncated:
             which = " & ".join(name for name, hit in
                                (("BOM", bom_truncated), ("CUT LIST", cut_truncated)) if hit)

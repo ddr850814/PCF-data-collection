@@ -479,6 +479,35 @@ def _merged_sheet_name(files) -> str:
     return "".join(c for c in stem if c not in '\\/:*?"<>|') or "合并图"
 
 
+# 合并总图管线配色：可辨色循环（打印友好，避开黑/白/过亮）
+_PIPELINE_PALETTE = [
+    (192, 0, 0),     # 红
+    (0, 112, 192),   # 蓝
+    (0, 145, 64),    # 绿
+    (237, 125, 49),  # 橙
+    (112, 48, 160),  # 紫
+    (0, 150, 150),   # 青
+    (168, 94, 33),   # 棕
+    (199, 0, 143),   # 品红
+    (130, 120, 20),  # 橄榄
+    (90, 90, 90),    # 灰
+    (0, 66, 128),    # 深蓝
+    (139, 0, 0),     # 深红
+    (40, 110, 40),   # 深绿
+    (85, 50, 120),   # 深紫
+]
+
+
+def _pipeline_colors(doc) -> dict:
+    """按合并文档管线序分配颜色：同线同色，超出调色板循环。"""
+    out: dict = {}
+    for i, pipeline in enumerate(doc.pipelines):
+        ref = (pipeline.reference or "").strip()
+        if ref and ref not in out:
+            out[ref] = _PIPELINE_PALETTE[i % len(_PIPELINE_PALETTE)]
+    return out
+
+
 def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
                       paper=None, project="", job="", revision=None,
                       notes=None, properties=None, to_scale=False,
@@ -524,6 +553,7 @@ def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
     options.show_dimensions = False
     options.show_bom = False
     options.show_welds = False
+    options.pipeline_colors = _pipeline_colors(merged)
     if weld_number_overrides:
         # 各文件的焊点覆写按 weld key 取并集（合并图焊点编号全局连续）
         union: dict = {}
@@ -577,6 +607,7 @@ def render_merged_scene(entries, north_axis=None, quadrant=None, paper=None,
     # 合并图预览同样不出尺寸（与合并 PDF 同一区别约定）
     options.show_dimensions = False
     options.show_welds = False
+    options.pipeline_colors = _pipeline_colors(merged)
     options.continuations = cont_map.get(stem, [])
     options.neighbour_docs = {stem: merged}
     if weld_number_overrides:
