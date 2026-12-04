@@ -10,6 +10,7 @@ import os
 import queue
 import re
 import threading
+import time
 import traceback
 import tkinter as tk
 import tkinter.font as tkfont
@@ -248,6 +249,11 @@ class PcfApp:
                 fn()
             except Exception:
                 traceback.print_exc()
+                log = getattr(self, "_crash_log", None)
+                if log:
+                    log.write(f"[UI 泵异常 {time.strftime('%H:%M:%S')}]\n")
+                    traceback.print_exc(file=log)
+                    log.flush()
         self.root.after(50, self._drain_ui_queue)
 
     # ==================== 事件处理 ====================
@@ -1244,9 +1250,33 @@ class PcfApp:
         return str(value)
 
 
+def _crash_log_path():
+    """崩溃日志：复现闪退时留硬崩溃栈与回调异常现场（%TEMP% 不入库）"""
+    import tempfile
+    return os.path.join(tempfile.gettempdir(), "pcf_app_crash.log")
+
+
 def main():
+    import faulthandler
+
+    # 硬崩溃取证：native 段错误等 Python 接不到的崩溃也留栈；启动即清空旧日志
+    log = open(_crash_log_path(), "w", encoding="utf-8")
+    log.write(f"--- PCF收集器 启动 {time.strftime('%Y-%m-%d %H:%M:%S')} ---\n")
+    log.flush()
+    faulthandler.enable(log)
+
     root = ttkb.Window(themename="cosmo")
+
+    def _log_exc(msg, *args):
+        log.write(f"[回调异常 {time.strftime('%H:%M:%S')}]\n")
+        traceback.print_exception(msg, file=log)
+        log.flush()
+        messagebox.showerror("界面异常（已记录日志）", "".join(
+            traceback.format_exception(msg))[-1500:], parent=root)
+
+    root.report_callback_exception = _log_exc
     app = PcfApp(root)
+    app._crash_log = log          # UI 泵异常也落日志（原 print_exc 无窗口时不可见）
     root.mainloop()
 
 

@@ -116,6 +116,7 @@ py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 - 合并预览：出图完成后预览画布自动切到合并总显示（pcf_renderer.render_merged_scene，preview=True 纯图面多页场景）；_preview_path 置 None——合并预览无单一文件桶，焊点单击改号禁用（写进误桶会污染单图覆盖表），覆写表并集传入保编号显示与 PDF 一致
 
 ### 球标与 GUI
+- **GUI 启动用 pyw**（`pyw -3 -X utf8 pcf_app.py`）：py 控制台启动附黑窗，黑窗被关/回收会连带杀 GUI——「打开文件夹时闪退且无任何日志」即此假象，非代码 bug；崩溃取证常驻：main() 里 faulthandler + root.report_callback_exception 写 `%TEMP%\pcf_app_crash.log`（启动清空），UI 泵异常同落盘且回调异常弹窗提示
 - callout 单一风格，裸标签靠邻近推断在繁忙图纸/NTS 拉近时失效；leader foot 与邻件锚/焊点留白；切割件标注点中点优先、四分点逃生；垫片/螺栓并入任一端法兰，无法兰单独球标；标题栏标签比值低一级（原有层级），仅值用 _SHEET_FONT 8.0
 - 管材球标跳过 CONTINUATION/EXCLUDE 虚线副本：虚线边界管走组件遍历有锚点，同料号键会命中实管 BOM 行，给虚线标项号=假记料（BR3S-30001 虚线上标 3，6→5）；虚线弯头走 _draw_phantom_mate 无锚点天然不标，勿"顺手"统一
 - 仪表位号圈在标注链最末统一放置（组件遍历时只收集，画在 callouts 之后、图框家具之前）：随件绘制时避让只见文档序在前的线段（XV 阀体/尺寸线/球标引线画在其后，圈叠上阀体而评分=0 假干净）；尺寸线本体与球标引线不避让已放圈，故圈必须最后画。验证=PDF 矢量扫描气泡圆心 60% 区穿线数（329 圈重叠 13→0）
