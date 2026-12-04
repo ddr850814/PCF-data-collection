@@ -3545,6 +3545,8 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
         ep = [p.xyz for p in c.connection_points()]
         if len(ep) >= 2 and ep[0] in pos and ep[1] in pos:
             pipe_segs.append((ep[0], ep[1]))
+    # 管端点集：贴附件判定的反例特征——组内含直管就是管线连通组，不是挂壁件
+    pipe_ends = {ep for seg in pipe_segs for ep in seg}
     to_snap: list[tuple[list[Vec3], Vec3, Vec3, Vec3, float]] = []
     kept_boxes = []
     free_drop: set[Vec3] = set()
@@ -3569,6 +3571,14 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                     break
             if hit:
                 break
+        if hit and any(k in pipe_ends for k in keys):
+            # 组内含直管：是管线连通组而非挂壁附件。合并出图时相邻管线的
+            # 管端会恰好落在对方管段延长线上（两条支线接同一外部头、管端
+            # 相距仅几十毫米）——误判成贴附件会把整组排除出竖排打包与适配
+            # 统计：适配比停在 1.0 不缩放、图溢出页面，接图盒被 place_label
+            # 的 _clamp 拉回页内而引线/锚点飞在页外。照常参与打包。
+            # 全量 366 张语料扫描：单文件渲染零命中，行为不变。
+            hit = None
         if hit:
             to_snap.append((keys, *hit))
         elif len(keys) == 1:
