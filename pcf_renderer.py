@@ -457,7 +457,16 @@ def _build_merged_document(entries, encoding="auto", progress_cb=None):
 
     report("合并文档...", len(files), len(files))
     result = merge_documents(merged_docs)
-    return result.document, files, result
+    doc = result.document
+    # 合并总图不画管架（用户定稿）：系统图看走向/焊点/接图关系，支架/支座
+    # 在多线同廊的合并图上成片穿插只会压住管线。文档级剔除——布局/尺寸/
+    # BOM 汇总同步不含管架，单线出图不受影响。
+    from pcf.skeys import classify
+    for pipeline in doc.pipelines:
+        pipeline.components = [
+            c for c in pipeline.components
+            if classify(c.type, c.skey) != "SUPPORT"]
+    return doc, files, result
 
 
 def _merged_sheet_name(files) -> str:
