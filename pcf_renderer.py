@@ -427,6 +427,93 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
     return summaries
 
 
+def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
+                      paper=None, project="", job="", revision=None,
+                      notes=None, properties=None, to_scale=False,
+                      spool_key=None, detect_ffw=False,
+                      nts_min_mm=None, nts_max_mm=None, skew_deg=None,
+                      encoding="auto", weld_number_overrides=None,
+                      progress_cb=None) -> dict:
+    """合并出图：把选中的 PCF 按厂区坐标合成一个虚拟文档，渲染为一份 PDF。
+
+    entries: [(Path, 管线号列表或 None=整文件)]。同一文件夹导出的文件共享
+    厂区坐标系，合并后管线间 END-CONNECTION 声明的对侧就在本图——按
+    「管线直通」画实线连通，不再出 SEE ISO 接图块；BOM 同料号自动并数量，
+    焊点编号全系统连续。只出 PDF，不写 CSV/sidecar。
+
+    合并走 pcf.merge_documents（料号冲突自动重编号）；传入文档先深拷贝，
+    避免料号重编写穿 GUI 的整套文档缓存（预览/单图出图共用）。
+    """
+    from copy import deepcopy
+
+    from pcf import merge_documents
+
+    report = progress_cb or (lambda *a: None)
+    entries = [(Path(p), refs) for p, refs in entries]
+    files = [p for p, _ in entries]
+    merged_docs = []
+    for i, (path, refs) in enumerate(entries):
+        report(f"解析 {path.name}", i)
+        doc = load(path, encoding=encoding)
+        if refs is not None:
+            wanted = {r.upper() for r in refs}
+            doc.pipelines = [pl for pl in doc.pipelines
+                             if pl.reference.upper() in wanted]
+            if not doc.pipelines:
+                raise ValueError(f"{path.name}: 未找到选中的管线 {sorted(wanted)}")
+        merged_docs.append(deepcopy(doc))
+    if len(merged_docs) < 2:
+        raise ValueError("合并出图至少需要两个 PCF 文件")
+
+    report("合并文档...", len(files))
+    result = merge_documents(merged_docs)
+    merged = result.document
+
+    # 合并图名：合并-<首文件>[-<次文件>...，最多列 3 个，多则加"等"]
+    stems = [p.stem for p in files]
+    if len(stems) > 3:
+        stem = "-".join(stems[:3]) + "等合并"
+    else:
+        stem = "-".join(stems) + "合并"
+    stem = "".join(c for c in stem if c not in '\\/:*?"<>|') or "合并图"
+
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    pdf_path = out / (stem + ".pdf")
+
+    report("解析续接关系...", len(files))
+    try:
+        cont_map = build_continuation_map([(stem, merged)])
+    except Exception:
+        cont_map = {}
+    neighbour_docs = {stem: merged}
+
+    common = dict(
+        out_dir=str(out.resolve()), north_axis=north_axis, quadrant=quadrant,
+        paper=paper, project=project, job=job, revision=revision, notes=notes,
+        properties=properties, to_scale=to_scale, spool_key=spool_key,
+        detect_ffw=detect_ffw, nts_min_mm=nts_min_mm,
+        nts_max_mm=nts_max_mm, skew_deg=skew_deg,
+    )
+    options = _prepare_options(pdf_path, common, cont_map.get(stem, []),
+                               neighbour_docs)
+    if weld_number_overrides:
+        # 各文件的焊点覆写按 weld key 取并集（合并图焊点编号全局连续）
+        union: dict = {}
+        for ov in weld_number_overrides.values():
+            union.update(ov or {})
+        options.weld_number_overrides = union or None
+
+    report(f"渲染 {stem}.pdf", len(files))
+    rendered = render_pdf(merged, pdf_path, options)
+    warnings = list(rendered.warnings) + list(result.warnings)
+    return {
+        "pdf": str(pdf_path), "pcf": [str(p) for p in files],
+        "welds": len(rendered.welds), "bom": len(rendered.bom),
+        "cuts": len(rendered.cut_pieces), "warnings": warnings,
+    }
+
+
 def _auto_workers(n_files: int) -> int:
     """默认并行度：CPU 核数封顶 8（每个 worker 要驻留整套文档，核多内存也
     翻倍）；文件数少于进程数时降到文件数，一两张图不值得起进程池。"""

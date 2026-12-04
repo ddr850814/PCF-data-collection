@@ -168,6 +168,11 @@ class PcfApp:
                                       bootstyle=(WARNING, OUTLINE))
         self.btn_render.pack(side=LEFT, padx=4)
 
+        # 合并出图：勾选的多张 PCF 按厂区坐标合成一张综合轴测图（只出 PDF）
+        self.btn_merge = ttkb.Button(render_frame, text="合并出图", command=self._on_render_merged,
+                                     bootstyle=(WARNING, OUTLINE))
+        self.btn_merge.pack(side=LEFT, padx=4)
+
         # 出图设置：全部渲染参数集中到一个弹窗按钮里
         self.render_settings = {
             "north": "Y", "quadrant": "SE", "paper": "tabloid",
@@ -1012,6 +1017,79 @@ class PcfApp:
                 self.btn_render.state(["!disabled"])
                 self.status_var.set("轴测图生成失败")
                 messagebox.showerror("生成轴测图失败", err[-1500:])
+            self._post(fail)
+
+    def _on_render_merged(self):
+        """合并出图：勾选的 PCF 按厂区坐标合成一张综合轴测图（只出 PDF）"""
+        checked = [r for r in self.pipeline_rows if r["checked"]]
+        missing = [r["name"] for r in checked if r.get("missing")]
+        if missing:
+            messagebox.showwarning(
+                "合并出图", "以下管线的原始 PCF 文件已缺失，请先重新打开 PCF 文件夹：\n"
+                + "\n".join(missing[:10]), parent=self.root)
+            return
+        # 去重（一文件一勾选行，但保险起见按路径去重并保持勾选顺序）
+        seen, entries = set(), []
+        for r in checked:
+            p = r["path"]
+            if p not in seen:
+                seen.add(p)
+                entries.append(p)
+        if len(entries) < 2:
+            messagebox.showinfo("合并出图", "请先勾选至少两个 PCF 管线再合并出图",
+                                parent=self.root)
+            return
+
+        s = self.render_settings
+        folder = checked[0].get("folder") or os.path.dirname(checked[0]["path"])
+        self.btn_merge.state(["disabled"])
+        self.status_var.set(f"正在合并出图（{len(entries)} 张）...")
+        thread = threading.Thread(
+            target=self._render_merged_worker,
+            args=(folder, entries, s["north"], s["quadrant"], s["paper"],
+                  s["to_scale"], s["nts_min"], s["nts_max"], s["skew"],
+                  s.get("encoding", "auto")), daemon=True)
+        thread.start()
+
+    def _render_merged_worker(self, folder, paths, north, quadrant, paper,
+                              to_scale, nts_min, nts_max, skew,
+                              encoding="auto"):
+        """后台合并出图（工作线程）：合成虚拟文档渲染一份 PDF"""
+        try:
+            import pcf_renderer
+
+            out_dir = os.path.join(folder, "drawings")
+            summary = pcf_renderer.render_merged_pdf(
+                [(p, None) for p in paths], out_dir, north_axis=north,
+                quadrant=quadrant, paper=paper, to_scale=to_scale,
+                nts_min_mm=nts_min, nts_max_mm=nts_max, skew_deg=skew,
+                encoding=encoding,
+                progress_cb=lambda msg, cur, tot: self._post(
+                    lambda m=msg: self.status_var.set(m)))
+
+            def done():
+                self.btn_merge.state(["!disabled"])
+                warns = summary["warnings"]
+                self.status_var.set(
+                    f"合并出图完成: {os.path.basename(summary['pdf'])}"
+                    f", 焊缝 {summary['welds']} 个"
+                    + (f", 警告 {len(warns)} 条" if warns else ""))
+                msg = (f"已生成合并轴测图:\n{summary['pdf']}"
+                       f"\n\n管线 {len(paths)} 张, 焊缝 {summary['welds']} 个, "
+                       f"BOM {summary['bom']} 行")
+                if warns:
+                    msg += ("\n\n警告:\n" + "\n".join(warns[:8])
+                            + ("\n..." if len(warns) > 8 else ""))
+                messagebox.showinfo("合并出图", msg)
+                os.startfile(out_dir)
+            self._post(done)
+        except Exception:
+            err = traceback.format_exc()
+
+            def fail():
+                self.btn_merge.state(["!disabled"])
+                self.status_var.set("合并出图失败")
+                messagebox.showerror("合并出图失败", err[-1500:])
             self._post(fail)
 
     # ==================== 导出 Excel ====================

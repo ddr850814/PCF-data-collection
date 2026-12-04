@@ -14,8 +14,8 @@ PCF → 单线轴测图（ISO）渲染器：`pcf/` 渲染引擎 + ttkbootstrap G
 - `pcf/splitmerge.py` — 分页执行：按 page_of 拆文档、短管跨格接续、_orig_idx 打标继承
 - `pcf/continuations.py` — 接图点判定：**纯声明驱动**，每条 END-CONNECTION-PIPELINE = 一个接图点（CO-ORDS=坐标、CONNECTION-REFERENCE=名字），无几何匹配
 - `pcf/asc_symbols.py` + `symbols/ALIAS.asc` — Isogen .ASC 符号库单源（315 符号，先到先得）+ 阀体→阀柄 skey 厂商配对
-- `pcf_renderer.py` — CLI 批量渲染与 GUI 预览适配层（render_set 按目录缓存整套文档）
-- `pcf_app.py` — GUI（管线清单勾选出图、矢量预览、单击焊点改号 + 编号 JSON 导入导出）
+- `pcf_renderer.py` — CLI 批量渲染与 GUI 预览适配层（render_set 按目录缓存整套文档；render_merged_pdf 合并出图）
+- `pcf_app.py` — GUI（管线清单勾选出图、合并出图、矢量预览、单击焊点改号 + 编号 JSON 导入导出）
 - `PCF收集器.spec` + `version_info.py` — PyInstaller 打包配置与版本信息
 
 ## 全量渲染回归（改动渲染链后必跑）
@@ -107,6 +107,12 @@ py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 - 焊点编号覆盖（welds.weld_key / apply_number_overrides）：稳定键 = `uci:{uci}` 优先、缺 UCI 回退 `pt:{x:.3f},{y:.3f},{z:.3f}`（布局/分页无关，跨图稳定）；覆盖表就地替换编号、**允许重复号**、只动覆盖点、空表=纯自动 1..N；编号**不落库**（无 sidecar），经 RenderOptions.weld_number_overrides 透传；预览 render_preview_scene 与出图 render_pcf_files（按 pcf 路径分桶取值）均已接入，PDF 焊点表与 welds CSV 同源 result.welds 同步生效
 - 预览场景 weld 标签为三元组 `("weld", 编号, weld_key)`（重复号也能各自定位；PDF 后端忽略标签，出图无影响）；GUI 单击焊点改号，清空输入=删覆盖恢复自动号
 - 编号 JSON 批量导入导出：平铺 `{weld_key: 编号}`，文件名 `{stem}-焊点编号.json`，导出 utf-8、导入 utf-8-sig（容忍 Excel 转存 BOM）；GUI 覆盖表按 pcf 路径分桶 `self._weld_overrides`
+
+### 合并出图
+- GUI「合并出图」按钮（勾选 ≥2 个 PCF）→ pcf_renderer.render_merged_pdf：load → deepcopy → pcf.merge_documents（splitmerge 现成函数：UNITS-CO-ORDS 不一致报错、料号冲突自动重编号、重建 MATERIALS 段）→ 以合并图为唯一 sheet 建 cont_map → 正常 render_pdf，只出 PDF 不写 CSV/sidecar
+- **必须 deepcopy 再合并**：merge_documents 会改写传入文档组件的 ITEM-CODE，而 GUI render_set 按目录缓存整套文档并与预览共享——不拷贝会写穿缓存，后续预览/单图出图带上被重编的料号
+- 合并后管线间 END-CONNECTION 声明的对侧就在本图，按「管线直通」画实线连通、不出 SEE ISO 接图块（单文件多管线 test.pcf 同语义）；BOM 同料号自动并数量，焊点编号全系统连续；合并图名 = 首文件-次文件…合并（>3 个截断加"等"）
+- 焊点编号覆写：合并图把各文件覆写表按 weld key 取并集透传
 
 ### 球标与 GUI
 - callout 单一风格，裸标签靠邻近推断在繁忙图纸/NTS 拉近时失效；leader foot 与邻件锚/焊点留白；切割件标注点中点优先、四分点逃生；垫片/螺栓并入任一端法兰，无法兰单独球标；标题栏标签比值低一级（原有层级），仅值用 _SHEET_FONT 8.0
