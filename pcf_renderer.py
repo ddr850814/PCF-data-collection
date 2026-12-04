@@ -552,6 +552,9 @@ def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
     「管线直通」画实线连通，不再出 SEE ISO 接图块；BOM 同料号自动并数量，
     焊点编号全系统连续。只出 PDF，不写 CSV/sidecar。
     """
+    # 合并总图固定 A1 横向（用户定稿 2026-12）：系统图幅面不走出图设置——
+    # 多线大图的图例栏/图框/标题栏版式按 A1 定版，参数传入值一律覆盖。
+    paper = "a1"
     report = progress_cb or (lambda *a: None)
     merged, files, merge_result = _build_merged_document(
         entries, encoding=encoding, progress_cb=report)
@@ -613,6 +616,8 @@ def render_merged_scene(entries, north_axis=None, quadrant=None, paper=None,
     """
     from pcf import RenderOptions, render_scene
 
+    # 合并总图固定 A1 横向（与 render_merged_pdf 同一定稿）：不走出图设置
+    paper = "a1"
     merged, _files, _merge_result = _build_merged_document(entries, encoding)
     stem = _merged_sheet_name(_files)
     try:
