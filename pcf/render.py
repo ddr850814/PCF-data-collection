@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import sys
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import date as _date
@@ -1320,6 +1321,13 @@ def render_pdf(
         result = _render_document(doc, options, backend, page_w, page_h,
                                   pdf_path=output_path)
     pdf.output(str(output_path))
+    # 文档级告警（解析期收集，如未识别的单位声明）并入结果，排最前
+    if doc.warnings:
+        seen = set(result.warnings)
+        for w in reversed(doc.warnings):
+            if w not in seen:
+                seen.add(w)
+                result.warnings.insert(0, w)
     return result
 
 
@@ -2038,7 +2046,12 @@ def _render_document(
     if options.show_dimensions:
         dimensions = infer_dimensions(doc)
         if options.dims_sidecar:
-            dimensions = merge_with_sidecar(dimensions, load_sidecar(options.dims_sidecar))
+            sidecar_entries, sidecar_err = load_sidecar(options.dims_sidecar)
+            if sidecar_err:
+                warnings.append(sidecar_err)
+            dimensions, sidecar_warns = merge_with_sidecar(
+                dimensions, sidecar_entries)
+            warnings.extend(sidecar_warns)
         # 链连续：共享端点的相邻档继承同一偏移方向（_plan_best_dim 对该
         # 方向的候选直接采用），链条沿一条 offset 直线连续分档，不逐档各
         # 自选边。偏心变径两端地标分居大小端轴线（轴向同位、横向差一个
@@ -4187,7 +4200,9 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                     dn = _v2_len(_v2_sub(near, sp0))
                     if dn < 2.0 and (best is None or dn < best[0]):
                         best = (dn, near, far)
-            except Exception:
+            except (TypeError, ValueError, AttributeError, IndexError,
+                    ZeroDivisionError):
+                # 同 _flange_band：收窄捕获，意外异常不再静默吞掉
                 best = None
             if best is not None and _v2_len(_v2_sub(best[2], sp0)) > 1.0:
                 uu = _v2_norm(_v2_sub(best[2], sp0))
@@ -4881,8 +4896,11 @@ def _flange_band(proj, doc, comp, flange_face_pts, pre: bool = False):
             dn = _v2_len(_v2_sub(near, e0))
             if dn < 2.0 and (best is None or dn < best[0]):
                 best = (dn, near, far)
-    except Exception:
-        _FLANGE_BAND_CACHE[_key] = None
+    except (TypeError, ValueError, AttributeError, IndexError,
+            ZeroDivisionError) as e:
+        # 收窄捕获：意外异常不再静默吞掉；且失败不写缓存，下次调用
+        # 重试——旧写法把 None 缓存住，接带会被永久画丢且无迹可查
+        print(f"警告: 法兰接带计算异常 {comp.type}: {e}", file=sys.stderr)
         return None
     if best is None or _v2_len(_v2_sub(best[2], e0)) <= 1.0:
         _FLANGE_BAND_CACHE[_key] = None

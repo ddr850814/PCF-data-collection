@@ -17,6 +17,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .model import AttrLine, Component, PcfDocument, Pipeline
+from .units import unknown_unit_warnings
 
 _PIPELINE_KEY = "PIPELINE-REFERENCE"
 
@@ -88,6 +89,10 @@ def parse_document(text: str, source_path: str | None = None) -> PcfDocument:
         else:
             doc.header_lines.append(line)
 
+    # 未识别的单位声明在解析时就收集成文档级告警，渲染时并入
+    # result.warnings（stderr 兜底网只对 CLI 可见）
+    doc.warnings.extend(unknown_unit_warnings(doc.units_coords,
+                                              doc.units_bore))
     return doc
 
 
@@ -156,10 +161,22 @@ def save(doc: PcfDocument, path: str | Path) -> Path:
     path = Path(path)
     enc = getattr(doc, "source_encoding", None) or "utf-8"
     text = write_document(doc)
+    tmp = path.with_name(path.name + ".tmp")
+
+    def _write(encoding):
+        with open(tmp, "w", encoding=encoding, newline="") as fh:
+            fh.write(text)
+
     try:
-        path.write_text(text, encoding=enc, newline="")
+        _write(enc)
     except UnicodeEncodeError:
         # 原编码装不下新内容（如 GBK 原文件被编辑加入 GBK 外字符）：
         # 退 UTF-8 带 BOM，读端 auto/utf-8-sig 都能正确识别
-        path.write_text(text, encoding="utf-8-sig", newline="")
+        _write("utf-8-sig")
+    try:
+        # 原子替换：写盘中途失败/断电不会截断损毁原文件
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
     return path

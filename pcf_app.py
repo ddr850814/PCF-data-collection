@@ -76,6 +76,18 @@ class PcfApp:
 
         self._build_ui()
         self.root.after(50, self._drain_ui_queue)
+        # 关窗拦截：渲染进行中时二次确认，防半截输出文件
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _on_close(self):
+        """关窗确认：渲染进行中弹窗二次确认（后台线程随进程终止，
+        走到一半的 PDF/CSV 会以残缺文件留在输出目录）"""
+        if self._render_lock.locked():
+            if not messagebox.askokcancel(
+                    "退出", "渲染进行中，退出会留下不完整的输出文件。\n确定退出？",
+                    parent=self.root):
+                return
+        self.root.destroy()
 
     def _build_ui(self):
         """构建界面"""
@@ -368,6 +380,9 @@ class PcfApp:
         self._preview_ref = ref
         s = self.render_settings
         self.status_var.set(f"预览渲染中：{ref or pcf_path} ...")
+        # 焊点覆盖快照：渲染期间用户在别的文件上改号不会动这份拷贝，
+        # 也杜绝主线程改字典与后台遍历并发触发的 RuntimeError
+        weld_snapshot = dict(self._weld_overrides.get(pcf_path) or {})
 
         def work():
             try:
@@ -377,7 +392,7 @@ class PcfApp:
                     paper=s["paper"], to_scale=s["to_scale"],
                     nts_min_mm=s["nts_min"], nts_max_mm=s["nts_max"],
                     skew_deg=s["skew"], encoding=s.get("encoding", "auto"),
-                    weld_number_overrides=self._weld_overrides.get(pcf_path))
+                    weld_number_overrides=weld_snapshot)
                 if token == self._preview_token:
                     self._post(lambda: self._show_scene(
                         scene, result, ref, pcf_path))
@@ -1002,17 +1017,24 @@ class PcfApp:
             return
         self.btn_render.state(["disabled"])
         self.status_var.set(f"正在生成轴测图（来源: {folder}）...")
+        # 焊点覆盖快照：出图过程中用户改号不影响本批编号，渲染线程
+        # 也不再与主线程共享可变字典
+        weld_snapshot = {k: dict(v) for k, v in self._weld_overrides.items()}
         thread = threading.Thread(
             target=self._render_iso_worker,
             args=(folder, pcf_files, s["north"], s["quadrant"], s["spool"] or None,
                   s["ffw"], s["paper"], s["to_scale"], s["nts_min"], s["nts_max"],
-                  s["skew"], s.get("encoding", "auto")), daemon=True)
+                  s["skew"], s.get("encoding", "auto"), weld_snapshot), daemon=True)
         thread.start()
 
     def _render_iso_worker(self, folder, pcf_files, north, quadrant, spool_key,
                            detect_ffw, paper, to_scale, nts_min, nts_max, skew,
-                           encoding="auto"):
+                           encoding="auto", weld_overrides=None):
         """后台渲染（工作线程）"""
+        # 发起时的预览令牌：出图期间用户点了别的管线（锁忙被拒）或恰在
+        # 锁释放与 done 排队之间点了预览，令牌已变——不再自动跳预览，
+        # 尊重用户的新选择
+        token = getattr(self, "_preview_token", 0)
         try:
             import pcf_renderer
 
@@ -1023,7 +1045,7 @@ class PcfApp:
                 spool_key=spool_key, detect_ffw=detect_ffw,
                 nts_min_mm=nts_min, nts_max_mm=nts_max, skew_deg=skew,
                 encoding=encoding,
-                weld_number_overrides=self._weld_overrides,
+                weld_number_overrides=weld_overrides,
                 progress_cb=lambda msg, cur, tot: self._post(
                     lambda m=msg, c=cur, t=tot: self.status_var.set(f"{m} ({c}/{t})")))
 
@@ -1045,10 +1067,10 @@ class PcfApp:
                                 ("\n..." if len(warn_lines) > 8 else ""))
                     messagebox.showinfo("生成轴测图", msg)
                     os.startfile(out_dir)
-                # 出图后刷新清单"图"列并实时预览第一条管线
+                # 出图后刷新清单"图"列；令牌未变才自动预览第一条管线
                 self._refresh_pdf_flags()
                 src = next((s["pcf"] for s in summaries), None)
-                if src:
+                if src and token == getattr(self, "_preview_token", 0):
                     self._start_live_preview(src)
             self._post(done)
         except Exception:
@@ -1091,17 +1113,23 @@ class PcfApp:
         folder = checked[0].get("folder") or os.path.dirname(checked[0]["path"])
         self.btn_merge.state(["disabled"])
         self.status_var.set(f"正在合并出图（{len(entries)} 张）...")
+        # 焊点覆盖快照：合并渲染期间用户改号不影响本次编号
+        weld_snapshot = {k: dict(v) for k, v in self._weld_overrides.items()}
         thread = threading.Thread(
             target=self._render_merged_worker,
             args=(folder, entries, s["north"], s["quadrant"], s["paper"],
                   s["to_scale"], s["nts_min"], s["nts_max"], s["skew"],
-                  s.get("encoding", "auto")), daemon=True)
+                  s.get("encoding", "auto"), weld_snapshot), daemon=True)
         thread.start()
 
     def _render_merged_worker(self, folder, paths, north, quadrant, paper,
                               to_scale, nts_min, nts_max, skew,
-                              encoding="auto"):
+                              encoding="auto", weld_overrides=None):
         """后台合并出图（工作线程）：合成虚拟文档渲染一份 PDF"""
+        # 发起时的预览令牌：合并耗时较长，期间用户若点了别的管线预览
+        # （锁忙被拒、或恰在锁释放与 done 排队之间成功发起），令牌已变；
+        # done 里令牌相等才切画布，别顶掉用户刚点开的预览
+        token = getattr(self, "_preview_token", 0)
         try:
             import pcf_renderer
 
@@ -1122,7 +1150,7 @@ class PcfApp:
                     quadrant=quadrant, paper=paper, to_scale=to_scale,
                     nts_min_mm=nts_min, nts_max_mm=nts_max, skew_deg=skew,
                     encoding=encoding,
-                    weld_number_overrides=self._weld_overrides)
+                    weld_number_overrides=weld_overrides)
             except Exception:
                 pass
 
@@ -1134,8 +1162,9 @@ class PcfApp:
                     f", 焊缝 {summary['welds']} 个"
                     + (f", 警告 {len(warns)} 条" if warns else ""))
                 # 预览画布切到合并总显示（弹窗前重绘；合并图无单一文件
-                # 桶，path=None 禁焊点改号，防写进错误文件的覆盖表）
-                if merged_scene is not None:
+                # 桶，path=None 禁焊点改号，防写进错误文件的覆盖表）。
+                # 令牌相等才切：用户合并期间点开的新预览不被顶掉
+                if merged_scene is not None and token == getattr(self, "_preview_token", 0):
                     self._show_scene(merged_scene, merged_result,
                                      f"合并图（{len(paths)} 张）", None)
                 msg = (f"已生成合并轴测图:\n{summary['pdf']}"
@@ -1267,7 +1296,15 @@ class PcfApp:
                         v = fields.get(k, points.get(k))
                         ws.cell(row=i + 2, column=2 + j, value=self._safe_str(v))
 
-            wb.save(output_path)
+            # 原子落盘：先写 .tmp 再替换，导出中途崩溃/断电不会留下
+            # 残缺 xlsx 顶掉上次导出的完整文件
+            tmp_path = output_path + ".tmp"
+            try:
+                wb.save(tmp_path)
+                os.replace(tmp_path, output_path)
+            finally:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
 
             def done():
                 self._exporting = False

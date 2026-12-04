@@ -58,6 +58,21 @@ def csv_output_encoding(encoding: str) -> str:
     return encoding
 
 
+def _safe_cell(value):
+    """CSV 单元格防 Excel 公式注入：以 = + - @ 开头的文本前置 ' 前缀。
+
+    PCF 描述/备注来自输入文件，攻击性内容如 `=HYPERLINK(...)` 会在
+    Excel 打开时被当公式执行；数字列（int/float）原样返回不受影响。
+    """
+    if isinstance(value, str) and value.lstrip()[:1] in ("=", "+", "-", "@"):
+        return "'" + value
+    return value
+
+
+def _safe_row(cells: list) -> list:
+    return [_safe_cell(v) for v in cells]
+
+
 def _write_welds_csv(result, path: Path, encoding: str = "utf-8-sig") -> Path:
     fields = [
         "weld_number", "label", "joint", "nps", "x_mm", "y_mm",
@@ -69,14 +84,14 @@ def _write_welds_csv(result, path: Path, encoding: str = "utf-8-sig") -> Path:
         writer = csv.writer(handle)
         writer.writerow(fields)
         for weld in result.welds:
-            writer.writerow([
+            writer.writerow(_safe_row([
                 weld.number, weld.label, weld.joint or "", weld.nps,
                 weld.x_mm, weld.y_mm,
                 result.page_width_mm, result.page_height_mm,
                 weld.world_x, weld.world_y, weld.world_z,
                 weld.pipeline, weld.description or "", weld.uci,
                 weld.neighbors, weld.spool, weld.notes, weld.sheet, "",
-            ])
+            ]))
     return path
 
 
@@ -93,12 +108,12 @@ def _write_bom_csv(result, doc, path: Path, encoding: str = "utf-8-sig") -> Path
                                else format_feet_inches(line.length_in))
             else:
                 length_text = ""
-            writer.writerow([
+            writer.writerow(_safe_row([
                 line.item, getattr(line, "code", ""), line.description, line.nps,
                 line.cls, line.qty,
                 length_text, round(line.length_in, 3), round(line.weight, 3),
                 line.ucis, line.sheet,
-            ])
+            ]))
     return path
 
 
@@ -113,7 +128,7 @@ def _write_cuts_csv(result, doc, path: Path, encoding: str = "utf-8-sig") -> Pat
         writer.writerow(fields)
         for piece in sorted(result.cut_pieces, key=lambda p: -p.cut_length):
             e1, e2 = piece.end1_info, piece.end2_info
-            writer.writerow([
+            writer.writerow(_safe_row([
                 piece.label, piece.item_code or "", piece.description or "",
                 piece.spool or "", piece.pipeline, piece.nps,
                 round(piece.cut_length, 4), piece.cut_length_text(units),
@@ -123,11 +138,52 @@ def _write_cuts_csv(result, doc, path: Path, encoding: str = "utf-8-sig") -> Pat
                 e2.connection if e2 else "", e2.adjacent if e2 else "",
                 e2.weld_gap if e2 and e2.weld_gap is not None else "",
                 piece.uci or "", piece.sheet,
-            ])
+            ]))
     return path
 
 
 # ========== 渲染入口 ==========
+
+def _render_write_all(doc, options, pdf_path: Path, csv_encoding: str):
+    """渲染单文件并原子落盘全部产物：PDF/三张 CSV 均先写同目录 .tmp，
+    全部暂存成功后才依次 os.replace 覆盖正式文件，最后写 sidecar。
+
+    任一环节失败直接抛异常交由调用方记 failure——正式文件原地不动，
+    不会出现"新 PDF 配旧 CSV"的半更新状态。返回渲染 result。"""
+    pdf_tmp = pdf_path.with_name(pdf_path.name + ".tmp")
+    csv_files = (_welds_csv_path(pdf_path), _bom_csv_path(pdf_path),
+                 _cuts_csv_path(pdf_path))
+    staged: list[Path] = []
+    try:
+        result = render_pdf(doc, pdf_tmp, options)
+        staged.append(pdf_tmp)
+        for writer, target, needs_doc in (
+                (_write_welds_csv, csv_files[0], False),
+                (_write_bom_csv, csv_files[1], True),
+                (_write_cuts_csv, csv_files[2], True)):
+            tmp = target.with_name(target.name + ".tmp")
+            if needs_doc:
+                writer(result, doc, tmp, encoding=csv_encoding)
+            else:
+                writer(result, tmp, encoding=csv_encoding)
+            staged.append(tmp)
+        # 提交阶段：全部暂存成功才动正式文件（先表后图，表被占用
+        # 时整体失败可重试，不会留下错配）
+        for target, tmp in zip(csv_files, staged[1:]):
+            tmp.replace(target)
+            staged.remove(tmp)
+        pdf_tmp.replace(pdf_path)
+        staged.remove(pdf_tmp)
+        write_sidecar(sidecar_path(pdf_path), result.dimensions,
+                      doc.units_coords)
+        return result
+    finally:
+        for tmp in staged:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
 
 def collect_pcf_files(paths) -> list[Path]:
     """展开文件/目录参数为排序后的 .pcf 文件列表"""
@@ -179,8 +235,16 @@ def render_set(pcf_path, encoding="auto"):
         hit = _SET_CACHE.get(key)
         if hit is not None and hit[0] == stamp:
             return hit[1], hit[2]
-    loaded = [(p, load(p, encoding=encoding))
-              for p in collect_pcf_files([folder])]
+    loaded = []
+    for p in collect_pcf_files([folder]):
+        try:
+            loaded.append((p, load(p, encoding=encoding)))
+        except Exception as e:
+            # 单个坏文件跳过，不拖垮整套缓存；预览目标本身坏时下方
+            # docs.get(stem) or load() 仍会重新加载并报错给用户
+            print(f"警告: 跳过损坏的 PCF 文件 {p.name}: {e}")
+    if not loaded:
+        raise RuntimeError(f"目录内没有可解析的 PCF 文件: {folder}")
     try:
         cont_map = build_continuation_map([(p.stem, d) for p, d in loaded])
     except Exception:
@@ -404,11 +468,8 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
             if dims_file.is_file():
                 options.dims_sidecar = str(dims_file)  # 已有的人工标注覆写继续生效
 
-            result = render_pdf(doc, pdf_path, options)
-            _write_welds_csv(result, _welds_csv_path(pdf_path), encoding=csv_encoding)
-            _write_bom_csv(result, doc, _bom_csv_path(pdf_path), encoding=csv_encoding)
-            _write_cuts_csv(result, doc, _cuts_csv_path(pdf_path), encoding=csv_encoding)
-            write_sidecar(dims_file, result.dimensions, doc.units_coords)
+            result = _render_write_all(doc, options, pdf_path,
+                                       csv_encoding)
 
             warnings = list(result.warnings)
             if path.name in split_warnings:
@@ -595,7 +656,14 @@ def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
         options.weld_number_overrides = union or None
 
     report(f"渲染 {stem}.pdf", len(files), len(files))
-    rendered = render_pdf(merged, pdf_path, options)
+    # 原子落盘：崩溃残留只会是 .tmp，不冒充正式合并图
+    pdf_tmp = pdf_path.with_name(pdf_path.name + ".tmp")
+    try:
+        rendered = render_pdf(merged, pdf_tmp, options)
+        pdf_tmp.replace(pdf_path)
+    finally:
+        if pdf_tmp.exists():
+            pdf_tmp.unlink()
     warnings = list(rendered.warnings) + list(merge_result.warnings)
     return {
         "pdf": str(pdf_path), "pcf": [str(p) for p in files],
@@ -767,12 +835,8 @@ def _par_render_one(path_str: str, common: dict, weld_override) -> dict:
         if dims_file.is_file():
             options.dims_sidecar = str(dims_file)
 
-        result = render_pdf(doc, pdf_path, options)
-        csv_encoding = common["csv_encoding"]
-        _write_welds_csv(result, _welds_csv_path(pdf_path), encoding=csv_encoding)
-        _write_bom_csv(result, doc, _bom_csv_path(pdf_path), encoding=csv_encoding)
-        _write_cuts_csv(result, doc, _cuts_csv_path(pdf_path), encoding=csv_encoding)
-        write_sidecar(dims_file, result.dimensions, doc.units_coords)
+        result = _render_write_all(doc, options, pdf_path,
+                                   common["csv_encoding"])
 
         split_warning = _split_warning(path, doc,
                                        not common.get("to_scale", False))
@@ -809,11 +873,16 @@ def _render_parallel(files, common, weld_number_overrides, report,
                              initializer=_par_init,
                              initargs=(path_strs, common.get("encoding", "auto"))
                              ) as pool:
-        futures = [pool.submit(_par_render_one, s, common, overrides_by_path.get(s))
-                   for s in path_strs]
+        futures = {pool.submit(_par_render_one, s, common, overrides_by_path.get(s)): s
+                   for s in path_strs}
         done = 0
         for fut in as_completed(futures):
-            res = fut.result()
+            try:
+                res = fut.result()
+            except Exception as e:
+                # 进程池级别异常（如 BrokenProcessPool）不打死整批：
+                # 记为该文件失败，其余文件照常收集
+                res = {"pcf": futures[fut], "error": f"渲染进程异常: {e}"}
             by_pcf[res["pcf"]] = res
             done += 1
             report(res.get("error") or f"渲染 {Path(res['pcf']).name}", done)
