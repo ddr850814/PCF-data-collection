@@ -1067,6 +1067,17 @@ class PcfApp:
                 progress_cb=lambda msg, cur, tot: self._post(
                     lambda m=msg: self.status_var.set(m)))
 
+            # 合并预览：后台渲染合成文档的矢量场景（失败不影响出图结果）
+            merged_scene = merged_result = None
+            try:
+                merged_scene, merged_result = pcf_renderer.render_merged_scene(
+                    [(p, None) for p in paths], north_axis=north,
+                    quadrant=quadrant, paper=paper, to_scale=to_scale,
+                    nts_min_mm=nts_min, nts_max_mm=nts_max, skew_deg=skew,
+                    encoding=encoding)
+            except Exception:
+                pass
+
             def done():
                 self.btn_merge.state(["!disabled"])
                 warns = summary["warnings"]
@@ -1082,6 +1093,10 @@ class PcfApp:
                             + ("\n..." if len(warns) > 8 else ""))
                 messagebox.showinfo("合并出图", msg)
                 os.startfile(out_dir)
+                # 预览画布切到合并总显示
+                if merged_scene is not None:
+                    self._show_scene(merged_scene, merged_result,
+                                     f"合并图（{len(paths)} 张）")
             self._post(done)
         except Exception:
             err = traceback.format_exc()

@@ -427,22 +427,12 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
     return summaries
 
 
-def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
-                      paper=None, project="", job="", revision=None,
-                      notes=None, properties=None, to_scale=False,
-                      spool_key=None, detect_ffw=False,
-                      nts_min_mm=None, nts_max_mm=None, skew_deg=None,
-                      encoding="auto", weld_number_overrides=None,
-                      progress_cb=None) -> dict:
-    """合并出图：把选中的 PCF 按厂区坐标合成一个虚拟文档，渲染为一份 PDF。
+def _build_merged_document(entries, encoding="auto", progress_cb=None):
+    """合并出图/合并预览共用：加载 → 按管线过滤 → deepcopy → merge_documents。
 
-    entries: [(Path, 管线号列表或 None=整文件)]。同一文件夹导出的文件共享
-    厂区坐标系，合并后管线间 END-CONNECTION 声明的对侧就在本图——按
-    「管线直通」画实线连通，不再出 SEE ISO 接图块；BOM 同料号自动并数量，
-    焊点编号全系统连续。只出 PDF，不写 CSV/sidecar。
-
-    合并走 pcf.merge_documents（料号冲突自动重编号）；传入文档先深拷贝，
-    避免料号重编写穿 GUI 的整套文档缓存（预览/单图出图共用）。
+    entries: [(Path, 管线号列表或 None=整文件)]。返回 (合并文档, 文件列表,
+    MergeResult)。合并走 pcf.merge_documents（料号冲突自动重编号）；传入
+    文档先深拷贝，避免料号重编写穿 GUI 的整套文档缓存（预览/单图出图共用）。
     """
     from copy import deepcopy
 
@@ -467,15 +457,37 @@ def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
 
     report("合并文档...", len(files), len(files))
     result = merge_documents(merged_docs)
-    merged = result.document
+    return result.document, files, result
 
-    # 合并图名：合并-<首文件>[-<次文件>...，最多列 3 个，多则加"等"]
+
+def _merged_sheet_name(files) -> str:
+    """合并图名：合并-<首文件>[-<次文件>...，最多列 3 个，多则加"等"]"""
     stems = [p.stem for p in files]
     if len(stems) > 3:
         stem = "-".join(stems[:3]) + "等合并"
     else:
         stem = "-".join(stems) + "合并"
-    stem = "".join(c for c in stem if c not in '\\/:*?"<>|') or "合并图"
+    return "".join(c for c in stem if c not in '\\/:*?"<>|') or "合并图"
+
+
+def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
+                      paper=None, project="", job="", revision=None,
+                      notes=None, properties=None, to_scale=False,
+                      spool_key=None, detect_ffw=False,
+                      nts_min_mm=None, nts_max_mm=None, skew_deg=None,
+                      encoding="auto", weld_number_overrides=None,
+                      progress_cb=None) -> dict:
+    """合并出图：把选中的 PCF 按厂区坐标合成一个虚拟文档，渲染为一份 PDF。
+
+    entries: [(Path, 管线号列表或 None=整文件)]。同一文件夹导出的文件共享
+    厂区坐标系，合并后管线间 END-CONNECTION 声明的对侧就在本图——按
+    「管线直通」画实线连通，不再出 SEE ISO 接图块；BOM 同料号自动并数量，
+    焊点编号全系统连续。只出 PDF，不写 CSV/sidecar。
+    """
+    report = progress_cb or (lambda *a: None)
+    merged, files, merge_result = _build_merged_document(
+        entries, encoding=encoding, progress_cb=report)
+    stem = _merged_sheet_name(files)
 
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -506,12 +518,48 @@ def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
 
     report(f"渲染 {stem}.pdf", len(files), len(files))
     rendered = render_pdf(merged, pdf_path, options)
-    warnings = list(rendered.warnings) + list(result.warnings)
+    warnings = list(rendered.warnings) + list(merge_result.warnings)
     return {
         "pdf": str(pdf_path), "pcf": [str(p) for p in files],
         "welds": len(rendered.welds), "bom": len(rendered.bom),
         "cuts": len(rendered.cut_pieces), "warnings": warnings,
     }
+
+
+def render_merged_scene(entries, north_axis=None, quadrant=None, paper=None,
+                        to_scale=False, nts_min_mm=None, nts_max_mm=None,
+                        skew_deg=None, encoding="auto"):
+    """合并预览：合成虚拟文档的纯图面场景（无图框/材料表），返回 (SceneModel, RenderResult)。
+
+    与 render_merged_pdf 同一合并构建（_build_merged_document），GUI 在
+    合并出图完成后把预览画布切到合并总显示。
+    """
+    from pcf import RenderOptions, render_scene
+
+    merged, _files, _merge_result = _build_merged_document(entries, encoding)
+    stem = _merged_sheet_name(_files)
+    try:
+        cont_map = build_continuation_map([(stem, merged)])
+    except Exception:
+        cont_map = {}
+
+    options = RenderOptions(preview=True)
+    if north_axis:
+        options.north_axis = north_axis
+    if quadrant:
+        options.quadrant = quadrant
+    if paper:
+        options.paper = paper
+    options.not_to_scale = not to_scale
+    if nts_min_mm is not None:
+        options.nts_min_mm = float(nts_min_mm)
+    if nts_max_mm is not None:
+        options.nts_max_mm = float(nts_max_mm)
+    if skew_deg is not None:
+        options.skew_deg = float(skew_deg)
+    options.continuations = cont_map.get(stem, [])
+    options.neighbour_docs = {stem: merged}
+    return render_scene(merged, options)
 
 
 def _auto_workers(n_files: int) -> int:
