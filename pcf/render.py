@@ -2078,6 +2078,7 @@ def _render_document(
     with canvas.tagged("furniture"):
         _draw_north_arrow(canvas, projector, (draw_region[0] + 8, draw_region[1] + 10))
     bom_truncated = cut_truncated = False
+    cont_pages = 0                  # 函数级初始化：预览跳过家具块也要算总页数
     if not options.preview:
         _draw_border(canvas, page_w, page_h, border)
         if options.show_bom:
@@ -2098,7 +2099,6 @@ def _render_document(
 
         # 材料表满自动续页：图框/标题栏沿用本页 SHEET 号，图面区留白并标明
         # "材料表接上页"，BOM/切割面板从截断处继续画（项号/球标跨页对齐）
-        cont_pages = 0
         if (bom_truncated or cut_truncated) and options.show_bom:
             bom_h = page_h - 2 * border - title_h - 4
             n_parts = len(_bom_panel_pages(len(bom_rows), len(cut_pieces),
