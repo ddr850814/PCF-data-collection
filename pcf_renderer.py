@@ -346,7 +346,7 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
                      encoding="auto", csv_encoding=None,
                      weld_number_overrides=None,
                      progress_cb=None, failures=None,
-                     workers=None) -> list[dict]:
+                     workers=None, cancel_event=None) -> list[dict]:
     """批量渲染 PCF 为轴测图。
 
     参数:
@@ -374,6 +374,9 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
                      1=单进程串行（逐文件解析→渲染）。并行时每个 worker
                      进程独立解析整套文档——接图标注需要全邻图，与串行
                      输出逐字节一致，仅排版进度消息顺序可能交错
+        cancel_event: 可选 threading.Event，GUI 批量出图取消用。串行在
+                     文件之间检查；并行取消尚未开始的任务，正在渲染的
+                     当前文件会跑完。已完成文件的输出保留，不计为失败
 
     返回: 成功文件的摘要列表 [{pcf, pdf, welds, bom, cuts, warnings}, ...]
     """
@@ -419,17 +422,27 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
         workers = _auto_workers(total)
     if workers > 1 and total > 1:
         return _render_parallel(files, common, weld_number_overrides,
-                                report, failures, total, workers)
+                                report, failures, total, workers, cancel_event)
 
     # 先全部解析（续接标注需要知道整套图纸的信息）；单文件失败记录后继续
     report("解析 PCF 文件...", 0)
     loaded = []
+    cancelled = False
     for i, path in enumerate(files):
+        if cancel_event is not None and cancel_event.is_set():
+            cancelled = True
+            report("已取消", i)
+            break
         try:
             report(f"解析 {path.name}", i)
             loaded.append((path, load(path, encoding=encoding)))
         except Exception as e:
             failures.append((path.name, f"解析失败: {e}"))
+
+    if cancelled:
+        # 解析阶段就取消：不再做断连预检/续接图计算，直接结束
+        report("已取消", len(loaded))
+        return []
 
     # 渲染前断连预检（只读检查，不改数据）：文件包含多个不连通管段组时给出警告
     split_warnings: dict[str, str] = {}
@@ -454,6 +467,10 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
 
     summaries = []
     for i, (path, doc) in enumerate(loaded):
+        if cancel_event is not None and cancel_event.is_set():
+            cancelled = True
+            report("已取消", i)
+            break
         try:
             report(f"渲染 {path.name}", i + 1)
             options = _prepare_options(path, common,
@@ -484,7 +501,8 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
             # 单文件失败不中止整批：记录 (文件名, 错误简述) 后继续
             failures.append((path.name, f"渲染失败: {e}"))
 
-    report("完成", total)
+    report("已取消" if cancelled else "完成",
+           len(summaries) if cancelled else total)
     return summaries
 
 
@@ -854,12 +872,13 @@ def _par_render_one(path_str: str, common: dict, weld_override) -> dict:
 
 
 def _render_parallel(files, common, weld_number_overrides, report,
-                     failures, total, workers) -> list[dict]:
+                     failures, total, workers, cancel_event=None) -> list[dict]:
     """进程池批量渲染：worker 各自解析整套文档后按文件分派任务。
 
     进度按完成顺序上报（先完成的先显示）；摘要与失败清单最终按输入
     文件顺序排列，与串行输出一致。"""
-    from concurrent.futures import ProcessPoolExecutor, as_completed
+    from concurrent.futures import (ProcessPoolExecutor, wait,
+                                     FIRST_COMPLETED)
 
     path_strs = [str(p) for p in files]
     report(f"启动 {workers} 个渲染进程，解析整套文档...", 0)
@@ -869,31 +888,58 @@ def _render_parallel(files, common, weld_number_overrides, report,
                              for s in path_strs}
 
     by_pcf: dict[str, dict] = {}
-    with ProcessPoolExecutor(max_workers=workers,
-                             initializer=_par_init,
-                             initargs=(path_strs, common.get("encoding", "auto"))
-                             ) as pool:
+    cancelled = False
+    pool = ProcessPoolExecutor(max_workers=workers,
+                               initializer=_par_init,
+                               initargs=(path_strs, common.get("encoding", "auto")))
+    futures = {}
+    try:
         futures = {pool.submit(_par_render_one, s, common, overrides_by_path.get(s)): s
                    for s in path_strs}
         done = 0
-        for fut in as_completed(futures):
-            try:
-                res = fut.result()
-            except Exception as e:
-                # 进程池级别异常（如 BrokenProcessPool）不打死整批：
-                # 记为该文件失败，其余文件照常收集
-                res = {"pcf": futures[fut], "error": f"渲染进程异常: {e}"}
-            by_pcf[res["pcf"]] = res
-            done += 1
-            report(res.get("error") or f"渲染 {Path(res['pcf']).name}", done)
+        pending = set(futures)
+        while pending:
+            # 短超时等待：取消不必等下一张图渲染完才被注意到
+            finished, pending = wait(pending, timeout=0.2,
+                                     return_when=FIRST_COMPLETED)
+            if not finished:
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    for f in pending:
+                        f.cancel()
+                    break
+                continue
+            for fut in finished:
+                if fut.cancelled():
+                    # 取消后尚未开始、被 cancel_futures 撤下的任务：不是失败
+                    continue
+                try:
+                    res = fut.result()
+                except Exception as e:
+                    # 进程池级别异常（如 BrokenProcessPool）不打死整批：
+                    # 记为该文件失败，其余文件照常收集
+                    res = {"pcf": futures[fut], "error": f"渲染进程异常: {e}"}
+                by_pcf[res["pcf"]] = res
+                done += 1
+                report(res.get("error") or f"渲染 {Path(res['pcf']).name}", done)
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+                for f in pending:
+                    f.cancel()      # 尚未开始的任务取消；在跑的会完成
+                break
+    finally:
+        # wait=True 等在跑的文件写完：返回后 GUI 锁才释放，避免下一批
+        # 与上一批残留的子进程同时写同一 drawings 目录
+        pool.shutdown(wait=True, cancel_futures=True)
 
     # failures 与 summaries 一样按输入文件顺序排列（完成顺序仅用于进度显示）
     for s in path_strs:
         res = by_pcf.get(s)
         if res and "error" in res:
             failures.append((Path(s).name, res["error"]))
-    summaries = [by_pcf[s] for s in path_strs if "error" not in by_pcf.get(s, {})]
-    report("完成", total)
+    summaries = [by_pcf[s] for s in path_strs
+                 if s in by_pcf and "error" not in by_pcf[s]]
+    report("已取消" if cancelled else "完成", done if cancelled else total)
     return summaries
 
 
