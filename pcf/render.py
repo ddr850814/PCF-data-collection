@@ -4422,36 +4422,52 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
     if cls == "PIPE":
         if len(eps) >= 2:
             a, b = eps[0], eps[1]
-            # 端点落在"端点重合法兰"接带簇里的：修剪到法兰焊端——
-            # 主管接焊端，不穿越垫片空隙直抵阀面
+            # 端点连通性闸门：修剪/吸附只允许发生在"模型上真相连"的管端
+            # ↔法兰端点之间（模型容差内重合，判据同连通图）。纯页面临近
+            # 无连通性检查时，投影巧合的邻线会被吸过来——两平行分支的
+            # 东/北图面分量抵消后，别家管端可落进本法兰 1.5mm 圈，直管
+            # 被画到他人法兰根部（2105-WT-32002 尺寸1079 直管接到 1100
+            # 法兰案例）。先按模型坐标放行，再谈页面吸附。
+            pipe_xyz = [p.xyz for p in comp.end_points[:2]]
+            m_tol = geometry.model_tolerance(doc)
             for fl in doc.real_components():
                 if classify(fl.type, fl.skey) != "FLANGE":
                     continue
+                if len(fl.end_points) < 2:
+                    continue
+                fl_xyz = [e.xyz for e in fl.end_points[:2]]
+                linked = [min(geometry.dist(px, fx) for fx in fl_xyz) <= m_tol
+                          for px in pipe_xyz]
+                if not any(linked):
+                    continue   # 模型上不相连：不修剪不吸附
                 bd = _flange_band(proj, doc, fl, flange_face_pts)
                 if bd is not None:
                     top, exitp, uu = bd
                     band_len = _v2_len(_v2_sub(exitp, top))
-                    for pt_name in ("a", "b"):
-                        p = a if pt_name == "a" else b
+                    for i, p in ((0, a), (1, b)):
+                        if not linked[i]:
+                            continue
                         d = _v2_sub(p, top)
                         s = d[0] * uu[0] + d[1] * uu[1]
                         lat = abs(d[0] * -uu[1] + d[1] * uu[0])
                         if -1.5 <= s <= band_len + 1.0 and lat < 2.0:
                             # 直管止于接带焊端（越过焊点 0.6mm）
-                            if pt_name == "a":
+                            if i == 0:
                                 a = exitp
                             else:
                                 b = exitp
                 else:
                     # 非重合法兰：管端吸附到匹配的法兰端点（焊接点）
                     fpt = (flange_face_pts or {}).get(id(fl))
-                    if fpt is None or len(fl.end_points) < 2:
+                    if fpt is None:
                         continue
                     fl_eps = [proj.page(e.xyz) for e in fl.end_points[:2]]
-                    for pt_name, pend in (("a", a), ("b", b)):
+                    for i, pend in ((0, a), (1, b)):
+                        if not linked[i]:
+                            continue
                         w = min(fl_eps, key=lambda q: _v2_len(_v2_sub(pend, q)))
                         if _v2_len(_v2_sub(pend, w)) < 1.5:
-                            if pt_name == "a":
+                            if i == 0:
                                 a = w
                             else:
                                 b = w
