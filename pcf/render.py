@@ -1846,12 +1846,17 @@ def _render_document(
     # 偏距处（页面上约一个示意腿长）会悬空——把 BRANCH1 吸附到主管挂点
     # CENTRE-POINT 的图面位置：支管直接长到主管中心线，其上的焊点随同
     # 一世界点落到主管上（用户定稿 2026-12）。同点键在 point_offsets 通道
-    # 上叠加（链式/按比例两路都走这段）。
+    # 上叠加（链式/按比例两路都走这段）。挂点处焊点（支管焊主管的连接焊，
+    # 模型无主管侧 WELD 记录）改画虚线圆环——跨图双写两侧各自编号照常，
+    # 接图短管已由 _tie_in_geometry_present 因挂点件存在而省略。
+    stub_pts: list[Vec3] = []
     for comp, _ref in comps:
         if not comp.skey or not _skey_draws_nothing(comp.skey):
             continue
         if not comp.centre_points or not comp.branch1_points:
             continue
+        stub_pts.append(comp.centre_points[0].xyz)
+        stub_pts.extend(b.xyz for b in comp.branch1_points)
         target = projector.page(comp.centre_points[0].xyz)
         for b in comp.branch1_points:
             dv = _v2_sub(target, projector.page(b.xyz))
@@ -1959,9 +1964,13 @@ def _render_document(
         # 标签附 weld_key：预览单击焊点改号按键定位，重复编号也能区分；
         # 尾附自动号——改号后 GUI 免重渲染即可还原/再改
         if options.show_welds:
+            on_stub = stub_pts and any(
+                geometry.dist(weld.xyz, q) <= geometry.model_tolerance(doc) * 4
+                for q in stub_pts)
             with canvas.tagged("weld", weld.number, wkey,
                                auto_numbers.get(wkey, weld.number)):
-                _draw_weld_symbol(canvas, projector, weld, dot)
+                _draw_weld_symbol(canvas, projector, weld, dot,
+                                  dashed=on_stub)
         nps = format_bore(weld.bore, doc.units_bore) if weld.bore else "?"
         weld_positions.append(WeldPosition(
             number=weld.number, label=weld.label, joint=weld.joint, nps=nps,
@@ -6279,14 +6288,25 @@ _SW_ARM_MM = 1.3        # along the run: the socket depth
 
 
 def _draw_weld_symbol(canvas: _Canvas, proj: Projector, weld: Weld,
-                      dot: Vec2) -> None:
+                      dot: Vec2, dashed: bool = False) -> None:
     """The symbol for one weld, chosen by joint type.
 
     A butt weld is a filled dot (the whole joint is the circumference); a
     **socket** weld is a square bracket opening towards the inserted member.
-    Drawn with ``record=False``: weld symbols sit on the run and must not
-    perturb dimension placement.
+    ``dashed``（空 skey 挂点处的连接焊，用户定稿 2026-12）改画虚线圆环：
+    支管焊到主管、模型无主管侧 WELD 记录的示意焊，跨图双写两侧各自编号
+    照常。环用 8 段虚线弦近似（dashed 线段通道 PDF/场景/GUI 回放通用，
+    ellipse 图元无 dash）。Drawn with ``record=False``: weld symbols sit
+    on the run and must not perturb dimension placement.
     """
+    if dashed:
+        r = 0.9
+        n = 8
+        pts = [(dot[0] + r * math.cos(2 * math.pi * i / n),
+                dot[1] + r * math.sin(2 * math.pi * i / n)) for i in range(n)]
+        for a, b in zip(pts, pts[1:] + pts[:1]):
+            canvas.dashed(a, b, width=0.4, dash=0.45, record=False)
+        return
     if weld.joint != "SW" or weld.insert_toward is None:
         canvas.dot(dot, r=0.9)
         return
