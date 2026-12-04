@@ -453,7 +453,7 @@ def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
     files = [p for p, _ in entries]
     merged_docs = []
     for i, (path, refs) in enumerate(entries):
-        report(f"解析 {path.name}", i)
+        report(f"解析 {path.name}", i, len(files))
         doc = load(path, encoding=encoding)
         if refs is not None:
             wanted = {r.upper() for r in refs}
@@ -465,7 +465,7 @@ def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
     if len(merged_docs) < 2:
         raise ValueError("合并出图至少需要两个 PCF 文件")
 
-    report("合并文档...", len(files))
+    report("合并文档...", len(files), len(files))
     result = merge_documents(merged_docs)
     merged = result.document
 
@@ -481,7 +481,7 @@ def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
     out.mkdir(parents=True, exist_ok=True)
     pdf_path = out / (stem + ".pdf")
 
-    report("解析续接关系...", len(files))
+    report("解析续接关系...", len(files), len(files))
     try:
         cont_map = build_continuation_map([(stem, merged)])
     except Exception:
@@ -504,7 +504,7 @@ def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
             union.update(ov or {})
         options.weld_number_overrides = union or None
 
-    report(f"渲染 {stem}.pdf", len(files))
+    report(f"渲染 {stem}.pdf", len(files), len(files))
     rendered = render_pdf(merged, pdf_path, options)
     warnings = list(rendered.warnings) + list(result.warnings)
     return {
