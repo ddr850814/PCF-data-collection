@@ -648,6 +648,99 @@ def infer_dimensions(doc: PcfDocument) -> list[Dimension]:
                 tuple(round(v, 3) for v in e[0]) for e in ends))
 
     legs = _collect_legs(comps, off_tol)
+    # 连通组门：尺寸档不跨接图断口配对。两段接同一图号（同图双支线或
+    # 合并出图）时两条线的管端都停在同一个外部接点附近、常共线甚至区间
+    # 重叠，腿区间合并后 landmark 链会把一段的元件配到另一段——跨过接
+    # 图区画出错误档（数值是世界距离，图面却是两条分开摆放的线）。配
+    # 对双方最近所属件必须在同一连通组；同管线被建模间隙拆开的组也一
+    # 并拦下——跨断口/跨 spool 本就不该出尺寸。分组只按接点重合连边
+    # （链式走链同口径）：ConnectivityGraph._on_axis 的骑挂边（中心落在
+    # 管轴上即算连通，为支管台/支座挂标签用）不能用作材料连通——合并
+    # 出图时邻线的弯头中心同样会落在对方管轴上，用它分组两条线并成一
+    # 组、门即失效。
+    grp_tol = geometry.model_tolerance(doc)
+    grp_graph = geometry.ConnectivityGraph(comps, grp_tol)
+    cp_pts = [[p.xyz for p in c.connection_points()] for c in comps]
+    strict: dict[int, set[int]] = {i: set() for i in range(len(comps))}
+    for i, js in grp_graph.adjacency.items():
+        for j in js:
+            if j <= i or j in strict[i]:
+                continue
+            if any(geometry.dist(a, b) <= grp_tol
+                   for a in cp_pts[i] for b in cp_pts[j]):
+                strict[i].add(j)
+                strict[j].add(i)
+    comp_group: dict[int, int] = {}
+    gi = 0
+    for seed in range(len(comps)):
+        if seed in comp_group:
+            continue
+        comp_group[seed] = gi
+        frontier = [seed]
+        while frontier:
+            cur = frontier.pop()
+            for nxt in strict[cur]:
+                if nxt not in comp_group:
+                    comp_group[nxt] = gi
+                    frontier.append(nxt)
+        gi += 1
+    # 骑挂并组：流路挂件类（支管台/仪表——挂点即流路接口，材料经它续走）
+    # 的挂点落在某根直管轴上时并入该管所在组（与 ConnectivityGraph._on_axis
+    # 同款接触判定，但骑挂方限定流路挂件）。管架（SUPPORT）不算：共管廊
+    # 双管的支架点会同时落在两条邻线管轴上，并组会把两条独立管线熔成一
+    # 组、门失效；弯头/阀等走管件落在他线管轴上同样只是共走廊巧合。
+    _attach_cls = {"OLET", "INSTRUMENT"}
+
+    def _axis_attach(rider: int, host: int) -> bool:
+        if classify(comps[host].type, comps[host].skey) != "PIPE":
+            return False
+        eps = comps[host].end_points
+        if len(eps) < 2:
+            return False
+        attach = (list(comps[rider].centre_points)
+                  or list(comps[rider].co_ords)
+                  or comps[rider].connection_points())
+        return any(
+            geometry.point_segment_distance(p.xyz, eps[0].xyz, eps[1].xyz)
+            <= grp_tol for p in attach)
+
+    for i, js in grp_graph.adjacency.items():
+        if classify(comps[i].type, comps[i].skey) not in _attach_cls:
+            continue
+        for j in js:
+            if j in strict[i]:
+                continue
+            if _axis_attach(i, j):
+                gi_r, gi_h = comp_group[i], comp_group[j]
+                if gi_r != gi_h:
+                    for k, g in comp_group.items():
+                        if g == gi_r:
+                            comp_group[k] = gi_h
+    # 含管组：组内出现直管即视为独立管线（材料实体）。骑挂件组（支座/
+    # 仪表/无支管的管口件——只有点件没有管段）跟谁的档都不构成"跨线"，
+    # 照常配对；只有"含管组 ↔ 含管组"的跨组配对才拦——那要么是两段接
+    # 同一外部图号的两条线，要么是被建模间隙拆开的断口/spool 边界。
+    group_has_pipe: dict[int, bool] = {}
+    for idx, comp in enumerate(comps):
+        g = comp_group[idx]
+        if group_has_pipe.get(g):
+            continue
+        if classify(comp.type, comp.skey) == "PIPE":
+            group_has_pipe[g] = True
+    lmk_group: dict[int, int] = {}
+
+    def _group_of(lm: _Landmark) -> int:
+        gid = lmk_group.get(id(lm))
+        if gid is None:
+            best_d, gid = None, -1
+            for idx, comp in enumerate(comps):
+                for p in comp.all_points():
+                    d = geometry.dist(lm.point, p.xyz)
+                    if best_d is None or d < best_d:
+                        best_d, gid = d, comp_group[idx]
+            lmk_group[id(lm)] = gid
+        return gid
+
     for leg in legs:
         on_leg = []
         for lm in landmarks:
@@ -667,6 +760,9 @@ def infer_dimensions(doc: PcfDocument) -> list[Dimension]:
             for (_t1, lm1), (_t2, lm2) in zip(chain, chain[1:]):
                 if frozenset((tuple(round(v, 3) for v in lm1.point),
                               tuple(round(v, 3) for v in lm2.point))) in ecc_ends:
+                    continue
+                g1, g2 = _group_of(lm1), _group_of(lm2)
+                if g1 != g2 and group_has_pipe.get(g1) and group_has_pipe.get(g2):
                     continue
                 # 同轴化：端点取 leg 轴线上的垂足。偏心变径端点带横向偏心
                 # （小端中心线平移了半圈壁厚差），直接配对会让尺寸线倾斜、
