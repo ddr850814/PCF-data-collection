@@ -4084,6 +4084,11 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                     instrument_tags: list | None = None,
                     bore_tags: list | None = None,
                     ) -> Vec2 | None:
+    # 空 skey（数据驱动，见 _skey_draws_nothing）：查到空符号=有意不画，
+    # 与"查不到符号回退手绘"分流。连接点仍留在模型：布局走链/连通/幻影/
+    # 尺寸锚照常。
+    if comp.skey and _skey_draws_nothing(comp.skey):
+        return None
     cls = classify(comp.type, comp.skey)
     # 宽度体系按出图模式分开：按比例=孔径正比宽度 2·_bore_half_w(D)，法兰
     # 杠与法兰端口的阀/方块再乘 B16.5 突面比例 _flange_face_ratio(D)（1/2"
@@ -4951,6 +4956,30 @@ def _valve_operator_skey(skey: str | None) -> str | None:
     return ops.get("**")
 
 
+def _skey_draws_nothing(skey: str | None) -> bool:
+    """空 skey：符号库命中且全零长笔画（Isogen NULL 惯例，含别名表）。
+
+    「找到了空符号」= 有意整件不画（按已画成功处理），与「查不到符号」
+    = 回退手绘是两条路——零长符号曾与扁平退化符号一起被 span/perp 保护
+    拦去走手绘，把两种语义混为一谈，此函数把空画判定独立出来。
+    """
+    if not skey:
+        return False
+    key = skey.strip().upper()
+    hit = _EMPTY_SKEY_CACHE.get(key)
+    if hit is None:
+        from .asc_symbols import find_symbol_full
+        found = find_symbol_full(key)
+        sym = found[0] if found else None
+        hit = bool(sym) and all(
+            s[0] == s[2] and s[1] == s[3] for s in sym)
+        _EMPTY_SKEY_CACHE[key] = hit
+    return hit
+
+
+_EMPTY_SKEY_CACHE: dict[str, bool] = {}
+
+
 def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,
                      proj: "Projector | None" = None,
                      run3: tuple | None = None, wp: tuple | None = None,
@@ -4997,6 +5026,11 @@ def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,
     if not found:
         return False
     sym, orient, stop = found
+    # 空符号（全零长笔画，NULL 惯例）：查到即有意不画——按已画成功返回，
+    # 不落入手绘回退。必须在 span/perp 退化保护之前判定（见
+    # _skey_draws_nothing），否则零长符号会被当作"几何退化"拦去回退。
+    if sym and all(s[0] == s[2] and s[1] == s[3] for s in sym):
+        return True
     if (axis is not None and bore_ratio is not None and stop
             and 0.0 < bore_ratio < 1.0 and abs(stop[1]) > 1e-9):
         # 偏心变径正算：大端全高固定 height_mm，小端全高=大端×口径比，

@@ -215,8 +215,20 @@ def load_symbols(force: bool = False) -> dict[str, tuple]:
                 seen = True
             except OSError:
                 continue
-    _CACHE = merged if seen else {}
+    for k, v in _BUILTIN_EMPTY_SYMBOLS.items():
+        # 内置空符号只补缺失键：vendor 符号库将来若自带同名定义则以它为准
+        merged.setdefault(k, v)
+    _CACHE = merged
     return _CACHE
+
+
+# 内置空符号（用户定稿 2026-12）：TESO = 支管直焊主管的挂点标记（TEE-STUB）
+# ——无材料、无形体，符号即一条零长线，查到即整件不画。几何与 Isogen 的
+# NULL 惯例同款但身份独立：不把 TESO 别名到 NULL，两者语义将来各自演化
+# 互不混淆。要新增空画 skey 在此登记（渲染端见 render._skey_draws_nothing）。
+_BUILTIN_EMPTY_SYMBOLS: dict[str, tuple] = {
+    "TESO": ([(0.0, 0.0, 0.0, 0.0)], 0, (0.0, 0.0)),
+}
 
 
 def find_symbol(skey: str):
