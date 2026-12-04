@@ -3636,9 +3636,12 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
         bcx, bcy = 0.0, 0.0
     # 按边弹性缩放（符号恒定的关键）：超幅只压管线边（直管/弯头/三通摆放
     # 的边 ×s），符号/垫片/点件边刚性跟随长度不变——全局绕中心乘 s 会把
-    # 符号端点对一起压近、符号随之画小。rigid_symbols=False 极端兜底时
+    # 符号端点对一起压近、符号随之画小。rigid_symbols=False 触底兜底时
     # 全体弹性退回整体缩小。沿摆放谱系按写入序重放：parent 先于 child。
-    flex_cls = ("PIPE", "ELBOW", "TEE") if rigid_symbols else ()
+    # 注意兜底分支必须真的"全体弹性"：根点按 s 缩放而子点保持刚性会得到
+    # 混合变换——符号端点被拖向缩放位、管端留在打包间距，符号缩短且与
+    # 管道脱开（合并出图内容多到触底时成片出现）。
+    flex_cls = ("PIPE", "ELBOW", "TEE")
     new_pos: dict[Vec3, Vec2] = {}
     for k in pos:
         if k in free_drop:
@@ -3653,7 +3656,7 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
         else:
             idx = info[1]
             cls = classify(real[idx].type, real[idx].skey)
-            f = s if cls in flex_cls else 1.0
+            f = s if (not rigid_symbols or cls in flex_cls) else 1.0
             base = new_pos[info[0]]
             src = pos[info[0]]
             p = pos[k]
