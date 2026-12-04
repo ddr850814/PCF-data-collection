@@ -1842,6 +1842,24 @@ def _render_document(
         # 本就铺满端点无需平移；链式布局已产出全点位置表，二者取一。
         projector.point_offsets.update(_symbol_face_offsets(
             projector, doc, comps, reducer_runs, flange_face_pts))
+    # 空 skey 支管挂点（TESO）：件不画，但支管端 BRANCH1-POINT 停在建模挂点
+    # 偏距处（页面上约一个示意腿长）会悬空——把 BRANCH1 吸附到主管挂点
+    # CENTRE-POINT 的图面位置：支管直接长到主管中心线，其上的焊点随同
+    # 一世界点落到主管上（用户定稿 2026-12）。同点键在 point_offsets 通道
+    # 上叠加（链式/按比例两路都走这段）。
+    for comp, _ref in comps:
+        if not comp.skey or not _skey_draws_nothing(comp.skey):
+            continue
+        if not comp.centre_points or not comp.branch1_points:
+            continue
+        target = projector.page(comp.centre_points[0].xyz)
+        for b in comp.branch1_points:
+            dv = _v2_sub(target, projector.page(b.xyz))
+            if _v2_len(dv) <= 1e-6:
+                continue
+            prev = projector.point_offsets.get(b.xyz)
+            projector.point_offsets[b.xyz] = (
+                _v2_add(prev, dv) if prev is not None else dv)
 
     # ---- symbol pass -----------------------------------------------------
     _FLANGE_BANDS.clear()      # 每张图重置接带注册表（焊点吸附用）
