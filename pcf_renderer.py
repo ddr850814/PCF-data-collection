@@ -523,6 +523,7 @@ def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
     # 让位给管线，明细数据仍进返回汇总）。要材料明细走单线出图。
     options.show_dimensions = False
     options.show_bom = False
+    options.show_welds = False
     if weld_number_overrides:
         # 各文件的焊点覆写按 weld key 取并集（合并图焊点编号全局连续）
         union: dict = {}
@@ -575,6 +576,7 @@ def render_merged_scene(entries, north_axis=None, quadrant=None, paper=None,
         options.skew_deg = float(skew_deg)
     # 合并图预览同样不出尺寸（与合并 PDF 同一区别约定）
     options.show_dimensions = False
+    options.show_welds = False
     options.continuations = cont_map.get(stem, [])
     options.neighbour_docs = {stem: merged}
     if weld_number_overrides:

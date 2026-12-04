@@ -89,6 +89,9 @@ class RenderOptions:
     # "MATERIAL": "A106-B"}. Insertion order is print order.
     properties: dict[str, str] = field(default_factory=dict)
     show_dimensions: bool = True
+    # 焊点圆点/编号绘制开关（derive_welds 与 RenderResult.welds 数据不受
+    # 影响）。合并总图只看走向/接图关系，关掉后图面不出焊点。
+    show_welds: bool = True
     # Page length (mm) of the bar drawn across a flange's gasket face; 按比例
     # 图按孔径拟合，此值仅在缺孔径时兜底。
     flange_bar_mm: float = 3.8
@@ -1892,9 +1895,10 @@ def _render_document(
         wkey = weld_key(weld)
         # 标签附 weld_key：预览单击焊点改号按键定位，重复编号也能区分；
         # 尾附自动号——改号后 GUI 免重渲染即可还原/再改
-        with canvas.tagged("weld", weld.number, wkey,
-                           auto_numbers.get(wkey, weld.number)):
-            _draw_weld_symbol(canvas, projector, weld, dot)
+        if options.show_welds:
+            with canvas.tagged("weld", weld.number, wkey,
+                               auto_numbers.get(wkey, weld.number)):
+                _draw_weld_symbol(canvas, projector, weld, dot)
         nps = format_bore(weld.bore, doc.units_bore) if weld.bore else "?"
         weld_positions.append(WeldPosition(
             number=weld.number, label=weld.label, joint=weld.joint, nps=nps,
