@@ -113,10 +113,12 @@ def write_document(doc: PcfDocument) -> str:
 
 
 def _decode_pcf(raw: bytes, encoding: str) -> tuple[str, str]:
-    """PCF 字节 → (文本, 实际使用的编码)。auto 的判定规则与收集器
-    （pcf_parser._open_file）同源：BOM → UTF-8-SIG；否则 GBK → UTF-8
-    依次严格试解；latin-1 兜底（中文项目多为 GBK，GBK 优先可避免中文
-    描述被替换符污染）。"""
+    """PCF 字节 → (文本, 实际使用的编码)。auto 的判定规则：BOM →
+    UTF-8-SIG / UTF-16；否则 UTF-8 → GBK → GB18030 依次严格试解；latin-1 兜底。
+    UTF-8 必须优先：GBK 双字节序列大量是非法 UTF-8 续字节，GBK 文件几乎
+    必然 UTF-8 严格解失败落 GBK 分支；反序（GBK 优先）会让无 BOM UTF-8
+    中文字节先被 GBK 双字节"成功"命中，全文静默乱码。GB18030 兜四字节
+    字符集文件。"""
     if encoding != "auto":
         text = raw.decode(encoding, errors="replace")
         if text.startswith("\ufeff"):
@@ -126,7 +128,9 @@ def _decode_pcf(raw: bytes, encoding: str) -> tuple[str, str]:
         return text, encoding
     if raw.startswith(b"\xef\xbb\xbf"):
         return raw[3:].decode("utf-8", errors="replace"), "utf-8-sig"
-    for enc in ("gbk", "utf-8"):
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16"), "utf-16"
+    for enc in ("utf-8", "gbk", "gb18030"):
         try:
             return raw.decode(enc), enc
         except UnicodeDecodeError:

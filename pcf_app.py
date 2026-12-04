@@ -25,6 +25,10 @@ try:
 except ImportError:
     HAS_OPENPYXL = False
 
+# _show_scene(path=...) 的"未传入"哨兵：显式 None 表示合并总图（禁改号），
+# 与"调用点没传"区分开
+_UNSET = object()
+
 # 预览矢量层抗锯齿：有 Pillow 时走超采样位图（方案同管架册 dxf_canvas.py），
 # 缺 Pillow 自动回退 Tk 原生画法（边缘硬但功能不受影响）
 try:
@@ -115,6 +119,10 @@ class PcfApp:
         self._preview_result = None
         # 焊点编号覆盖（不落库）：{pcf 路径: {weld_key: 编号}}，允许重复号
         self._weld_overrides = {}
+        # 渲染互斥锁：render.py 的法兰接带/管段缓存等是"进程同时只渲染
+        # 一张图"的模块级状态，预览/出图/合并三路后台线程曾可并发互相
+        # 污染（静默画错）。GUI 一次只看一张图，串行化足够
+        self._render_lock = threading.Lock()
         self._font_cache = {}           # (bold, px) -> (tkfont.Font, ascent)
         self.preview_canvas.bind("<Configure>", lambda e: self._on_preview_resize())
         # Ctrl+滚轮缩放 / 左键拖动平移 / 双击复位 fit / 单击命中元素打印标签
@@ -142,13 +150,13 @@ class PcfApp:
         # 编码选择（紧跟在打开 PCF 文件夹按钮右侧）
         ttkb.Label(btn_frame, text="编码:", bootstyle=PRIMARY).pack(side=LEFT, padx=(8, 4))
         self.encoding_options = [
-            ("自动（GBK 优先）", "auto"),
+            ("自动（UTF-8 优先）", "auto"),
             ("GBK", "gbk"),
             ("UTF-8", "utf-8"),
             ("UTF-8-SIG", "utf-8-sig"),
             ("GB18030", "gb18030"),
         ]
-        self.enc_var = tk.StringVar(value="自动（GBK 优先）")
+        self.enc_var = tk.StringVar(value="自动（UTF-8 优先）")
         self.combo_encoding = ttkb.Combobox(
             btn_frame, state="readonly",
             values=[label for label, _ in self.encoding_options],
@@ -347,9 +355,16 @@ class PcfApp:
         if not pcf_path or not os.path.isfile(pcf_path):
             self.status_var.set("原始 PCF 文件缺失，无法预览，请重新打开 PCF 文件夹")
             return
+        if not self._render_lock.acquire(blocking=False):
+            # 锁被占说明预览/出图/合并正在渲染：不动 token（旧预览的
+            # UI 回帖别打断），提示后直接放弃本次请求
+            self.status_var.set("已有渲染任务进行中，请等它完成后再预览")
+            return
         self._preview_token = getattr(self, "_preview_token", 0) + 1
         token = self._preview_token
-        self._preview_path = pcf_path
+        # _preview_path 不在此处赋值：它与画布场景在 _show_scene 里原子
+        # 绑定——曾因发起即指向新文件，新预览失败后旧场景仍在画布上，
+        # 点焊点把 A 的覆盖写进 B 的键（静默数据污染）
         self._preview_ref = ref
         s = self.render_settings
         self.status_var.set(f"预览渲染中：{ref or pcf_path} ...")
@@ -364,7 +379,8 @@ class PcfApp:
                     skew_deg=s["skew"], encoding=s.get("encoding", "auto"),
                     weld_number_overrides=self._weld_overrides.get(pcf_path))
                 if token == self._preview_token:
-                    self._post(lambda: self._show_scene(scene, result, ref))
+                    self._post(lambda: self._show_scene(
+                        scene, result, ref, pcf_path))
             except Exception as exc:
                 err = str(exc)
 
@@ -372,21 +388,32 @@ class PcfApp:
                     self.status_var.set(f"预览失败：{err[:120]}")
                 if token == self._preview_token:
                     self._post(fail)
+            finally:
+                self._render_lock.release()
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _show_scene(self, scene, result=None, label=""):
-        """缓存矢量场景并回放到预览画布：按墨迹 bbox 裁剪 + 适配缩放"""
+    def _show_scene(self, scene, result=None, label="", path=_UNSET):
+        """缓存矢量场景并回放到预览画布：按墨迹 bbox 裁剪 + 适配缩放。
+        path 显式传入时与场景原子绑定（焊点改号据此定位覆盖表所属文件）"""
         c = self.preview_canvas
         c.delete("all")
         cw, ch = max(c.winfo_width(), 80), max(c.winfo_height(), 60)
         if not scene.items:
+            # 空场景也要清缓存并绑定 path：否则旧场景残留缓存，窗口
+            # resize 会把已清掉的旧图重放回来
+            self._preview_scene = None
+            self._preview_result = None
+            if path is not _UNSET:
+                self._preview_path = path
             c.create_text(cw // 2, ch // 2, text="（该管线无图面内容）",
                           fill="#c0c0c0")
             return
         self._preview_scene = scene
         self._preview_result = result
         self._preview_label = label
+        if path is not _UNSET:
+            self._preview_path = path
         # 新图重置视图：回到自动 fit 居中
         self._preview_zoom = None
         self._preview_off = (0.0, 0.0)
@@ -807,8 +834,12 @@ class PcfApp:
             filetypes=[("JSON", "*.json")], parent=self.root)
         if not target:
             return
-        with open(target, "w", encoding="utf-8") as f:
-            json.dump(cur, f, ensure_ascii=False, indent=1, sort_keys=True)
+        try:
+            with open(target, "w", encoding="utf-8") as f:
+                json.dump(cur, f, ensure_ascii=False, indent=1, sort_keys=True)
+        except OSError as exc:
+            messagebox.showerror("导出编号", f"写入失败：{exc}", parent=self.root)
+            return
         self.status_var.set(
             f"导出 {len(cur)} 条焊点编号 → {os.path.basename(target)}")
 
@@ -844,7 +875,7 @@ class PcfApp:
         nts = "按比例" if s["to_scale"] else f"NTS {s['nts_min']:g}-{s['nts_max']:g}mm"
         spool = s["spool"] or "-"
         enc_label = next((lb for lb, v in self.encoding_options
-                          if v == s.get("encoding", "auto")), "自动（GBK 优先）")
+                          if v == s.get("encoding", "auto")), "自动（UTF-8 优先）")
         self.render_summary.configure(
             text=f"{s['north']}/{s['quadrant']} · {s['paper']} · {nts} · 斜倾{s['skew']:g}° · 分段:{spool} · 编码:{enc_label.split('（')[0]}")
 
@@ -965,6 +996,10 @@ class PcfApp:
 
         s = self.render_settings
 
+        if not self._render_lock.acquire(blocking=False):
+            messagebox.showinfo("生成轴测图", "已有渲染任务进行中，请等待完成",
+                                parent=self.root)
+            return
         self.btn_render.state(["disabled"])
         self.status_var.set(f"正在生成轴测图（来源: {folder}）...")
         thread = threading.Thread(
@@ -1024,6 +1059,8 @@ class PcfApp:
                 self.status_var.set("轴测图生成失败")
                 messagebox.showerror("生成轴测图失败", err[-1500:])
             self._post(fail)
+        finally:
+            self._render_lock.release()
 
     def _on_render_merged(self):
         """合并出图：勾选的 PCF 按厂区坐标合成一张综合轴测图（只出 PDF）"""
@@ -1046,6 +1083,10 @@ class PcfApp:
                                 parent=self.root)
             return
 
+        if not self._render_lock.acquire(blocking=False):
+            messagebox.showinfo("合并出图", "已有渲染任务进行中，请等待完成",
+                                parent=self.root)
+            return
         s = self.render_settings
         folder = checked[0].get("folder") or os.path.dirname(checked[0]["path"])
         self.btn_merge.state(["disabled"])
@@ -1092,12 +1133,11 @@ class PcfApp:
                     f"合并出图完成: {os.path.basename(summary['pdf'])}"
                     f", 焊缝 {summary['welds']} 个"
                     + (f", 警告 {len(warns)} 条" if warns else ""))
-                # 预览画布切到合并总显示（弹窗前重绘；无单一文件桶，
-                # 清空 _preview_path 禁焊点改号，防写进错误文件的覆盖表）
+                # 预览画布切到合并总显示（弹窗前重绘；合并图无单一文件
+                # 桶，path=None 禁焊点改号，防写进错误文件的覆盖表）
                 if merged_scene is not None:
-                    self._preview_path = None
                     self._show_scene(merged_scene, merged_result,
-                                     f"合并图（{len(paths)} 张）")
+                                     f"合并图（{len(paths)} 张）", None)
                 msg = (f"已生成合并轴测图:\n{summary['pdf']}"
                        f"\n\n管线 {len(paths)} 张, 焊缝 {summary['welds']} 个, "
                        f"BOM {summary['bom']} 行")
@@ -1115,6 +1155,8 @@ class PcfApp:
                 self.status_var.set("合并出图失败")
                 messagebox.showerror("合并出图失败", err[-1500:])
             self._post(fail)
+        finally:
+            self._render_lock.release()
 
     # ==================== 导出 Excel ====================
 
@@ -1267,12 +1309,14 @@ def main():
 
     root = ttkb.Window(themename="cosmo")
 
-    def _log_exc(msg, *args):
+    def _log_exc(exc, val, tb):
+        # Tkinter 回调约定三参（异常类, 实例, 栈）：曾把首参当实例传给
+        # 单参 print_exception，处理器自身 TypeError，界面异常全静默
         log.write(f"[回调异常 {time.strftime('%H:%M:%S')}]\n")
-        traceback.print_exception(msg, file=log)
+        traceback.print_exception(exc, val, tb, file=log)
         log.flush()
         messagebox.showerror("界面异常（已记录日志）", "".join(
-            traceback.format_exception(msg))[-1500:], parent=root)
+            traceback.format_exception(exc, val, tb))[-1500:], parent=root)
 
     root.report_callback_exception = _log_exc
     app = PcfApp(root)
