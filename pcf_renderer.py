@@ -528,11 +528,13 @@ def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
 
 def render_merged_scene(entries, north_axis=None, quadrant=None, paper=None,
                         to_scale=False, nts_min_mm=None, nts_max_mm=None,
-                        skew_deg=None, encoding="auto"):
+                        skew_deg=None, encoding="auto",
+                        weld_number_overrides=None):
     """合并预览：合成虚拟文档的纯图面场景（无图框/材料表），返回 (SceneModel, RenderResult)。
 
     与 render_merged_pdf 同一合并构建（_build_merged_document），GUI 在
-    合并出图完成后把预览画布切到合并总显示。
+    合并出图完成后把预览画布切到合并总显示；焊点覆写取各文件并集传入，
+    与合并 PDF 的编号显示一致。
     """
     from pcf import RenderOptions, render_scene
 
@@ -559,6 +561,11 @@ def render_merged_scene(entries, north_axis=None, quadrant=None, paper=None,
         options.skew_deg = float(skew_deg)
     options.continuations = cont_map.get(stem, [])
     options.neighbour_docs = {stem: merged}
+    if weld_number_overrides:
+        union: dict = {}
+        for ov in weld_number_overrides.values():
+            union.update(ov or {})
+        options.weld_number_overrides = union or None
     return render_scene(merged, options)
 
 

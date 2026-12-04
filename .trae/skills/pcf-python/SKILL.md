@@ -113,6 +113,7 @@ py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 - **必须 deepcopy 再合并**：merge_documents 会改写传入文档组件的 ITEM-CODE，而 GUI render_set 按目录缓存整套文档并与预览共享——不拷贝会写穿缓存，后续预览/单图出图带上被重编的料号
 - 合并后管线间 END-CONNECTION 声明的对侧就在本图，按「管线直通」画实线连通、不出 SEE ISO 接图块（单文件多管线 test.pcf 同语义）；BOM 同料号自动并数量，焊点编号全系统连续；合并图名 = 首文件-次文件…合并（>3 个截断加"等"）
 - 焊点编号覆写：合并图把各文件覆写表按 weld key 取并集透传
+- 合并预览：出图完成后预览画布自动切到合并总显示（pcf_renderer.render_merged_scene，preview=True 纯图面多页场景）；_preview_path 置 None——合并预览无单一文件桶，焊点单击改号禁用（写进误桶会污染单图覆盖表），覆写表并集传入保编号显示与 PDF 一致
 
 ### 球标与 GUI
 - callout 单一风格，裸标签靠邻近推断在繁忙图纸/NTS 拉近时失效；leader foot 与邻件锚/焊点留白；切割件标注点中点优先、四分点逃生；垫片/螺栓并入任一端法兰，无法兰单独球标；标题栏标签比值低一级（原有层级），仅值用 _SHEET_FONT 8.0

@@ -1074,7 +1074,8 @@ class PcfApp:
                     [(p, None) for p in paths], north_axis=north,
                     quadrant=quadrant, paper=paper, to_scale=to_scale,
                     nts_min_mm=nts_min, nts_max_mm=nts_max, skew_deg=skew,
-                    encoding=encoding)
+                    encoding=encoding,
+                    weld_number_overrides=self._weld_overrides)
             except Exception:
                 pass
 
@@ -1085,6 +1086,12 @@ class PcfApp:
                     f"合并出图完成: {os.path.basename(summary['pdf'])}"
                     f", 焊缝 {summary['welds']} 个"
                     + (f", 警告 {len(warns)} 条" if warns else ""))
+                # 预览画布切到合并总显示（弹窗前重绘；无单一文件桶，
+                # 清空 _preview_path 禁焊点改号，防写进错误文件的覆盖表）
+                if merged_scene is not None:
+                    self._preview_path = None
+                    self._show_scene(merged_scene, merged_result,
+                                     f"合并图（{len(paths)} 张）")
                 msg = (f"已生成合并轴测图:\n{summary['pdf']}"
                        f"\n\n管线 {len(paths)} 张, 焊缝 {summary['welds']} 个, "
                        f"BOM {summary['bom']} 行")
@@ -1093,10 +1100,6 @@ class PcfApp:
                             + ("\n..." if len(warns) > 8 else ""))
                 messagebox.showinfo("合并出图", msg)
                 os.startfile(out_dir)
-                # 预览画布切到合并总显示
-                if merged_scene is not None:
-                    self._show_scene(merged_scene, merged_result,
-                                     f"合并图（{len(paths)} 张）")
             self._post(done)
         except Exception:
             err = traceback.format_exc()
