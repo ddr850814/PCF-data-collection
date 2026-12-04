@@ -50,7 +50,11 @@ def _read_pipeline_reference(path, encoding="auto"):
         raw = fh.read(65536)
     if encoding == "auto":
         from pcf.parser import _decode_pcf
-        text, _ = _decode_pcf(raw, "auto")
+        try:
+            text, _ = _decode_pcf(raw, "auto")
+        except (UnicodeError, LookupError):
+            # 例如 BOM 声明 UTF-16 但内容残缺：只读管线号不应因此中断扫描
+            text = raw.decode("latin-1", errors="replace")
     else:
         try:
             text = raw.decode(encoding, errors="replace")
