@@ -370,6 +370,9 @@ class PcfDocument:
     materials_lines: list[str] = field(default_factory=list)
     newline: str = "\r\n"
     source_path: str | None = None
+    # 文档级告警（如未识别的单位声明）：解析时收集，渲染时并入
+    # RenderResult.warnings，保证 GUI/CLI 都能看到
+    warnings: list[str] = field(default_factory=list)
 
     def header_get(self, key: str, default: str | None = None) -> str | None:
         key = key.upper()

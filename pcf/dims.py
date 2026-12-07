@@ -933,44 +933,65 @@ def sidecar_path(pdf_path: str | Path) -> Path:
         if pdf_path.suffix == ".pdf" else Path(str(pdf_path) + ".dims.json")
 
 
-def load_sidecar(path: str | Path) -> list[dict]:
+def load_sidecar(path: str | Path) -> tuple[list[dict], str | None]:
+    """读 sidecar JSON → (entries, 错误消息)。文件不存在返回 ([], None)；
+    损坏（非法 JSON/IO 错误）返回 ([], 错误文案)——sidecar 坏了按无人工
+    标注处理并出告警，不能炸掉整张图。"""
     path = Path(path)
     if not path.is_file():
-        return []
-    data = json.loads(path.read_text(encoding="utf-8"))
-    return data.get("dimensions", [])
+        return [], None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        dims = data.get("dimensions", [])
+    except (OSError, ValueError) as e:
+        return [], (f"尺寸标注 sidecar 读取失败，本次按无人工标注处理: "
+                    f"{path.name}: {e}")
+    if not isinstance(dims, list):
+        return [], (f"尺寸标注 sidecar 格式异常（dimensions 不是列表），"
+                    f"本次按无人工标注处理: {path.name}")
+    return dims, None
 
 
-def merge_with_sidecar(inferred: list[Dimension], sidecar_entries: list[dict]) -> list[Dimension]:
-    """Apply user edits from the sidecar onto freshly inferred dimensions."""
+def merge_with_sidecar(inferred: list[Dimension],
+                       sidecar_entries: list[dict],
+                       ) -> tuple[list[Dimension], list[str]]:
+    """Apply user edits from the sidecar onto freshly inferred dimensions.
+
+    返回 (尺寸表, 告警列表)：单条记录字段级错误（缺 from/to、offset 非数
+    字）跳过该条并收集告警，不让一条坏记录炸掉整张图。"""
     by_id = {d.id: d for d in inferred}
     out = list(inferred)
+    warns: list[str] = []
     for entry in sidecar_entries:
         entry_id = entry.get("id", "")
-        if entry.get("kind") == "manual":
-            p_from = tuple(entry["from"])
-            p_to = tuple(entry["to"])
-            out.append(Dimension(
-                id=entry_id or _dim_id(p_from, p_to),
-                kind="manual",
-                p_from=p_from, p_to=p_to,
-                landmark_from=entry.get("landmark_from", "MANUAL"),
-                landmark_to=entry.get("landmark_to", "MANUAL"),
-                text=entry.get("text"),
-                offset_mm=float(entry.get("offset_mm", DEFAULT_OFFSET_MM)),
-                suppressed=bool(entry.get("suppressed", False)),
-            ))
-            continue
-        target = by_id.get(entry_id)
-        if target is None:
-            continue
-        if "suppressed" in entry:
-            target.suppressed = bool(entry["suppressed"])
-        if entry.get("text"):
-            target.text = entry["text"]
-        if "offset_mm" in entry:
-            target.offset_mm = float(entry["offset_mm"])
-    return out
+        try:
+            if entry.get("kind") == "manual":
+                p_from = tuple(entry["from"])
+                p_to = tuple(entry["to"])
+                out.append(Dimension(
+                    id=entry_id or _dim_id(p_from, p_to),
+                    kind="manual",
+                    p_from=p_from, p_to=p_to,
+                    landmark_from=entry.get("landmark_from", "MANUAL"),
+                    landmark_to=entry.get("landmark_to", "MANUAL"),
+                    text=entry.get("text"),
+                    offset_mm=float(entry.get("offset_mm", DEFAULT_OFFSET_MM)),
+                    suppressed=bool(entry.get("suppressed", False)),
+                ))
+                continue
+            target = by_id.get(entry_id)
+            if target is None:
+                continue
+            if "suppressed" in entry:
+                target.suppressed = bool(entry["suppressed"])
+            if entry.get("text"):
+                target.text = entry["text"]
+            if "offset_mm" in entry:
+                target.offset_mm = float(entry["offset_mm"])
+        except (KeyError, TypeError, ValueError) as e:
+            warns.append(f"尺寸标注 sidecar 记录无效，已跳过: "
+                         f"{entry_id or '(无 id)'}: {e}")
+    return out, warns
 
 
 def write_sidecar(path: str | Path, dims: list[Dimension], units_coords: str) -> Path:

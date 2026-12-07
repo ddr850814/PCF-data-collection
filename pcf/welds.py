@@ -244,12 +244,6 @@ def derive_welds(
                 # 归属图（那边有显式 WELD 记录），本图不编号不画点
                 continue
             centre = comp.centre_points[0]
-            # 出口器同时写 olet 与其显式 WELD 记录时去重：set-on 焊与
-            # 已登记焊缝同点不双编号（FFW 路径 near_existing 的同款规则）
-            if any(geometry.dist((kw["x"], kw["y"], kw["z"]),
-                                 (centre.x, centre.y, centre.z)) <= tolerance
-                   for _, kw in raw):
-                continue
             branch_bore = comp.branch1_points[0].bore if comp.branch1_points else comp.bore
             raw.append(((idx, 0), dict(
                 label="SW", joint="FW", source="set-on",
@@ -257,6 +251,23 @@ def derive_welds(
                 pipeline=pipeline_of[idx], description=comp.description, uci=comp.uci,
                 neighbors=_neighbor_names(comps, graph, idx),
             )))
+
+    # OLET set-on 两遍法去重：文档序里 OLET 可能先于其显式 WELD 记录
+    # 出现，逐条只查"已登记列表"会漏判（同点双编号）。主流程跑完后统一
+    # 判重——set-on 焊点与任何显式/活接头焊同位（容差内）即剔除；
+    # set-on 相互同位保留先到者（与旧单遍口径一致）
+    kept: list[tuple[tuple, dict]] = []
+    fixed_pts = [(kw["x"], kw["y"], kw["z"]) for _, kw in raw
+                 if kw["source"] != "set-on"]
+    for item in raw:
+        kw = item[1]
+        if kw["source"] == "set-on":
+            pt = (kw["x"], kw["y"], kw["z"])
+            if any(geometry.dist(pt, fp) <= tolerance for fp in fixed_pts):
+                continue
+            fixed_pts.append(pt)
+        kept.append(item)
+    raw = kept
 
     welds_positions = [(kw["x"], kw["y"], kw["z"]) for _, kw in raw]
 

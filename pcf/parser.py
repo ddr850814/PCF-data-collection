@@ -17,6 +17,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .model import AttrLine, Component, PcfDocument, Pipeline
+from .units import unknown_unit_warnings
 
 _PIPELINE_KEY = "PIPELINE-REFERENCE"
 
@@ -88,6 +89,10 @@ def parse_document(text: str, source_path: str | None = None) -> PcfDocument:
         else:
             doc.header_lines.append(line)
 
+    # 未识别的单位声明在解析时就收集成文档级告警，渲染时并入
+    # result.warnings（stderr 兜底网只对 CLI 可见）
+    doc.warnings.extend(unknown_unit_warnings(doc.units_coords,
+                                              doc.units_bore))
     return doc
 
 
@@ -113,10 +118,12 @@ def write_document(doc: PcfDocument) -> str:
 
 
 def _decode_pcf(raw: bytes, encoding: str) -> tuple[str, str]:
-    """PCF 字节 → (文本, 实际使用的编码)。auto 的判定规则与收集器
-    （pcf_parser._open_file）同源：BOM → UTF-8-SIG；否则 GBK → UTF-8
-    依次严格试解；latin-1 兜底（中文项目多为 GBK，GBK 优先可避免中文
-    描述被替换符污染）。"""
+    """PCF 字节 → (文本, 实际使用的编码)。auto 的判定规则：BOM →
+    UTF-8-SIG / UTF-16；否则 UTF-8 → GBK → GB18030 依次严格试解；latin-1 兜底。
+    UTF-8 必须优先：GBK 双字节序列大量是非法 UTF-8 续字节，GBK 文件几乎
+    必然 UTF-8 严格解失败落 GBK 分支；反序（GBK 优先）会让无 BOM UTF-8
+    中文字节先被 GBK 双字节"成功"命中，全文静默乱码。GB18030 兜四字节
+    字符集文件。"""
     if encoding != "auto":
         text = raw.decode(encoding, errors="replace")
         if text.startswith("\ufeff"):
@@ -126,7 +133,9 @@ def _decode_pcf(raw: bytes, encoding: str) -> tuple[str, str]:
         return text, encoding
     if raw.startswith(b"\xef\xbb\xbf"):
         return raw[3:].decode("utf-8", errors="replace"), "utf-8-sig"
-    for enc in ("gbk", "utf-8"):
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16"), "utf-16"
+    for enc in ("utf-8", "gbk", "gb18030"):
         try:
             return raw.decode(enc), enc
         except UnicodeDecodeError:
@@ -152,10 +161,22 @@ def save(doc: PcfDocument, path: str | Path) -> Path:
     path = Path(path)
     enc = getattr(doc, "source_encoding", None) or "utf-8"
     text = write_document(doc)
+    tmp = path.with_name(path.name + ".tmp")
+
+    def _write(encoding):
+        with open(tmp, "w", encoding=encoding, newline="") as fh:
+            fh.write(text)
+
     try:
-        path.write_text(text, encoding=enc, newline="")
+        _write(enc)
     except UnicodeEncodeError:
         # 原编码装不下新内容（如 GBK 原文件被编辑加入 GBK 外字符）：
         # 退 UTF-8 带 BOM，读端 auto/utf-8-sig 都能正确识别
-        path.write_text(text, encoding="utf-8-sig", newline="")
+        _write("utf-8-sig")
+    try:
+        # 原子替换：写盘中途失败/断电不会截断损毁原文件
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
     return path

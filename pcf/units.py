@@ -31,12 +31,29 @@ _COORD_TO_MM = {key: factor * 25.4 for key, factor in _COORD_TO_INCH.items()}
 # 未识别单位只告警一次：这些函数在渲染循环里被高频调用
 _UNKNOWN_UNITS_WARNED: set[str] = set()
 
+_KNOWN_BORE_UNITS = {"INCH", "INCHES", "INCH-SIXTEENTH", "MM",
+                     "MILLIMETRE", "MILLIMETER"}
+
 
 def _warn_unknown_units(units: str) -> None:
     u = units.upper()
     if u not in _UNKNOWN_UNITS_WARNED:
         _UNKNOWN_UNITS_WARNED.add(u)
         print(f"警告: 未识别的单位声明 {units!r}，按英寸处理", file=sys.stderr)
+
+
+def unknown_unit_warnings(units_coords: str, units_bore: str) -> list[str]:
+    """文档级未知单位检查：返回告警文案列表（空 = 两个声明都识别）。
+
+    渲染循环里的 _warn_unknown_units 是进程级去重的 stderr 兜底网，
+    GUI 用户看不见；解析后经 PcfDocument.warnings → result.warnings
+    把同样口径的告警送到用户面前。"""
+    out = []
+    if units_coords.upper() not in _COORD_TO_INCH:
+        out.append(f"未识别的单位声明 UNITS-CO-ORDS {units_coords!r}，按英寸处理")
+    if units_bore.upper() not in _KNOWN_BORE_UNITS:
+        out.append(f"未识别的单位声明 UNITS-BORE {units_bore!r}，按英寸处理")
+    return out
 
 
 def coord_to_inch_factor(units_co_ords: str) -> float:
