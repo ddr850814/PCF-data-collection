@@ -30,7 +30,8 @@ from .model import Component, PcfDocument, Point
 from .sheetpack import PagePlan, SheetInfo, plan as _plan_sheets
 from .skeys import (classify, connection_from_skey, is_annotation_symbol,
                     is_slip_on_flange, is_weld_coupling, looks_like_flange,
-                    reducer_is_eccentric, type_from_skey, valve_subtype)
+                    mirror_from_skey, reducer_is_eccentric, type_from_skey,
+                    valve_subtype)
 from .splitmerge import split_pages
 from .units import (coord_to_inch_factor, format_bore, format_feet_inches,
                     format_length, format_mm, is_metric_units)
@@ -4340,9 +4341,15 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
         # flow dependent（CK**/VTM 止回阀族，厂商 mirror=flow dependent）：
         # 符号内置流向箭头 START→EXIT=正向（FLOW 1，EP1→EP2）；FLOW 2
         # 流向相反时整符 X 轴镜像。FLOW 0/3（无定向/双向）不翻转。
-        _fam = (comp.skey or "").upper().split("*")[0]
-        flip_x = ((_fam.startswith("CK") or _fam.startswith("VTM"))
-                  and (comp.get("FLOW") or "").strip() == "2")
+        # flow dependent 族由 skeys.json 官方 mirror 表权威判定（==1），
+        # 覆盖 CK**/VTM/NV**/FI**/TU** 等 40 个符号；库缺该符号时回退
+        # CK**/VTM 族名启发式。
+        _mir = mirror_from_skey(comp.skey)
+        if _mir is None:
+            _fam = (comp.skey or "").upper().split("*")[0]
+            _mir = 1 if (_fam.startswith("CK")
+                         or _fam.startswith("VTM")) else None
+        flip_x = _mir == 1 and (comp.get("FLOW") or "").strip() == "2"
         # 角式仪表件按腿盖章（RA** 两三角、C3** 三三角、H3** 两三角——符号
         # 库只定义一个三角：底边中点=START 连接点、锥顶=收笔点）。每条腿
         # （END-POINT→CENTRE）盖一次：START 锚腿端管线接点、锥顶拉到
@@ -4351,11 +4358,14 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
         # 手绘回退。
         if angle_inst:
             from .asc_symbols import find_symbol_full as _fsf
+            # flanged end（mirror==3）权威门 + 中心点离线几何门双保险：
             # 直通型仪表（SV**/II** 等，中心点恰在 EP 连线上）不是拐点式
-            # 件——回落常规 2pt 直通画法，端面消化/尺寸配档不动；只有中心
-            # 点离线（真拐点，如 RA** 折返双三角）才按腿盖章。
+            # 件——回落常规 2pt 直通画法，端面消化/尺寸配档不动；只有
+            # mirror 表标 3（或库缺该符号回退几何判定）且中心点离线
+            # （真拐点，如 RA** 折返双三角）才按腿盖章。
             corner3 = comp.centre_points[0].xyz
-            if _centre_off_line(corner3, ep3[0].xyz, ep3[1].xyz) > 1.0 \
+            if (_mir is None or _mir == 3) \
+                    and _centre_off_line(corner3, ep3[0].xyz, ep3[1].xyz) > 1.0 \
                     and _fsf(comp.skey or ""):
                 # 折返画法随腿伸缩（pin_exit），不需要旧 2pt 符号的端面消化
                 # ——清掉布局按对角线符号算出的 EP/拐点端面偏移：全部回原始

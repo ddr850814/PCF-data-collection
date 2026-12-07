@@ -107,6 +107,61 @@ def type_from_skey(skey: str | None) -> str | None:
     return None
 
 
+# -- SKEY -> mirror 属性（skeys.json "symbols" 段） ---------------------------
+# 官方符号属性表（SystemMaterialData.xml）：0=none 不翻转；1=flow dependent
+# 按 FLOW 流向镜像（CK**/VTM/NV**/FI** 等 40 个）；2=reducing 按两端管径
+# 定向（RE**/CP**/RC** 等 15 个变径）；3=flanged end 折返（RA** 双三角、
+# FLWN 等法兰 92 个）。库无此符号返回 None，调用方退回几何/类型启发式。
+
+_SKEY_MIRROR_EXACT: dict[str, int] = {}
+_SKEY_MIRROR_WILD: list[tuple[re.Pattern[str], int]] = []
+_SKEY_MIRROR_LOADED = False
+
+
+def _load_skey_mirror() -> None:
+    global _SKEY_MIRROR_LOADED
+    dirs = []
+    env = os.environ.get("PCF_SYMBOL_DIR")
+    if env:
+        dirs.append(Path(env))
+    dirs.append(Path(__file__).resolve().parent.parent / "symbols")
+    for d in dirs:
+        path = d / "skeys.json"
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for pattern, info in (data.get("symbols") or {}).items():
+            if not isinstance(info, dict) or "mirror" not in info:
+                continue
+            m = int(info["mirror"])
+            if "**" in pattern:
+                rx = re.compile("^" + pattern.upper().replace("**", "..") + "$")
+                _SKEY_MIRROR_WILD.append((rx, m))
+            else:
+                _SKEY_MIRROR_EXACT.setdefault(pattern.upper(), m)
+        break
+    _SKEY_MIRROR_LOADED = True
+
+
+def mirror_from_skey(skey: str | None) -> int | None:
+    """SKEY -> mirror 属性（0/1/2/3，先精确后 ** 通配）；库无此符号为 None。"""
+    if not skey:
+        return None
+    if not _SKEY_MIRROR_LOADED:
+        _load_skey_mirror()
+    s = skey.upper()
+    resolved = _SKEY_MIRROR_EXACT.get(s)
+    if resolved is not None:
+        return resolved
+    for rx, m in _SKEY_MIRROR_WILD:
+        if rx.match(s):
+            return m
+    return None
+
+
 def reducer_is_eccentric(component_type: str, skey: str | None = None) -> bool:
     """偏心变径判定：类型串明示优先，类型不明时按 SKEY 反查的类型判断。"""
     t = component_type.upper().replace("_", "-")
