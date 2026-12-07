@@ -14,6 +14,7 @@ PCF → 单线轴测图（ISO）渲染器：`pcf/` 渲染引擎 + ttkbootstrap G
 - `pcf/splitmerge.py` — 分页执行：按 page_of 拆文档、短管跨格接续、_orig_idx 打标继承
 - `pcf/continuations.py` — 接图点判定：**纯声明驱动**，每条 END-CONNECTION-PIPELINE = 一个接图点（CO-ORDS=坐标、CONNECTION-REFERENCE=名字），无几何匹配
 - `pcf/asc_symbols.py` + `symbols/ALIAS.asc` — Isogen .ASC 符号库单源（315 符号，先到先得）+ 阀体→阀柄 skey 厂商配对
+- `pcf/skeys.py` — 分类/连接语义 + mirror 权威表（mirror_from_skey：skeys.json symbols 段，源 Smart3D SystemMaterialData.xml，0=none/1=flow dependent/2=reducing/3=flanged end；先精确后 `**` 通配，缺表 None）
 - `pcf_renderer.py` — CLI 批量渲染与 GUI 预览适配层（render_set 按目录缓存整套文档；render_merged_pdf 合并出图）
 - `pcf_app.py` — GUI（管线清单勾选出图、合并出图、矢量预览、单击焊点改号 + 编号 JSON 导入导出）
 - `PCF收集器.spec` + `version_info.py` — PyInstaller 打包配置与版本信息
@@ -52,12 +53,24 @@ py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 
 ## 定稿规则总账（2026-11-14 自代码注释迁出）
 
+### 符号镜像（mirror）与角式仪表
+- mirror 权威表（skeys.json，源自 SystemMaterialData.xml）：1=flow dependent（CK**/VTM/NV**/FI**/TU**…40 族，FLOW=2 时 _draw_symbol_2pt flip_x 按跨距中点整符 X 轴镜像，内置流向箭头反向、对称轮廓不变；FLOW 0/1/3 不翻）；3=flanged end（RA**/C3**/H3**…92 族）；2=reducing（RE**/CP**…15 族，轴向按孔径翻转未实现——RE** 偏心已有 ecc_dir 顶平底平镜像，NTS 自然画法符号本体不含大小端管缘，等具体案例再按几何验证）；缺表回退族名启发式（CK/VTM）
+- 符号库单三角通用规律：RA/C3/H3 共用同一三角几何（501 行多个 skey 名共享），腿数由元件点表决定——**角式仪表（INSTRUMENT+CENTRE-POINT+≥2 END-POINT）按腿盖章**：每条腿盖一次符号，START（底边中点）锚腿端、锥顶钉 CENTRE 页面位置（_draw_symbol_2pt pin_exit 轴向钉死，高度仍 4.5mm），N 腿 N 个三角角对角顶在拐点；折返画法只对真拐点式生效（中心点离 EP 连线 >1mm）——SV**/II** 直通仪表（中心恰在 EP 连线上）走常规 2pt 画法，否则折返 pop 清掉合法端面消化 → 7 张图 BRANCH/LINE END 尺寸跨度过小被弃画（回归基线 114→107 的教训）
+- 阀柄存在性 = skey 柄配对（_OP_PAIRS，asc_symbols 501 行第 2 名）∧ PCF SPINDLE-DIRECTION 字段，**缺一不画**（不回退默认方向，用户定稿）；角式仪表柄锚拐点 CENTRE、普通阀锚 EP1；asc_symbols 曾把 501 行柄配对名当共享别名入库（N**SP 柄 skey 先到先得拿到阀体形状=柄画错/看不出），修复后只存阀体名下+记配对，柄用文件后部独立 N**SP 块——副作用：带 SPINDLE-DIRECTION 的阀（294 文件）现在画真杠杆/手轮
+
+### 设备管口（NOZZLE）
+- 端面代码按 AllCodeLists.xls 'EndPreparation' 层级码表（FTE=Female threaded end 441、MTE=Male threaded 331、BE=对焊、法兰族全以 FE 结尾、FFNF/RFNF=无法兰端）；CONNECTION-REFERENCE 文本形如 "0.5 in FTE Undefined" = [口径][单位][端面][压力等级]——**单位 token（MM/IN）不是端面、"Undefined" 是压力等级**，端面取第一个非单位字母 token
+- 符号映射（用户定稿）：法兰族（\*FE）→ NZFE 法兰面管口；其余（BW/BE/PE/FTE/MTE/SE/Undefined）→ NZWS 平颈开口，**不默认法兰面**；TH 六角是螺纹支管台符号与管口无关（勿用作螺纹痕）
+- NZ 几何：EXIT 是法兰面、START 是设备侧颈端，p0=颈端必须远离管线（不叠画法兰/垫片/管道内部）；gap>1mm 先画虚线连接段
+
 ### 管架与符号库
+
 - 管架选线：优先世界距离≈0（真立管线上）的管段再按页面距离——39021 管架曾对到邻跨接续短管画成斜线；候选集含弯头/三通腿
 - 管架 SKEY 语义出自 SystemMaterialData.xml Supports 段：01HG/空=承重、ANCH/GUID/SPRG/HANG；.ASC 方向模式（501 尾参）：0=顺管、2=UP/DOWN 翻转、3=三轴六向
 - 符号库优先（START→eps[0]、EXIT→eps[1] 双点仿射），手绘仅回退；SAFETY-DISC 归 GASKET 但必须画官方符号，仅普通垫片不画并父标；WT 支管台=主管中心→支管端对齐
 - drop_isolated 扩大到所有 skey（_draw_symbol_2pt 默认 True）：孤立腿（不与任何腿共端点）里只剔竖直短杠（长≤250 符号单位、中心在符号 x 中带 15%~85%）的 tap/接口指示线（RE/RC/II/NC 中位短竖线）；横线/斜线/长线是符号本体笔画不剔——NZFE 管口双长线、FLSW 平行杠、VG 闸阀 bowtie 交叉填充（只剔其中心竖线 1 条）、CK 端部法兰杠、VY 对角线。全语料孤立腿扫描 10 个 skey 甄别定稿：曾试「孤立腿全剔」误伤 32225 闸阀实线 269→259（VG 交叉 10 条被剔）、BR4R 798→795（NZFE/FLSW），收紧后 32225 只少 1 段、BR4R 零差异
 - 法兰常误导出为 COUPLING，派发兼看 description，BOM 只用 classify()
+- 空符号（有意不画 ≠ 查不到回退手绘，两个概念）：_BUILTIN_EMPTY_SYMBOLS 内置 TESO=零长条目（load_symbols setdefault 补缺），_skey_draws_nothing 带缓存判定，_draw_symbol_2pt 入口空符号判定在 span/perp 退化保护**之前** return True；TEE-STUB 双写（两侧 PCF 各记一次、无 ITEM-CODE 纯挂点标记）：空 skey 挂点 BRANCH1-POINT 经 point_offsets 吸附到主管 CENTRE-POINT 页面位置，主管处无 WELD 记录、图上焊点=被吸附搬过去的支管端焊应画虚线圆环（_draw_weld_symbol dashed 8 段弦近似）；合并图剔双写边界客侧副本（只剔有连接的、归属件在本图才剔）
 - 阀柄独立 skey（01SP/03SP/04SP/10SP）已归一 START=(0,0)，+X 旋到 SPINDLE-DIRECTION 投影、+Y 旋到轮盘平面内管轴方向投影（臂顺管：立管阀臂竖直、平管阀臂顺管；operator 三元组）
 
 ### 宽度体系
@@ -113,6 +126,7 @@ py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 - **必须 deepcopy 再合并**：merge_documents 会改写传入文档组件的 ITEM-CODE，而 GUI render_set 按目录缓存整套文档并与预览共享——不拷贝会写穿缓存，后续预览/单图出图带上被重编的料号
 - 合并后管线间 END-CONNECTION 声明的对侧就在本图，按「管线直通」画实线连通、不出 SEE ISO 接图块（单文件多管线 test.pcf 同语义）；BOM 同料号自动并数量，焊点编号全系统连续；合并图名 = 首文件-次文件…合并（>3 个截断加"等"）
 - 焊点编号覆写：合并图把各文件覆写表按 weld key 取并集透传
+- 合并图固定 **A1 横向**（不走出图设置）：_PAPERS 加 a1=(841,594)，render_merged_pdf/render_merged_scene 入口强制 paper="a1"；合并减法定稿（用户）：show_dimensions/show_bom/show_welds=False、PDF 无材料表/切管表/球标、不画管架、剔双写 CONTINUATION 边界客侧副本（同 type+skey+连接点数+逐点容差重合且归属件在本图才剔）；管线配色 _PIPELINE_PALETTE 14 色按线着色，原材料表栏位改画管线图例（PDF 带框、预览无框）
 - 合并预览：出图完成后预览画布自动切到合并总显示（pcf_renderer.render_merged_scene，preview=True 纯图面多页场景）；_preview_path 置 None——合并预览无单一文件桶，焊点单击改号禁用（写进误桶会污染单图覆盖表），覆写表并集传入保编号显示与 PDF 一致
 
 ### 球标与 GUI
