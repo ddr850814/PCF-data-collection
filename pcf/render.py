@@ -4080,10 +4080,19 @@ def _draw_equipment_connections(canvas: _Canvas, proj: Projector,
             sl = (sx * sx + sy * sy) ** 0.5
             u = (sx / sl, sy / sl) if sl > 1e-6 else (1.0, 0.0)
         ref = rec.get("CONNECTION-REFERENCE") or ""
+        # 端面代码按 AllCodeLists 'EndPreparation' 层级码表解析：文本形如
+        # "0.5 in FTE Undefined" = [口径][单位][端面][压力等级]——单位 token
+        # （MM/IN）不是端面；"Undefined" 是压力等级，端面以第一个非单位
+        # 字母 token 为准。法兰族（RFFE/FFFE/RJFE…，全以 FE 结尾）→ NZFE
+        # 法兰面管口；其余（BW/BE/PE/FTE/MTE/SE/Undefined…）→ NZWS 平颈
+        # 开口（法兰管口用 FE/FS，其他端面都用 WE/WS 族）。
         tail = ref.split("$")[-1].split()
         face = next((t.upper() for t in tail
-                     if t.isalpha() and t.upper() != "MM"), "")
-        skey = "NZWS" if ("W" in face or face.startswith("B")) else "NZFE"
+                     if t.isalpha() and t.upper() not in ("MM", "IN")), "")
+        if face.endswith("FE"):
+            skey = "NZFE"
+        else:
+            skey = "NZWS"
         try:
             from .asc_symbols import find_symbol_full
             found = find_symbol_full(skey)
