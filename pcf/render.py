@@ -4577,6 +4577,14 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                 canvas.dashed(a, b, width=0.35)
             else:
                 canvas.line(a, b, width=0.55)
+            if not cont_copy and (comp.skey or "").upper().startswith("FP") \
+                    and comp.type.upper().replace("_", "-") == "PIPE-FIXED":
+                # 复合管段（FP**，PIPE-FIXED）自带整体法兰端（PJ/RJ 接，
+                # PCF 无独立 FLANGE 件、接缝只有 GASKET），两端按法兰杠收口
+                # （白杠垫片间隙 = 法兰对画法），否则接缝只画裸直管；杠宽随
+                # 出图模式（按比例孔径正比 / NTS 固定 3.8）
+                _draw_flange(canvas, proj, a, b, comp, True, flange_bar)
+                _draw_flange(canvas, proj, a, b, comp, False, flange_bar)
             return _v2_mid(eps[0], eps[1])
 
     elif cls == "ELBOW":
