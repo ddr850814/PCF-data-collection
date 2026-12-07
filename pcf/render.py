@@ -4258,8 +4258,17 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                 if _v2_len(_v2_sub(pb, pa)) > 1e-9:
                     ecc_dir = _v2_sub(pb, pa)
         op_kw = {}
-        # 角式仪表件（带 CENTRE-POINT 的 INSTRUMENT，RA**/C3**/H3** 族）：
-        # 柄锚拐点，SPINDLE-DIRECTION 缺属性回退 UP；普通阀缺属性仍不画柄
+        # mirror 权威表（0=none/1=flow dependent/2=reducing/3=flanged end；
+        # 缺表 None）。流向翻转与折返画法共用。
+        _mir = mirror_from_skey(comp.skey)
+        if _mir is None:
+            _fam = (comp.skey or "").upper().split("*")[0]
+            _mir = 1 if (_fam.startswith("CK")
+                         or _fam.startswith("VTM")) else None
+        # 角式仪表件（带 CENTRE-POINT 的 INSTRUMENT）柄锚拐点。柄的存在性
+        # 统一按两个客观信号：skey 有柄配对（_OP_PAIRS）且 PCF 给了
+        # SPINDLE-DIRECTION 字段——缺字段不画柄、不回退默认方向，普通阀
+        # 与直通型仪表同规则。
         angle_inst = cls == "INSTRUMENT" and bool(cps) and len(eps) >= 2
         if cls == "VALVE" or angle_inst:
             # 阀柄：映射表查柄 skey，SPINDLE-DIRECTION 投影成页面方向。第二线
@@ -4269,12 +4278,10 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
             op_skey = _valve_operator_skey(comp.skey)
             sd3 = _FLAT_DIRECTIONS.get(
                 (comp.get("SPINDLE-DIRECTION") or "").strip().upper())
-            if op_skey and (sd3 is not None or angle_inst) \
+            if op_skey and sd3 is not None \
                     and proj is not None and ep3:
                 c3 = (comp.centre_points[0].xyz
                       if angle_inst and comp.centre_points else ep3[0].xyz)
-                if sd3 is None:
-                    sd3 = (0.0, 0.0, 1.0)      # 角式件缺 SPINDLE-DIRECTION：UP
                 pa = proj.page(c3, apply_offset=False)
                 pb = proj.page(tuple(c3[i] + sd3[i] for i in range(3)),
                                apply_offset=False)
