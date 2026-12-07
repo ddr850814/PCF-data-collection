@@ -1,6 +1,6 @@
 ---
 name: pcf-python
-description: PCF_Python 项目速查——模块地图、366 张全量渲染回归、ALIAS.asc 符号库同步、PyInstaller 打包 exe、中文一行式提交规范。Use when 用户要求回归渲染、同步符号库、打包 exe、提交代码或了解本项目结构。Do not use for 与本项目无关的通用 Python 问题。
+description: PCF_Python 项目速查——模块地图、ALIAS.asc 符号库同步、PyInstaller 打包 exe、中文一行式提交规范。Use when 用户要求同步符号库、打包 exe、提交代码或了解本项目结构。Do not use for 与本项目无关的通用 Python 问题。
 ---
 
 # PCF_Python 项目速查
@@ -18,16 +18,6 @@ PCF → 单线轴测图（ISO）渲染器：`pcf/` 渲染引擎 + ttkbootstrap G
 - `pcf_renderer.py` — CLI 批量渲染与 GUI 预览适配层（render_set 按目录缓存整套文档；render_merged_pdf 合并出图）
 - `pcf_app.py` — GUI（管线清单勾选出图、合并出图、矢量预览、单击焊点改号 + 编号 JSON 导入导出）
 - `PCF收集器.spec` + `version_info.py` — PyInstaller 打包配置与版本信息
-
-## 全量渲染回归（改动渲染链后必跑）
-
-```powershell
-py -3 -X utf8 pcf_renderer.py "c:\Users\jiazheng\桌面\新建文件夹\HQSH_Iso_Pipeline_PTFE" --out-dir preview
-```
-
-- 366 张（当前共 502 页：279 张单页、87 张多页），判定通过 = exit 0 且日志无 Traceback/Error
-- 警告基线（全为既有类别，新增类别须解释）：87 continuation（声明指向本交付集外线号）、19 不连通管段组（NTS 文案=「已自动拆分独立成页」告知，1:1 仍建议先拆分；18 条为落单管架——跟随最近管段归页不单独成页，真断开如 PL-31114 碎片独立成页 p2 自带 BOM）、1 尺寸过小（SHT 4 的 FLG FACE → LINE END 22）；固定 1:1 分页后无切割表截断、无 chain layout scaled
-- 测试语料 `c:\Users\jiazheng\桌面\新建文件夹\HQSH_Iso_Pipeline_PTFE` 为**只读**厂商数据，勿改
 
 ## 符号库同步（vendor 更新 BSF.asc 后）
 
@@ -72,6 +62,12 @@ py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 - 法兰常误导出为 COUPLING，派发兼看 description，BOM 只用 classify()
 - 空符号（有意不画 ≠ 查不到回退手绘，两个概念）：_BUILTIN_EMPTY_SYMBOLS 内置 TESO=零长条目（load_symbols setdefault 补缺），_skey_draws_nothing 带缓存判定，_draw_symbol_2pt 入口空符号判定在 span/perp 退化保护**之前** return True；TEE-STUB 双写（两侧 PCF 各记一次、无 ITEM-CODE 纯挂点标记）：空 skey 挂点 BRANCH1-POINT 经 point_offsets 吸附到主管 CENTRE-POINT 页面位置，主管处无 WELD 记录、图上焊点=被吸附搬过去的支管端焊应画虚线圆环（_draw_weld_symbol dashed 8 段弦近似）；合并图剔双写边界客侧副本（只剔有连接的、归属件在本图才剔）
 - 阀柄独立 skey（01SP/03SP/04SP/10SP）已归一 START=(0,0)，+X 旋到 SPINDLE-DIRECTION 投影、+Y 旋到轮盘平面内管轴方向投影（臂顺管：立管阀臂竖直、平管阀臂顺管；operator 三元组）
+
+### 复合管系整体法兰端方块（FLSO 同款）
+- 覆盖面（用户定稿）：FP**（PIPE-FIXED）两端自画 + 垫片接点对侧**只补手绘复合弯头/三通**（classify∈ELBOW/TEE）——变径/阀/仪表/直管不补、FL 端面标记方案已撤（复合管系 ASTM F1545 弯头/三通自带整体法兰端，PCF 无独立 FLANGE 件、接缝只有 GASKET±BOLT）；方块高随模式（按比例孔径正比 _flange_bar_height / NTS 固定 3.8），沿轴宽 0.18·h（FLSO 符号 100/550 比例）
+- 横向方向定稿：**_across_v**（管轴分量最小的世界轴投影，与管轴呈 60/120° 等轴测斜置，同符号库 FLSO 规则）——不用 _iso_cross_dir（那是法兰杠横杠规则，水平管给页面竖直，方块看着像法兰杠）也不用页面垂直 _v2_perp（斜管角度错）；调用方传世界管向 run3+端点 wp
+- 画法定稿：**描边矩形**（4 条 0.6mm 边线，四角 u/across 仿射）+ 白 wipe 多边形（四角绕中心外扩 0.25mm 纯白填充 canvas.pdf.polygon style="F"，PDF/Scene 双后端同名接口）——**粗线段填充画不出斜置矩形**（线宽恒垂直线段：PDF 成粗杠、预览缩成 0.68mm 不可辨短线，曾两轮返工即此因）；白 wipe 即「管线退到方块根部」
+- 延后绘制：GASKET 分支只收集 gasket_block_tasks（_draw_component 穿参），组件循环后、接图盒前统一画——白 wipe 必须压过全部组件本体，文档序垫片先画会被后画弯头/三通本体重绘盖掉退线间隙
 
 ### 宽度体系
 - 按比例图：孔径正比 2·_bore_half_w，法兰类×B16.5 突面比（1/2"≈1.64→24"≈1.14，C150 全表 21 档最小二乘拟合偏差≤0.05≈0.15mm；锚点 2"→1.53、6"→1.28、12"→1.18）

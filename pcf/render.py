@@ -1920,6 +1920,7 @@ def _render_document(
     anchors: dict[int, Vec2] = {}
     # 仪表位号圈只在此收集，画在标注链最末（callouts 之后）统一放置
     instrument_tags: list[tuple[Vec2, Component]] = []
+    gasket_block_tasks: list = []
     # 变径「大X小」就地标签同链收集：标注链最末统一避让放置
     bore_tags: list[tuple[Vec2, Vec2, str, float]] = []
     # 接图/终点坐标盒子（tags, 锚点, 文字行, 图心）同链收集：延后到
@@ -1941,7 +1942,7 @@ def _render_document(
                                          flange_face_pts, flange_bar_mm,
                                          olet_header_pts, olet_branch_conn,
                                          reducer_runs, instrument_tags,
-                                         bore_tags)
+                                         bore_tags, gasket_block_tasks)
         except Exception as exc:  # defensive: a bad record must not kill the sheet
             warnings.append(f"component {idx} ({comp.type}): not drawn ({exc})")
             anchor = None
@@ -2162,6 +2163,14 @@ def _render_document(
                                   every_instance=options.balloon_every_instance,
                                   weld_dots=weld_dots,
                                   tolerance=geometry.model_tolerance(doc) * 4)
+
+    # 垫片接点 FLSO 方块统一延后画（白 wipe 退线必须压过全部组件本体）：
+    # 文档序垫片先画时，后画的弯头/三通本体会把白 wipe 重绘盖掉，管线
+    # 退到方块根部的间隙消失。
+    for gtask_comp, gtask_eps, gtask_bar, gtask_cc in gasket_block_tasks:
+        if not gtask_cc:
+            _draw_gasket_mate_blocks(canvas, projector, doc, gtask_comp,
+                                     gtask_eps, gtask_bar)
 
     # ---- 接图/终点盒子延后统一放置（球标后、仪表圈前）------------------------
     # 时序盲区修复：同 cont 循环内盒子先 place、幻影/示意虚线后画，评分时
@@ -4151,6 +4160,7 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                     reducer_runs: dict[int, tuple[Vec3, Vec3]] | None = None,
                     instrument_tags: list | None = None,
                     bore_tags: list | None = None,
+                    gasket_block_tasks: list | None = None,
                     ) -> Vec2 | None:
     # 空 skey（数据驱动，见 _skey_draws_nothing）：查到空符号=有意不画，
     # 与"查不到符号回退手绘"分流。连接点仍留在模型：布局走链/连通/幻影/
@@ -4581,9 +4591,16 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                     and comp.type.upper().replace("_", "-") == "PIPE-FIXED":
                 # 复合管段（FP**，PIPE-FIXED）自带整体法兰端（PJ/RJ 接，
                 # PCF 无独立 FLANGE 件、接缝只有 GASKET），两端按 FLSO 方块
-                # 收口；杠宽随出图模式（按比例孔径正比 / NTS 固定 3.8）
-                _draw_flso_block(canvas, a, _v2_sub(b, a), flange_bar)
-                _draw_flso_block(canvas, b, _v2_sub(a, b), flange_bar)
+                # 收口（管线白 wipe 退到方块根部）；杠宽随出图模式
+                # （按比例孔径正比 / NTS 固定 3.8）
+                epw = comp.end_points[:2]
+                if len(epw) == 2:
+                    run3 = (epw[1].x - epw[0].x, epw[1].y - epw[0].y,
+                            epw[1].z - epw[0].z)
+                    _draw_flso_block(canvas, proj, a, _v2_sub(b, a), flange_bar,
+                                     run3, epw[0].xyz)
+                    _draw_flso_block(canvas, proj, b, _v2_sub(a, b), flange_bar,
+                                     run3, epw[1].xyz)
             return _v2_mid(eps[0], eps[1])
 
     elif cls == "ELBOW":
@@ -4734,12 +4751,17 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
             return _v2_mid(eps[0], eps[1])
 
     elif cls == "GASKET":
-        # 垫片不另画符号或球标，其项号合并到父件球标。两侧邻件端面若无
-        # 任何法兰记号（FL 标记/FP**/FLANGE 均自画）则补 FLSO 方块收口。
+        # 垫片不另画符号或球标，其项号合并到父件球标。两侧邻件为手绘复合
+        # 弯头/三通时在端面补 FLSO 方块——延后到全部组件画完之后统一画
+        # （白 wipe 退线必须压过弯头/三通本体，文档序垫片先画会被后画
+        # 的本体重绘盖掉）。
         if len(eps) >= 2:
-            if not cont_copy:
-                _draw_gasket_mate_blocks(canvas, proj, doc, comp, eps,
-                                         flange_bar)
+            if gasket_block_tasks is None:
+                if not cont_copy:
+                    _draw_gasket_mate_blocks(canvas, proj, doc, comp, eps,
+                                             flange_bar)
+            else:
+                gasket_block_tasks.append((comp, eps, flange_bar, cont_copy))
             return None
 
     elif cls == "CAP":
@@ -4899,27 +4921,46 @@ def _iso_cross_dir(proj: Projector, run: Vec2) -> Vec2:
 _FLANGE_GASKET_GAP_MM = 0.55
 
 
-def _draw_flso_block(canvas: _Canvas, at: Vec2, axis: Vec2, h: float,
+def _draw_flso_block(canvas: _Canvas, proj: Projector, at: Vec2, u_in: Vec2,
+                     h: float, run3: tuple | None = None, wp: tuple | None = None,
                      dashed: bool = False, width: float = 0.6) -> None:
-    """FLSO 同款法兰方块：跨管轴的窄矩形（沿轴总宽 0.18·h，同 FLSO 符号
-    100/550 比例）。整体法兰端的通用收口记号——FP** 复合管、END-POINT
-    带 FL 端面标记的件、垫片对无记号侧共用。"""
-    ln = _v2_len(axis)
-    u = _v2_scale(axis, 1.0 / ln) if ln > 1e-9 else (1.0, 0.0)
-    across = (-u[1], u[0])
+    """FLSO 同款法兰方块：跨管轴的窄描边矩形（沿轴总宽 0.18·h，同 FLSO
+    符号 100/550 比例、stroke 轮廓形态），从端面沿 u_in（指向本体）伸入；
+    横向与符号库 FLSO 同规则（_across_v：管轴分量最小的世界轴投影，与
+    管轴呈 60/120 度的等轴测斜置，回退页面垂直）——不能用粗线段填充
+    （线宽方向恒垂直线段，画不出斜置矩形，PDF 里成粗杠）也不用
+    _iso_cross_dir（法兰杠横杠规则，水平管给页面竖直）。先白 wipe 掉
+    方块占位段的本体线——管线退到方块根部——再画描边方块。
+    双后端：白填充走 canvas.pdf.polygon(style="F")，PDF/Scene 同名接口。"""
+    ln = _v2_len(u_in)
+    u = _v2_scale(u_in, 1.0 / ln) if ln > 1e-9 else (1.0, 0.0)
+    across = _across_v(proj, run3, wp, u) or _v2_perp(u)
     w = 0.09 * h
     hh = h / 2.0
     corners = [
-        _v2_add(at, _v2_add(_v2_scale(u, w), _v2_scale(across, hh))),
-        _v2_add(at, _v2_add(_v2_scale(u, w), _v2_scale(across, -hh))),
-        _v2_add(at, _v2_add(_v2_scale(u, -w), _v2_scale(across, -hh))),
-        _v2_add(at, _v2_add(_v2_scale(u, -w), _v2_scale(across, hh))),
+        _v2_add(at, _v2_scale(across, hh)),
+        _v2_add(_v2_add(at, _v2_scale(u, 2 * w)), _v2_scale(across, hh)),
+        _v2_add(_v2_add(at, _v2_scale(u, 2 * w)), _v2_scale(across, -hh)),
+        _v2_add(at, _v2_scale(across, -hh)),
     ]
-    for i in range(4):
-        if dashed:
+    if dashed:
+        for i in range(4):
             canvas.dashed(corners[i], corners[(i + 1) % 4], width=width)
-        else:
-            canvas.line(corners[i], corners[(i + 1) % 4], width=width)
+        return
+    # 白 wipe：矩形四周外扩 0.25mm 的纯白填充多边形，盖掉穿入的本体线
+    pad = 0.25
+    centre = _v2_add(at, _v2_scale(u, w))
+    wipe = []
+    for c in corners:
+        d = _v2_sub(c, centre)
+        dl = _v2_len(d) or 1.0
+        wipe.append(_v2_add(c, _v2_scale(d, pad / dl)))
+    with canvas.pdf.local_context():
+        canvas.pdf.set_fill_color(255, 255, 255)
+        canvas.pdf.polygon([(p[0], p[1]) for p in wipe], style="F")
+    # 方块本体：4 边描边（同 FLSO 符号 stroke 形态）
+    for i in range(4):
+        canvas.line(corners[i], corners[(i + 1) % 4], width=width, record=False)
 
 
 def _flange_bar_height(proj, doc, comp, bar_mm: float) -> float:
@@ -4934,9 +4975,9 @@ def _flange_bar_height(proj, doc, comp, bar_mm: float) -> float:
 def _draw_gasket_mate_blocks(canvas: _Canvas, proj: Projector,
                              doc: PcfDocument, comp: Component,
                              eps: list[Vec2], bar_mm: float) -> None:
-    """垫片接点补块：GASKET 只出现在螺栓法兰连接，两侧邻件若是手绘管件
-    （弯头/三通/变径/四通——复合管系这些件自带整体法兰端、无独立
-    FLANGE 件）则在该端面补 FLSO 方块；阀/仪表/直管等不补。"""
+    """垫片接点补块：GASKET 只出现在螺栓法兰连接，两侧邻件若是手绘的
+    复合弯头/三通（自带整体法兰端、无独立 FLANGE 件）则在该端面画 FLSO
+    方块；变径/阀/仪表/直管不补。"""
     tol = geometry.model_tolerance(doc)
     ends = comp.end_points[:2]
     for i, e3 in enumerate(ends):
@@ -4949,11 +4990,14 @@ def _draw_gasket_mate_blocks(canvas: _Canvas, proj: Projector,
                 break
         if mate is None or mate.is_continuation_copy():
             continue
-        if classify(mate.type, mate.skey) not in \
-                ("ELBOW", "TEE", "REDUCER", "CROSS", "BEND"):
+        if classify(mate.type, mate.skey) not in ("ELBOW", "TEE"):
             continue
-        _draw_flso_block(canvas, eps[i], _v2_sub(eps[i], eps[1 - i]),
-                         _flange_bar_height(proj, doc, comp, bar_mm))
+        other = ends[1 - i]
+        run3 = (e3.x - other.x, e3.y - other.y, e3.z - other.z)
+        _draw_flso_block(canvas, proj, eps[i],
+                         _v2_sub(eps[i], eps[1 - i]),
+                         _flange_bar_height(proj, doc, comp, bar_mm),
+                         run3, e3.xyz)
 
 
 def _draw_flange(canvas: _Canvas, proj: Projector, e0: Vec2, e1: Vec2,
