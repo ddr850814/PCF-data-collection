@@ -4981,14 +4981,18 @@ def _draw_gasket_mate_blocks(canvas: _Canvas, proj: Projector,
     tol = geometry.model_tolerance(doc)
     ends = comp.end_points[:2]
     for i, e3 in enumerate(ends):
+        # 邻件取**最近**命中而非文档序首个：垫片厚 ~3mm、模型容差 6.2mm，
+        # 两个端面常同时落在弯头与邻管容差内——首命中会把两端都判给同
+        # 一侧（OG-17005 弯头端面方块缺失即此因），最近距离才分得清侧面
         mate = None
+        mate_d = None
         for o in doc.real_components():
             if o is comp or o.type.upper() in ("GASKET", "BOLT"):
                 continue
-            if any(geometry.dist(q.xyz, e3.xyz) <= tol for q in o.all_points()):
-                mate = o
-                break
-        if mate is None or mate.is_continuation_copy():
+            d = min(geometry.dist(q.xyz, e3.xyz) for q in o.all_points())
+            if mate is None or d < mate_d:
+                mate, mate_d = o, d
+        if mate is None or mate_d > tol or mate.is_continuation_copy():
             continue
         if classify(mate.type, mate.skey) not in ("ELBOW", "TEE"):
             continue
