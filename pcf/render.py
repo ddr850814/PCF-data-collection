@@ -4240,7 +4240,10 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                 if _v2_len(_v2_sub(pb, pa)) > 1e-9:
                     ecc_dir = _v2_sub(pb, pa)
         op_kw = {}
-        if cls == "VALVE":
+        # 角式仪表件（带 CENTRE-POINT 的 INSTRUMENT，RA**/C3**/H3** 族）：
+        # 柄锚拐点，SPINDLE-DIRECTION 缺属性回退 UP；普通阀缺属性仍不画柄
+        angle_inst = cls == "INSTRUMENT" and bool(cps) and len(eps) >= 2
+        if cls == "VALVE" or angle_inst:
             # 阀柄：映射表查柄 skey，SPINDLE-DIRECTION 投影成页面方向。第二线
             # （手轮横杆）取轮盘平面内"管轴"的投影——阀杆垂直于管线，管轴天然
             # 落在轮盘平面内：立管阀臂竖直、平管阀臂顺管，两线不再页面刚性
@@ -4248,8 +4251,12 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
             op_skey = _valve_operator_skey(comp.skey)
             sd3 = _FLAT_DIRECTIONS.get(
                 (comp.get("SPINDLE-DIRECTION") or "").strip().upper())
-            if op_skey and sd3 and proj is not None and ep3:
-                c3 = ep3[0].xyz
+            if op_skey and (sd3 is not None or angle_inst) \
+                    and proj is not None and ep3:
+                c3 = (comp.centre_points[0].xyz
+                      if angle_inst and comp.centre_points else ep3[0].xyz)
+                if sd3 is None:
+                    sd3 = (0.0, 0.0, 1.0)      # 角式件缺 SPINDLE-DIRECTION：UP
                 pa = proj.page(c3, apply_offset=False)
                 pb = proj.page(tuple(c3[i] + sd3[i] for i in range(3)),
                                apply_offset=False)
@@ -4313,6 +4320,40 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
         if prop_mode and bore_in is not None:
             sym_w = (flange_bar if (cls == "FLANGE" or flange_widen != 1.0)
                      else 2 * _bore_half_w(bore_in))
+        # 角式仪表件按腿盖章（RA** 两三角、C3** 三三角、H3** 两三角——符号
+        # 库只定义一个三角：底边中点=START 连接点、锥顶=收笔点）。每条腿
+        # （END-POINT→CENTRE）盖一次：START 锚腿端管线接点、锥顶拉到
+        # CENTRE 拐点，N 条腿 N 个三角角对角顶在拐点、底边中点分别落在
+        # 管线上；阀柄只盖一次，锚在拐点。查不到符号仍走下方直通单画+
+        # 手绘回退。
+        if angle_inst:
+            from .asc_symbols import find_symbol_full as _fsf
+            if _fsf(comp.skey or ""):
+                corner = cps[0]
+                op = op_kw.get("operator")
+                corner3 = comp.centre_points[0].xyz
+                drawn = False
+                for i, ep in enumerate(eps):
+                    if _v2_len(_v2_sub(corner, ep)) <= 1e-6:
+                        continue
+                    leg3 = tuple(corner3[k] - ep3[i].xyz[k] for k in range(3))
+                    drawn = _draw_symbol_2pt(
+                        canvas, comp.skey, ep, corner,
+                        proj=proj, run3=leg3,
+                        wp=ep3[i].xyz if i < len(ep3) else None,
+                        axis=_v2_norm(_v2_sub(corner, ep)),
+                        proportional=proj.proportional,
+                        pin_exit=True, dashed=cont_copy,
+                        width=0.3 if cont_copy else 0.4,
+                        operator=op if not drawn else None,
+                        op_anchor=corner) or drawn
+                anchor = corner
+                if cls == "INSTRUMENT" and not cont_copy:
+                    if instrument_tags is None:
+                        _draw_instrument_tag(canvas, anchor, comp)
+                    else:
+                        instrument_tags.append((anchor, comp))
+                return anchor
         if _draw_symbol_2pt(canvas, comp.skey, sp0, sp1,
                             proj=proj, run3=run3, axis=axis_override,
                             wp=ep3[0].xyz if ep3 else None,
@@ -5025,6 +5066,8 @@ def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,
                      ecc_dir: Vec2 | None = None,
                      width_mm: float | None = None,
                      anchor_exit: bool = False,
+                     pin_exit: bool = False,
+                     op_anchor: Vec2 | None = None,
                      operator: tuple[str, Vec2, Vec2] | None = None) -> bool:
     """SKEY 符号库双接点对齐绘制（ASC 优先 → skeys.json 官方库）。
 
@@ -5119,11 +5162,15 @@ def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,
     if proj is not None and getattr(proj, "schematic_scale", 1.0) != 1.0:
         # 链式布局整图缩放：符号尺寸与位置表同乘，保持搭积木间距
         sy *= proj.schematic_scale
-    if proportional:
+    if proportional or pin_exit:
         # 按比例模式：符号长度严格等于实际端距（sx=端距/跨度）——不生长、
         # 不钳制，符号两端与真实坐标投影精确对齐；只有高度保持可读
         # （符号是示意表达，压缩到端距宽的阀/法兰在图上会缩成窄条，
         # 这是"真实比例"语义下的预期可读性代价）。
+        # pin_exit（角式仪表按腿盖章，RA**/C3**/H3** 族）：符号两端几何
+        # 钉死——START 锚腿端管线接点、锥顶（EXIT）拉到 CENTRE 拐点，
+        # 轴向随腿长伸缩、高度仍固定 height_mm 可读（示意模式恒等比的
+        # 豁免族：两三角角对角顶在拐点，不随布局压缩变形散架）。
         sx = sgn * d / span
     else:
         # 不按比例（示意）：符号恒等比，sx 恒等于 sy（镜像号除外）——
@@ -5143,8 +5190,8 @@ def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,
     # 偏心变径不做任何 X 剪切：bx=sx·u、by=sy·v，平齐边自然与主管平行。
     bx = (sx * u[0], sx * u[1])
     by = (sy * v[0], sy * v[1])
-    if proportional and axis is not None and abs(stop[1]) <= 1e-9:
-        # 按比例模式的同心符号：校正轴向数值残差，EXIT 精确落 p1。
+    if (proportional or pin_exit) and axis is not None and abs(stop[1]) <= 1e-9:
+        # 按比例模式/pin_exit 的同心符号：校正轴向数值残差，EXIT 精确落 p1。
         rx = diff[0] - d * u[0]
         ry = diff[1] - d * u[1]
         bx = (bx[0] + rx / span, bx[1] + ry / span)
@@ -5217,8 +5264,8 @@ def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,
         if op_sym and dl > 1e-9:
             ex = (sp2[0] / dl, sp2[1] / dl)          # 符号 +X=阀杆伸出方向
             ey = spy                                  # 符号 +Y=轮盘竖直方向投影
-            anchor = (x0 + stop[0] / 2.0 * bx[0],
-                      y0 + stop[0] / 2.0 * bx[1])    # 阀中心连接点
+            anchor = op_anchor or (x0 + stop[0] / 2.0 * bx[0],
+                                   y0 + stop[0] / 2.0 * bx[1])    # 阀中心连接点
             for x1, y1, x2, y2 in op_sym:
                 draw((anchor[0] + sy * (x1 * ex[0] + y1 * ey[0]),
                       anchor[1] + sy * (x1 * ex[1] + y1 * ey[1])),

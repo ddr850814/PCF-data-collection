@@ -128,7 +128,13 @@ def _flush(symbols, skeys, segs, first_pt, orient, stop_pt=None) -> None:
     ox, oy = first_pt if first_pt else (0.0, 0.0)
     norm = [(x1-ox, y1-oy, x2-ox, y2-oy) for x1, y1, x2, y2 in segs]
     stop = ((stop_pt[0]-ox, stop_pt[1]-oy) if stop_pt else (0.0, 0.0))
-    for k in skeys:
+    for i, k in enumerate(skeys):
+        if i and re.fullmatch(r"\d{1,2}SP", k):
+            # 501 行第 2 名起的 N**SP 是阀柄配对名，不是共享几何的别名——
+            # 柄几何另有独立 N**SP 块（排在文件后部）。阀体几何不能存到柄
+            # 名下：先到先得会让 find_symbol_full(柄) 拿到阀体形状，柄画
+            # 成阀体叠在阀身上（VB 03SP / RA 02SP / C3 04SP 全族受害）。
+            continue
         symbols.setdefault(k, (norm, orient, stop))
     if len(skeys) > 1 and re.fullmatch(r"\d{1,2}SP", skeys[1]):
         # 厂商阀体→阀柄配对：501 行第 2 个名字是该阀门的操作件（柄）skey，
