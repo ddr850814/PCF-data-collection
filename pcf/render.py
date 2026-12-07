@@ -706,6 +706,23 @@ def _v2_perp(a: Vec2) -> Vec2:
     return (-a[1], a[0])
 
 
+def _centre_off_line(p: Vec3, a: Vec3, b: Vec3) -> float:
+    """世界坐标点到 a-b 直线的距离（mm）——判定仪表件是否拐点式。
+
+    直通型仪表（SV**/II**）的 CENTRE-POINT 恰在 EP 连线上（0.0）；角式件
+    （RA** 折返双三角）的中心点是拐点，离线距离为腿长量级。
+    """
+    ab = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+    ap = (p[0] - a[0], p[1] - a[1], p[2] - a[2])
+    cr = (ap[1] * ab[2] - ap[2] * ab[1],
+          ap[2] * ab[0] - ap[0] * ab[2],
+          ap[0] * ab[1] - ap[1] * ab[0])
+    n = math.sqrt(ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2)
+    if n < 1e-9:
+        return 0.0
+    return math.sqrt(cr[0] ** 2 + cr[1] ** 2 + cr[2] ** 2) / n
+
+
 def _v2_mid(a: Vec2, b: Vec2) -> Vec2:
     return ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
 
@@ -4334,19 +4351,30 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
         # 手绘回退。
         if angle_inst:
             from .asc_symbols import find_symbol_full as _fsf
-            if _fsf(comp.skey or ""):
-                corner = cps[0]
+            # 直通型仪表（SV**/II** 等，中心点恰在 EP 连线上）不是拐点式
+            # 件——回落常规 2pt 直通画法，端面消化/尺寸配档不动；只有中心
+            # 点离线（真拐点，如 RA** 折返双三角）才按腿盖章。
+            corner3 = comp.centre_points[0].xyz
+            if _centre_off_line(corner3, ep3[0].xyz, ep3[1].xyz) > 1.0 \
+                    and _fsf(comp.skey or ""):
+                # 折返画法随腿伸缩（pin_exit），不需要旧 2pt 符号的端面消化
+                # ——清掉布局按对角线符号算出的 EP/拐点端面偏移：全部回原始
+                # 投影。管线/法兰/焊点同键同步回位，三角底边中点正好接管线、
+                # 锥顶精确顶在拐点；每条腿随各自管向（水平腿三角斜置、竖直
+                # 腿三角正置——两个三角不共面，只在拐点相连）。
+                for w in (*comp.centre_points, *comp.end_points):
+                    proj.point_offsets.pop(w.xyz, None)
+                corner = proj.page(corner3)
                 op = op_kw.get("operator")
-                corner3 = comp.centre_points[0].xyz
                 drawn = False
-                for i, ep in enumerate(eps):
+                for i, e3 in enumerate(ep3):
+                    ep = proj.page(e3.xyz)
                     if _v2_len(_v2_sub(corner, ep)) <= 1e-6:
                         continue
-                    leg3 = tuple(corner3[k] - ep3[i].xyz[k] for k in range(3))
+                    leg3 = tuple(corner3[k] - e3.xyz[k] for k in range(3))
                     drawn = _draw_symbol_2pt(
                         canvas, comp.skey, ep, corner,
-                        proj=proj, run3=leg3,
-                        wp=ep3[i].xyz if i < len(ep3) else None,
+                        proj=proj, run3=leg3, wp=e3.xyz,
                         axis=_v2_norm(_v2_sub(corner, ep)),
                         proportional=proj.proportional,
                         pin_exit=True, dashed=cont_copy,
