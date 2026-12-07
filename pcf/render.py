@@ -4320,6 +4320,12 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
         if prop_mode and bore_in is not None:
             sym_w = (flange_bar if (cls == "FLANGE" or flange_widen != 1.0)
                      else 2 * _bore_half_w(bore_in))
+        # flow dependent（CK**/VTM 止回阀族，厂商 mirror=flow dependent）：
+        # 符号内置流向箭头 START→EXIT=正向（FLOW 1，EP1→EP2）；FLOW 2
+        # 流向相反时整符 X 轴镜像。FLOW 0/3（无定向/双向）不翻转。
+        _fam = (comp.skey or "").upper().split("*")[0]
+        flip_x = ((_fam.startswith("CK") or _fam.startswith("VTM"))
+                  and (comp.get("FLOW") or "").strip() == "2")
         # 角式仪表件按腿盖章（RA** 两三角、C3** 三三角、H3** 两三角——符号
         # 库只定义一个三角：底边中点=START 连接点、锥顶=收笔点）。每条腿
         # （END-POINT→CENTRE）盖一次：START 锚腿端管线接点、锥顶拉到
@@ -4362,6 +4368,7 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                             dashed=cont_copy,
                             width=0.3 if cont_copy else 0.4,
                             width_mm=sym_w,
+                            flip_x=flip_x,
                             ecc_dir=ecc_dir, **op_kw, **prop_kw):
             if cls == "REDUCER" and len(eps) >= 2 and not cont_copy \
                     and not proj.proportional:
@@ -5067,6 +5074,7 @@ def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,
                      width_mm: float | None = None,
                      anchor_exit: bool = False,
                      pin_exit: bool = False,
+                     flip_x: bool = False,
                      op_anchor: Vec2 | None = None,
                      operator: tuple[str, Vec2, Vec2] | None = None) -> bool:
     """SKEY 符号库双接点对齐绘制（ASC 优先 → skeys.json 官方库）。
@@ -5239,8 +5247,14 @@ def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,
         if kept:
             sym = kept
     draw = canvas.dashed if dashed else canvas.line
+    # flow dependent 镜像（CK**/VTM 止回阀族，FLOW 2）：整符 X 轴按跨距
+    # 中点翻转（x → stop[0]-x）——内置流向箭头反向，对称轮廓不变，跨度
+    # 覆盖 p0→p1 不变，锚点/残差校正全部照旧。
+    mx = stop[0] if (flip_x and stop) else 0.0
     pts: list[Vec2] = []
     for x1, y1, x2, y2 in sym:
+        if flip_x:
+            x1, x2 = mx - x1, mx - x2
         # 虚线符号（设备管口）是实体几何：记入 segments，尺寸放置与
         # 球标布线才会避让——否则 goalpost 直接压在管口符号上。
         a = (x0 + x1 * bx[0] + y1 * by[0],
