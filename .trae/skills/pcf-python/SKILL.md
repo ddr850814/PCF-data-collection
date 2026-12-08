@@ -98,6 +98,9 @@ py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 - 直管按真实长度单调分档（基准×1.5 定稿）；按边弹性缩放只压管线边（全局乘 s 会压符号端点对、符号画小），rigid_symbols=False 极端兜底全体弹性
 - 垫片模型厚度 ~1.5mm 示意不可见，warp 固定 0.6mm 间隙；face-to-face≈0 时轴向取最近管段且方向指"远端"；贴附件吸附必须在打包后（rebuild 弹性拉伸会撕掉）
 - 符号件方向：FLANGE/GASKET 走 `_pdir` 真弦线（自身不带偏心偏移；`_sym_dir` 的 90% 主轴吸附会把平面 70° 斜管上占比 94% 的法兰拧到 30° 族轴测轴、与邻管折线脱节——WT-39005 V39001/N4 案例），REDUCER 等其余双端符号件维持 `_sym_dir`（偏心变径垂直偏心量必须吸主轴）
+- 闭环补偿链（_absorb_closures 定稿 2026-12）：三级顺序 `_arm_shift` 贪心伸缩（弹性臂：PIPE 延长 cap=400/缩短 n-3、ELBOW/TEE ±min(n,6.75)、其它 0.25n；每轮取投影最大 op 吃 min(proj,cap)，**remain 必须每轮扣减**；吃满 remain<0.4 才落盘）→ 双臂（闭合臂 `_anc(q)`→fork，fork 两臂都不动）→ box-shift 兜底（delta 方向：q 侧组平移 `-resid_v`、锚侧 `+resid_v`；tgt=None 时 `_shift_subtree(q, -resid_v)`）——三闭环图 residual 全 0；旧"斜拉吸收"会把组拉长（DWC-32008 9 页→4 页）已废
+- 组起步方向必须主轴吸附（歪管根因定稿 2026-12）：锚定/普通组起步 `din` 走 `_sym_dir`，不走 `_pdir` 裸弦线——偏心变径作组起步件时弦线含偏心歪斜（DN150×DN80：atan(40/250)≈9.1°），BFS 回走 `frontier (s,-din)` 把歪方向传给挂组根的 TEE/ELBOW 入口腿（特征：QA 里 `frmc=ROOT`、post 模长恒 6.75 但绕组根转 ~9°，DWH-39003/WT-31251 实锤）；真斜管（主轴占比<0.9）仍保留弦线
+- 链式 QA：`_chain_qa` 在打包前扫描（QA skew>8°/QA closure/QA chord），全量 366 图基线 preview/qa_baseline.json、复验 qa_recheck.json 对比回归；两处基线歪管（9.2°/8.9°）与补偿链无关，系上述组起步弦线歪斜
 
 ### NTS 自动分页
 - 分页优先级定稿：①每页主管线必须是链上连续的一段；②页联合盒不得超过可用窗口；③在最少可行页数下用 DP 最小化各页零件数方差，尽量均匀。主链取生成树双 BFS 长链，小支路整体跟随主链节点；支路自身超窗时拆成独立连续链，主链两侧分别成段。支架等不与管端共点的独立小件跟随最近管线节点并计入件数，不单独成页。多连通组在链式规划入口即按端点共点（model_tolerance）分组，各组独立成链分页、永不共页（PL-31114 主组 p1、孤立小管段 p2 各带 BOM；分组容差严于断连警告的 25mm 阈值）

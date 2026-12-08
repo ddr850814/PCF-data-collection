@@ -3184,6 +3184,7 @@ def _chain_pipe_len(world_len: float, scale: float = 1.0) -> float:
 
 
 _chain_debug: list[str] = []   # 链式布局调试日志（临时，验证后删）
+_chain_qa: list[str] = []      # 闭环 QA：事件世界坐标/残差 + 歪管扫描（补偿基线用）
 
 
 def _chain_layout(proj: "Projector", doc: PcfDocument,
@@ -3333,6 +3334,9 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                 _chain_debug.append(
                     f"PIPE chord: idx={idx} req={req} occ={pos[far]} "
                     f"owner={parent.get(far)}")
+                _chain_qa.append(
+                    f"QA chord: far={far} frm={s} "
+                    f"gap={_v2_len(_v2_sub(req, pos[far])):.2f}")
         elif cls == "ELBOW" and others:
             corner = _v2_add(p_in, _v2_scale(din, _SCHEMATIC_LEG_MM))
             far = others[0]
@@ -3432,12 +3436,15 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
             stack.extend(children.get(q, ()))
 
     def _absorb_closures() -> None:
-        """把环路闭合差摊进闭合侧路径上最顺向的直管。
+        """多级补偿链消化环路闭合差。
 
-        闭合件（弯头/三通/符号/点件）保持固定几何不动；从闭合点回溯到
-        与入口侧的公共祖先（分叉点），该侧路径上的点整体平移 err——
-        平移量在选定直管处从 err 跳变到 0，于是只有那根管子被拉长
-        （沿自身轴最好时零侧倾），其余管件刚性跟随，处处不脱开。
+        ① 闭合臂（q→分叉点）贪心伸缩各段吃 err：直管延长优先（容量
+        最大），弯头/三通腿当短管（±腿长），其余符号 1/4 段长微调——
+        符号本体恒等比不变形，只挪占位；② 闭合臂吃不满时锚臂反向
+        伸缩（把 anchor 侧挪向 q）；③ 仍不满则整组平移兜底（box-shift，
+        平移较小侧并合并包盒）；④ 两侧都无包盒时平移闭合点子树。
+        先算后动：吃不满不落盘，天然无需回滚；分叉点两臂都不动，
+        两臂互不牵扯。
         """
         for q, anchor, off in closures:
             req = _v2_add(pos[anchor], off)
@@ -3447,43 +3454,96 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
             chain_q = _anc(q)
             fork = next((p for p in chain_q if p in anchor_set(anchor)),
                         None)
-            if fork is not None:
-                path = chain_q[:chain_q.index(fork)]  # q .. fork 之前
-            else:
-                # 跨树闭合（q 由别的组摆放）：无公共祖先，沿 q 自身
-                # 谱系向上找最近直管吸收（管子拉长/侧倾兜底）
-                path = chain_q[:-1]                   # q .. 根之前
-            # 选吸收管：路径上被 PIPE 摆放、方向与 err 最顺向的一步
-            best_i, best_dot = -1, 0.0
-            for i in range(len(path)):
-                pq, pi = path[i], parent[path[i]][0]
-                if pi not in pos:
-                    continue
-                _pp, idx = parent[path[i]]
-                if classify(real[idx].type, real[idx].skey) != "PIPE":
-                    continue
-                seg = _v2_sub(pos[pq], pos[pi])
-                n = _v2_len(seg)
-                if n < 2.0:
-                    continue
-                dot = abs((seg[0] * err[0] + seg[1] * err[1]) / n)
-                if dot > best_dot:
-                    best_i, best_dot = i, dot
-            if best_i < 0:
-                # 闭合侧无直管可吸收（如点件跨树闭合）：刚性平移较小
-                # 的那一侧整组，再把闭合两侧合并；否则后续竖排打包会把
-                # 已经对齐的两组重新分开，将跨组符号拉成长线。
+
+            def _arm_shift(root: Vec3, target: Vec2,
+                           stop: Vec3 | None) -> bool:
+                """沿 root→stop 谱系臂贪心伸缩各段吃满 target。
+
+                每段两种操作：延长（沿段轴正放）或缩短（反向收），容量
+                按段类型：直管延到 400 / 缩到余 3；弯头三通腿当短管
+                ±腿长；其余符号 1/4 段长微调。每轮取投影最大的操作吃
+                min(投影, 容量)，吃满（remain < 0.4）才落盘返回 True；
+                吃不满不落盘返回 False，交下一级兜底。落盘按
+                w(j) = target - Σ_{k<j} Δ_k 逐区间平移：段 j 净伸缩恰为
+                Δ_j、root 端位移恰为 target，stop（分叉点）不动，臂外
+                侧枝随挂点刚性跟随。
+                """
+                pts = _anc(root)
+                if stop is not None and stop in pts:
+                    pts = pts[:pts.index(stop) + 1]
+                if len(pts) < 2:
+                    return False
+                pool: list[tuple[int, tuple[float, float], float]] = []
+                for i in range(len(pts) - 1):
+                    pq, pi = pts[i], pts[i + 1]
+                    if pi not in pos or pq not in pos:
+                        return False
+                    seg = _v2_sub(pos[pq], pos[pi])
+                    n = _v2_len(seg)
+                    if n < 1e-6:
+                        continue
+                    d = (seg[0] / n, seg[1] / n)
+                    comp = real[parent[pq][1]]
+                    cls = classify(comp.type, comp.skey)
+                    if cls == "PIPE":
+                        cap_x, cap_s = 400.0, max(n - 3.0, 0.0)
+                    elif cls in ("ELBOW", "TEE"):
+                        cap_x = cap_s = min(n, _SCHEMATIC_LEG_MM)
+                    else:
+                        cap_x = cap_s = 0.25 * n
+                    pool.append((i, (d[0], d[1]), cap_x))
+                    pool.append((i, (-d[0], -d[1]), cap_s))
+                picked: dict[int, tuple[float, float]] = {}
+                remain = target
+                while _v2_len(remain) >= 0.4:
+                    best, best_p = None, 0.05
+                    for op in pool:
+                        proj = remain[0] * op[1][0] + remain[1] * op[1][1]
+                        if proj > best_p:
+                            best, best_p = op, proj
+                    if best is None:
+                        return False
+                    i, u, cap = best
+                    take = min(best_p, cap)
+                    step = (u[0] * take, u[1] * take)
+                    picked[i] = _v2_add(picked.get(i, (0.0, 0.0)), step)
+                    remain = _v2_sub(remain, step)
+                    pool.remove(best)
+                arm = set(pts[:-1])
+                moved = set(arm)
+                acc = (0.0, 0.0)
+                for j in range(len(pts) - 1):
+                    w = _v2_sub(target, acc)
+                    pos[pts[j]] = _v2_add(pos[pts[j]], w)
+                    for c in children.get(pts[j], ()):
+                        if c not in moved:
+                            _shift_subtree(c, w, moved)
+                    acc = _v2_add(acc, picked.get(j, (0.0, 0.0)))
+                return True
+
+            tag = "elastic-q"
+            if not _arm_shift(q, err, fork):
+                tag = "elastic-a"
+                if not _arm_shift(anchor, _v2_sub(pos[q], req), fork):
+                    tag = "box-shift"
+            req = _v2_add(pos[anchor], off)
+            resid_v = _v2_sub(pos[q], req)
+            if _v2_len(resid_v) >= 0.4:
+                # 伸缩吃不满：刚性平移较小的那一侧整组，再把闭合两侧
+                # 合并；否则后续竖排打包会把已经对齐的两组重新分开，
+                # 将跨组符号拉成长线。两侧都无包盒时平移闭合点子树
+                # （该组尚未登记包盒，登记时用平移后的位置）。
                 bq, ba = key_box.get(q), key_box.get(anchor)
-                tgt, delta = None, err
+                tgt, delta = None, (-resid_v[0], -resid_v[1])
                 if bq is not None and ba is not None:
                     if len(group_boxes[bq][4]) <= len(group_boxes[ba][4]):
                         tgt = bq
                     else:
-                        tgt, delta = ba, (-err[0], -err[1])
+                        tgt, delta = ba, resid_v
                 elif bq is not None:
                     tgt = bq
                 elif ba is not None:
-                    tgt, delta = ba, (-err[0], -err[1])
+                    tgt, delta = ba, resid_v
                 if tgt is not None:
                     box = group_boxes[tgt]
                     for kk in box[4]:
@@ -3502,19 +3562,16 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                     ys = [pos[k][1] for k in box[4]]
                     box[0], box[1] = min(xs), min(ys)
                     box[2], box[3] = max(xs), max(ys)
-                _chain_debug.append(
-                    f"closure box-shift: err={_v2_len(err):.1f} tgt={tgt}")
-                continue
+                else:
+                    _shift_subtree(q, (-resid_v[0], -resid_v[1]), set())
+            _chain_qa.append(
+                f"QA closure: anchor={anchor} far={q} "
+                f"err0={_v2_len(err):.2f} "
+                f"residual={_v2_len(_v2_sub(pos[q], req)):.2f} "
+                f"tgt={tag}")
             _chain_debug.append(
-                f"closure absorbed: err={_v2_len(err):.1f}mm "
-                f"path={len(path)} best_i={best_i}")
-            moved = set(path[:best_i + 1])
-            for p in path[:best_i + 1]:
-                pos[p] = _v2_add(pos[p], err)
-                # 侧枝（不在路径上的子树）随挂点平移
-                for c in children.get(p, ()):
-                    if c not in moved:
-                        _shift_subtree(c, err, moved)
+                f"closure: err={_v2_len(err):.1f} tag={tag} "
+                f"resid={_v2_len(_v2_sub(pos[q], req)):.1f}")
         closures.clear()
 
     def anchor_set(anchor: Vec3) -> set[Vec3]:
@@ -3540,7 +3597,9 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
         if anchor0 is not None:
             s = anchor0
             others0 = [c for c in cps if geometry.dist(c, anchor0) > tol]
-            din = (_pdir(anchor0, max(
+            # 起步方向走主轴吸附（偏心变径裸弦线含偏心歪斜，回走会把歪方向
+            # 传给挂在组根上的三通/弯头入口腿）；真斜管（占比<0.9）保留弦线
+            din = (_sym_dir(anchor0, max(
                 others0, key=lambda c: geometry.dist(anchor0, c)))
                 if others0 else (1.0, 0.0)) or (1.0, 0.0)
         else:
@@ -3553,7 +3612,8 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                     s, f = cps[0], None
             else:
                 s, f = cps[0], None
-            din = _pdir(s, f) if f is not None else (1.0, 0.0)
+            # 同上：主轴吸附防偏心变径歪弦线起步（真斜管保留弦线）
+            din = _sym_dir(s, f) if f is not None else (1.0, 0.0)
         # 弯头/三通起步：行进方向取 s→中心（s→f 是弦线，方向错）
         if comp.centre_points and classify(comp.type, comp.skey) in (
                 "ELBOW", "TEE"):
@@ -3666,6 +3726,27 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
 
     if not pos:
         return None
+
+    # QA 形状保真度扫描：闭合修正后的图面段方向 vs 模型轴向投影。走链
+    # 写入时刻方向精确沿 _pdir/_sym_dir；偏角超 8° 只会来自闭合修正把
+    # 差吃进方向（吸收管斜拉）——"哪里没对齐"的定位清单。打包平移与
+    # rebuild 弹性压边只改长度不改段方向，故在修正后立刻扫即可。
+    for pt, (frm, idx) in parent.items():
+        cls = classify(real[idx].type, real[idx].skey)
+        if cls not in ("PIPE", "ELBOW", "TEE"):
+            continue
+        ref = _pdir(frm, pt)
+        seg = _v2_sub(pos[pt], pos[frm])
+        n = _v2_len(seg)
+        if ref is None or n < 1e-6:
+            continue
+        cosang = max(-1.0, min(1.0,
+                     (seg[0] * ref[0] + seg[1] * ref[1]) / n))
+        ang = math.degrees(math.acos(cosang))
+        if ang > 8.0:
+            _chain_qa.append(
+                f"QA skew: ang={ang:.1f} len={n:.1f} type={cls} "
+                f"frm={frm} to={pt}")
 
     # 中段贴附件（支座/仪表挂在管壁中段、不与任何接点重合）自成松散组：排除出竖排
     # 打包，打包后再按所挂直管的最终图面位置整组平移吸附（打包前吸附会被撕掉）。
