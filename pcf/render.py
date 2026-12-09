@@ -5502,7 +5502,12 @@ def _across_v(proj: "Projector | None", run3: tuple | None,
         if ln <= 1e-12:
             continue
         vv = (dx / ln, dy / ln)
-        if abs(vv[0] * u[0] + vv[1] * u[1]) < 0.99:
+        # 跨向与管轴的张角门槛 |vv·u|<0.7（≈45°）：符号基 bx=u、by=v 两个
+        # 近共线向量会把仿射剪切压扁成乱线（45° 管前置 skew 后管轴与 Z
+        # 轴投影仅差 10°，旧阈值 0.99/8° 差一点拦不住，SI-14011 球阀/
+        # 法兰符号崩坏实锤）。等轴测轴间 60/120° 的正常跨向 |dot|≤0.5
+        # 不受影响。
+        if abs(vv[0] * u[0] + vv[1] * u[1]) < 0.7:
             return vv
     return None
 
