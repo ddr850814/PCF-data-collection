@@ -304,6 +304,7 @@ def render_preview_bytes(pcf_path, north_axis=None, quadrant=None, paper=None,
 def render_preview_scene(pcf_path, north_axis=None, quadrant=None, paper=None,
                          to_scale=False, nts_min_mm=None, nts_max_mm=None,
                          skew_deg=None, encoding="auto",
+                         bom_col_ratios=None, cut_col_ratios=None,
                          weld_number_overrides=None):
     """实时预览（全矢量）：渲染单条管线的纯图面，返回 (SceneModel, RenderResult)。
 
@@ -327,6 +328,9 @@ def render_preview_scene(pcf_path, north_axis=None, quadrant=None, paper=None,
         options.nts_max_mm = float(nts_max_mm)
     if skew_deg is not None:
         options.skew_deg = float(skew_deg)
+    # 材料表/切管表列宽比例（GUI 出图设置分区条拖出）；None=默认布局
+    options.bom_col_ratios = list(bom_col_ratios) if bom_col_ratios else None
+    options.cut_col_ratios = list(cut_col_ratios) if cut_col_ratios else None
     # 焊点编号覆盖（预览点击改号/导入 JSON）：空表/None = 纯自动编号
     options.weld_number_overrides = weld_number_overrides or None
 
@@ -344,6 +348,7 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
                      spool_key=None, detect_ffw=False,
                      nts_min_mm=None, nts_max_mm=None, skew_deg=None,
                      encoding="auto", csv_encoding=None,
+                     bom_col_ratios=None, cut_col_ratios=None,
                      weld_number_overrides=None,
                      progress_cb=None, failures=None,
                      workers=None, cancel_event=None) -> list[dict]:
@@ -416,6 +421,8 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
         properties=properties, to_scale=to_scale, spool_key=spool_key,
         detect_ffw=detect_ffw, nts_min_mm=nts_min_mm,
         nts_max_mm=nts_max_mm, skew_deg=skew_deg,
+        bom_col_ratios=list(bom_col_ratios) if bom_col_ratios else None,
+        cut_col_ratios=list(cut_col_ratios) if cut_col_ratios else None,
     )
 
     if workers is None:
@@ -622,7 +629,8 @@ def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
                       notes=None, properties=None, to_scale=False,
                       spool_key=None, detect_ffw=False,
                       nts_min_mm=None, nts_max_mm=None, skew_deg=None,
-                      encoding="auto", weld_number_overrides=None,
+                      encoding="auto", bom_col_ratios=None,
+                      cut_col_ratios=None, weld_number_overrides=None,
                       progress_cb=None) -> dict:
     """合并出图：把选中的 PCF 按厂区坐标合成一个虚拟文档，渲染为一份 PDF。
 
@@ -656,6 +664,8 @@ def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
         properties=properties, to_scale=to_scale, spool_key=spool_key,
         detect_ffw=detect_ffw, nts_min_mm=nts_min_mm,
         nts_max_mm=nts_max_mm, skew_deg=skew_deg,
+        bom_col_ratios=list(bom_col_ratios) if bom_col_ratios else None,
+        cut_col_ratios=list(cut_col_ratios) if cut_col_ratios else None,
     )
     options = _prepare_options(pdf_path, common, cont_map.get(stem, []),
                                neighbour_docs)
@@ -774,6 +784,11 @@ def _prepare_options(path: Path, common: dict, continuations,
         options.nts_max_mm = float(common["nts_max_mm"])
     if common.get("skew_deg") is not None:
         options.skew_deg = float(common["skew_deg"])
+    # 材料表/切管表列宽比例（GUI 出图设置分区条拖出）；None=默认布局
+    if common.get("bom_col_ratios"):
+        options.bom_col_ratios = list(common["bom_col_ratios"])
+    if common.get("cut_col_ratios"):
+        options.cut_col_ratios = list(common["cut_col_ratios"])
     if common.get("spool_key"):
         options.spool_key = common["spool_key"].strip().upper()
     if common.get("detect_ffw"):

@@ -285,6 +285,7 @@ class PcfApp:
             "north": "Y", "quadrant": "SE", "paper": "tabloid",
             "to_scale": False, "nts_min": 8.0, "nts_max": 70.0,
             "skew": 10.0, "spool": "", "ffw": False, "encoding": "auto",
+            "bom_ratios": None, "cut_ratios": None,
         }
         saved_rs = self._settings.get("render_settings") or {}
         allowed = {
@@ -292,6 +293,19 @@ class PcfApp:
             "quadrant": {"NE", "NW", "SW", "SE"},
             "paper": {"tabloid", "a3", "letter", "a4"},
         }
+        # 表格列宽比例（分区条拖出）：长度固定 4/3、非零正数且和≈1 才采纳
+        ratio_len = {"bom_ratios": 4, "cut_ratios": 3}
+
+        def _valid_ratios(v, n):
+            if not isinstance(v, (list, tuple)) or len(v) != n:
+                return False
+            try:
+                nums = [float(x) for x in v]
+            except (TypeError, ValueError):
+                return False
+            return (all(x > 0.0 for x in nums)
+                    and math.isfinite(sum(nums)) and abs(sum(nums) - 1.0) < 1e-6)
+
         for k in self.render_settings:
             if k not in saved_rs:
                 continue
@@ -310,6 +324,8 @@ class PcfApp:
                         self.render_settings[k] = saved_rs[k]
                 elif k == "spool":
                     self.render_settings[k] = str(saved_rs[k])
+                elif k in ratio_len and _valid_ratios(saved_rs[k], ratio_len[k]):
+                    self.render_settings[k] = [float(x) for x in saved_rs[k]]
             except (TypeError, ValueError):
                 pass
         # 顶部编码与恢复后的出图编码对齐（顶部是唯一编码源）
@@ -759,6 +775,8 @@ class PcfApp:
                     paper=s["paper"], to_scale=s["to_scale"],
                     nts_min_mm=s["nts_min"], nts_max_mm=s["nts_max"],
                     skew_deg=s["skew"], encoding=s.get("encoding", "auto"),
+                    bom_col_ratios=s.get("bom_ratios"),
+                    cut_col_ratios=s.get("cut_ratios"),
                     weld_number_overrides=weld_snapshot)
                 if token == self._preview_token:
                     self._post(lambda: self._show_scene(
@@ -1404,8 +1422,9 @@ class PcfApp:
                       textvariable=quadrant_var, bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 12))
         ttkb.Label(f, text="图纸:", bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 2))
         paper_var = tk.StringVar(value=s["paper"])
-        ttkb.Combobox(f, state="readonly", width=8, values=["tabloid", "a3", "letter", "a4"],
-                      textvariable=paper_var, bootstyle=PRIMARY).pack(side=LEFT)
+        paper_cb = ttkb.Combobox(f, state="readonly", width=8, values=["tabloid", "a3", "letter", "a4"],
+                                 textvariable=paper_var, bootstyle=PRIMARY)
+        paper_cb.pack(side=LEFT)
         # 编码：与收集一致的选项；影响 PCF 读入与 CSV 导出（auto → CSV utf-8-sig）
         enc_labels = [label for label, _ in self.encoding_options]
         enc_value = next((v for lb, v in self.encoding_options
@@ -1448,6 +1467,102 @@ class PcfApp:
         ttkb.Checkbutton(f, text="检测现场调整焊", variable=ffw_var,
                          bootstyle=PRIMARY).pack(side=LEFT)
 
+        # --- 表格列宽（分区条拖拽分配，同硬盘分区交互） ---
+        # 存列宽比例（各列占比、和=1，None=默认布局）——面板宽随纸型变化，
+        # 比例制跨纸型稳定且天然满足"总和不超过总宽"；UI 显示当前纸型等效 mm。
+        g4 = ttkb.Labelframe(dlg, text="表格列宽（拖动分隔条调整，相邻列此消彼长）", padding=10)
+        g4.pack(fill=X, padx=10, pady=6)
+        paper_w = {"tabloid": 431.8, "a3": 420.0, "letter": 279.4, "a4": 297.0}
+        refreshers = []
+
+        def panel_w_mm():
+            return paper_w.get(paper_var.get(), 431.8) * 0.24 - 2.0
+
+        def default_ratios(n_cols):
+            w = panel_w_mm()
+            widths = ([9.0, w - 31.0, 13.0, 9.0] if n_cols == 4
+                      else [9.0, w - 31.0, 22.0])  # 反推自默认锚点 x+9/x+w-22/x+w-9
+            return [x / w for x in widths]
+
+        def make_ratio_bar(title, labels, n_cols):
+            box = row(g4)
+            ttkb.Label(box, text=title + ":", bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 4))
+            st = {"ratios": s.get("bom_ratios" if n_cols == 4 else "cut_ratios"),
+                  "drag": None}
+            cw, ch = 300, 34
+
+            def cuts(rs):
+                xs = [0.0]
+                acc = 0.0
+                for r in rs[:-1]:
+                    acc += r
+                    xs.append(acc * cw)
+                return xs + [float(cw)]
+
+            cv = tk.Canvas(box, width=cw, height=ch, highlightthickness=1,
+                           highlightbackground="#aaaaaa")
+            cv.pack(side=LEFT)
+
+            def redraw():
+                cv.delete("all")
+                rs = st["ratios"] or default_ratios(n_cols)
+                xs = cuts(rs)
+                for i, (x0, x1) in enumerate(zip(xs, xs[1:])):
+                    cv.create_rectangle(x0, 0, x1, ch,
+                                        fill=("#e6f2fb" if i % 2 == 0 else "#d3e3f2"),
+                                        outline="#8899aa")
+                    cx = (x0 + x1) / 2
+                    cv.create_text(cx, 12, text=labels[i], font=("Microsoft YaHei", 7))
+                    cv.create_text(cx, 24, text=f"{rs[i] * panel_w_mm():.1f}mm",
+                                   font=("Microsoft YaHei", 7), fill="#555555")
+                for gx in xs[1:-1]:  # 分隔条握把
+                    cv.create_rectangle(gx - 2, ch * 0.35, gx + 2, ch * 0.65,
+                                        fill="#f0f0f0", outline="#666666")
+
+            def hit(ex):
+                for i, gx in enumerate(cuts(st["ratios"] or default_ratios(n_cols))[1:-1], 1):
+                    if abs(ex - gx) <= 5:
+                        return i
+                return None
+
+            def press(e):
+                st["drag"] = hit(e.x)
+
+            def drag(e):
+                i = st["drag"]
+                if i is None:
+                    return
+                rs = list(st["ratios"] or default_ratios(n_cols))
+                frac = min(max(e.x / cw, 0.0), 1.0)
+                left, right = sum(rs[:i]), sum(rs[:i + 1])
+                rmin = 4.0 / panel_w_mm()  # 最小列宽等效 4mm 防拖死
+                frac = min(max(frac, left + rmin), right - rmin)
+                if frac - left <= 0 or right - frac <= 0:
+                    return
+                rs[i - 1], rs[i] = frac - left, right - frac
+                st["ratios"] = rs
+                redraw()
+
+            def hover(e):
+                if st["drag"] is None:
+                    cv.configure(cursor="sb_h_double_arrow" if hit(e.x) else "")
+
+            cv.bind("<Button-1>", press)
+            cv.bind("<B1-Motion>", drag)
+            cv.bind("<ButtonRelease-1>", lambda e: (st.__setitem__("drag", None), hover(e)))
+            cv.bind("<Motion>", hover)
+            ttkb.Button(box, text="重置", width=4, bootstyle=(SECONDARY, OUTLINE),
+                        command=lambda: (st.__setitem__("ratios", None), redraw())
+                        ).pack(side=LEFT, padx=4)
+            redraw()
+            refreshers.append(redraw)
+            return st
+
+        st_bom = make_ratio_bar("材料表", ["PC", "描述", "NPS", "数量"], 4)
+        st_cut = make_ratio_bar("切管表", ["CUT", "NPS", "长度"], 3)
+        # 纸型变化时面板宽与默认比例随之变，刷新两栏的 mm 等效显示
+        paper_cb.bind("<<ComboboxSelected>>", lambda e: [fn() for fn in refreshers])
+
         def on_ok():
             try:
                 s["north"] = north_var.get()
@@ -1460,6 +1575,14 @@ class PcfApp:
                 s["spool"] = spool_var.get().strip()
                 s["ffw"] = bool(ffw_var.get())
                 s["encoding"] = enc_selected()
+                # 分区条拖过才存比例（浮点归一化）；重置/未动保持 None=默认布局
+                for key, st_bar in (("bom_ratios", st_bom), ("cut_ratios", st_cut)):
+                    rs = st_bar["ratios"]
+                    if rs:
+                        total = sum(rs)
+                        s[key] = [r / total for r in rs]
+                    else:
+                        s[key] = None
             except ValueError:
                 messagebox.showwarning("出图设置", "数值参数必须是数字", parent=dlg)
                 return
@@ -1540,7 +1663,8 @@ class PcfApp:
             target=self._render_iso_worker,
             args=(folder, pcf_files, s["north"], s["quadrant"], s["spool"] or None,
                   s["ffw"], s["paper"], s["to_scale"], s["nts_min"], s["nts_max"],
-                  s["skew"], s.get("encoding", "auto"), weld_snapshot, cancel_event),
+                  s["skew"], s.get("encoding", "auto"), weld_snapshot, cancel_event,
+                  s.get("bom_ratios"), s.get("cut_ratios")),
             daemon=True)
         thread.start()
 
@@ -1574,7 +1698,8 @@ class PcfApp:
 
     def _render_iso_worker(self, folder, pcf_files, north, quadrant, spool_key,
                            detect_ffw, paper, to_scale, nts_min, nts_max, skew,
-                           encoding="auto", weld_overrides=None, cancel_event=None):
+                           encoding="auto", weld_overrides=None, cancel_event=None,
+                           bom_ratios=None, cut_ratios=None):
         """后台渲染（工作线程）"""
         # 发起时的预览令牌：出图期间用户点了别的管线（锁忙被拒）或恰在
         # 锁释放与 done 排队之间点了预览，令牌已变——不再自动跳预览，
@@ -1590,7 +1715,8 @@ class PcfApp:
                 paper=paper, to_scale=to_scale,
                 spool_key=spool_key, detect_ffw=detect_ffw,
                 nts_min_mm=nts_min, nts_max_mm=nts_max, skew_deg=skew,
-                encoding=encoding,
+                encoding=encoding, bom_col_ratios=bom_ratios,
+                cut_col_ratios=cut_ratios,
                 weld_number_overrides=weld_overrides, failures=failures,
                 cancel_event=cancel_event,
                 progress_cb=lambda msg, cur, tot: self._post(
@@ -1696,12 +1822,14 @@ class PcfApp:
             target=self._render_merged_worker,
             args=(folder, entries, s["north"], s["quadrant"], s["paper"],
                   s["to_scale"], s["nts_min"], s["nts_max"], s["skew"],
-                  s.get("encoding", "auto"), weld_snapshot), daemon=True)
+                  s.get("encoding", "auto"), weld_snapshot,
+                  s.get("bom_ratios"), s.get("cut_ratios")), daemon=True)
         thread.start()
 
     def _render_merged_worker(self, folder, paths, north, quadrant, paper,
                               to_scale, nts_min, nts_max, skew,
-                              encoding="auto", weld_overrides=None):
+                              encoding="auto", weld_overrides=None,
+                              bom_ratios=None, cut_ratios=None):
         """后台合并出图（工作线程）：合成虚拟文档渲染一份 PDF"""
         # 发起时的预览令牌：合并耗时较长，期间用户若点了别的管线预览
         # （锁忙被拒、或恰在锁释放与 done 排队之间成功发起），令牌已变；
@@ -1715,7 +1843,8 @@ class PcfApp:
                 [(p, None) for p in paths], out_dir, north_axis=north,
                 quadrant=quadrant, paper=paper, to_scale=to_scale,
                 nts_min_mm=nts_min, nts_max_mm=nts_max, skew_deg=skew,
-                encoding=encoding,
+                encoding=encoding, bom_col_ratios=bom_ratios,
+                cut_col_ratios=cut_ratios,
                 progress_cb=lambda msg, cur, tot: self._post(
                     lambda m=msg, c=cur, t=tot: (
                         self.status_var.set(m),

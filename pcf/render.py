@@ -105,6 +105,10 @@ class RenderOptions:
     flange_bar_mm: float = 3.8
     show_bom: bool = True
     show_cut_table: bool = True
+    # 材料表/切管表列宽比例（GUI 分区条拖出）：各列占比、和≈1，None=默认布局。
+    # 面板宽随纸型变化，比例制跨纸型稳定且天然满足列宽总和=总宽。
+    bom_col_ratios: list[float] | None = None
+    cut_col_ratios: list[float] | None = None
     detect_ffw: bool = False
     dims_sidecar: str | None = None  # read overrides from here when set
     # Callout crowding: 1.0 default, 1.35 spread, 0.74 pack; clamped [0.4, 3.0]. Only
@@ -2367,7 +2371,9 @@ def _render_document(
                 canvas, bom_rows, cut_pieces, welds, doc,
                 x=page_w - border - bom_w, y=border + 2,
                 w=bom_w - 2, h=page_h - 2 * border - title_h - 4,
-                show_cut_table=options.show_cut_table)
+                show_cut_table=options.show_cut_table,
+                bom_ratios=options.bom_col_ratios,
+                cut_ratios=options.cut_col_ratios)
         elif options.pipeline_colors:
             # 合并总图：原材料表栏位改画管线图例（带框面板，几何同 BOM 面板）
             _draw_pipeline_legend(canvas, options.pipeline_colors,
@@ -2402,7 +2408,9 @@ def _render_document(
                     canvas, bom_rows, cut_pieces, welds, doc,
                     x=page_w - border - bom_w, y=border + 2,
                     w=bom_w - 2, h=bom_h,
-                    show_cut_table=options.show_cut_table, part=j)
+                    show_cut_table=options.show_cut_table,
+                    bom_ratios=options.bom_col_ratios,
+                    cut_ratios=options.cut_col_ratios, part=j)
                 _draw_title_block(
                     canvas, doc, options, x=border, y=page_h - border - title_h,
                     w=page_w - 2 * border, h=title_h,
@@ -7734,10 +7742,26 @@ def _bom_panel_pages(n_rows: int, n_cuts: int, h: float,
     return pages
 
 
+def _ratio_anchors(x: float, w: float, ratios: list[float]) -> list[float]:
+    """列宽比例（各列占比、和=1）→ 各列文字锚点。
+
+    首列锚固定 1.5mm 左边距（项号极短，边距不随比例缩放），其余列锚 =
+    左分割线 + 0.8mm 内边距——分区条拖出的布局按边界对齐文本。
+    """
+    anchors = [x + 1.5]
+    acc = 0.0
+    for r in ratios[:-1]:
+        acc += r
+        anchors.append(x + acc * w + 0.8)
+    return anchors
+
+
 def _draw_bom_panel(canvas: _Canvas, bom_rows: dict, cut_pieces: list[CutPiece],
                     welds: list[Weld], doc: PcfDocument,
                     x: float, y: float, w: float, h: float,
                     show_cut_table: bool,
+                    bom_ratios: list[float] | None = None,
+                    cut_ratios: list[float] | None = None,
                     part: int = 0) -> tuple[bool, bool]:
     """Draw the BOM/cut-list panel; return (bom_truncated, cut_truncated).
 
@@ -7756,10 +7780,13 @@ def _draw_bom_panel(canvas: _Canvas, bom_rows: dict, cut_pieces: list[CutPiece],
     canvas.text((x + w / 2, cursor), "BILL OF MATERIALS", size=7.5)
     cursor += 2.0
 
-    col_item = x + 1.5
-    col_desc = x + 9
-    col_nps = x + w - 22
-    col_qty = x + w - 9
+    if bom_ratios and len(bom_ratios) == 4:
+        col_item, col_desc, col_nps, col_qty = _ratio_anchors(x, w, bom_ratios)
+    else:
+        col_item = x + 1.5
+        col_desc = x + 9
+        col_nps = x + w - 22
+        col_qty = x + w - 9
 
     pdf.set_font("Helvetica", size=5.5)
     pdf.text(col_item, cursor + 2.4, "PC")
@@ -7797,19 +7824,24 @@ def _draw_bom_panel(canvas: _Canvas, bom_rows: dict, cut_pieces: list[CutPiece],
         bom_truncated = True
 
     if show_cut_table and cut_pieces:
+        # 切管表 3 列独立锚点组（默认沿用 BOM 前三列锚，比例给定时解耦）
+        if cut_ratios and len(cut_ratios) == 3:
+            cut_item, cut_nps, cut_len = _ratio_anchors(x, w, cut_ratios)
+        else:
+            cut_item, cut_nps, cut_len = col_item, col_desc, col_nps
         cursor += 3.0
         canvas.text((x + w / 2, cursor + 2), "CUT LIST", size=7.0)
         cursor += 4.0
         pdf.set_font("Helvetica", size=5.5)
-        pdf.text(col_item, cursor + 2.4, "CUT")
-        pdf.text(col_desc, cursor + 2.4, "NPS")
-        pdf.text(col_nps, cursor + 2.4, "LENGTH")
+        pdf.text(cut_item, cursor + 2.4, "CUT")
+        pdf.text(cut_nps, cursor + 2.4, "NPS")
+        pdf.text(cut_len, cursor + 2.4, "LENGTH")
         cursor += 3.2
         pdf.line(x, cursor, x + w, cursor)
         for piece in cuts_sorted[cut_lo:cut_hi]:
-            pdf.text(col_item, cursor + 2.6, piece.label)
-            pdf.text(col_desc, cursor + 2.6, piece.nps)
-            pdf.text(col_nps, cursor + 2.6, piece.cut_length_text(doc.units_coords))
+            pdf.text(cut_item, cursor + 2.6, piece.label)
+            pdf.text(cut_nps, cursor + 2.6, piece.nps)
+            pdf.text(cut_len, cursor + 2.6, piece.cut_length_text(doc.units_coords))
             cursor += 3.0
         if cut_hi < len(cuts_sorted):
             pdf.set_font("Helvetica", size=5.5)
