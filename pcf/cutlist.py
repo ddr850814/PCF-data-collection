@@ -32,6 +32,7 @@ from .welds import _is_gap_coupling
 
 @dataclass
 class EndInfo:
+    """What sits at one end of a pipe: connection, neighbour, weld gap."""
     connection: str | None          # PL/BW/SW/FL/... from the END-POINT record
     adjacent: str | None            # description of what the pipe joins
     adjacent_type: str | None
@@ -40,6 +41,7 @@ class EndInfo:
 
 @dataclass
 class BranchInfo:
+    """A set-on branch landing along a cut pipe."""
     description: str | None
     bore: float | None
     nps: str
@@ -49,6 +51,7 @@ class BranchInfo:
 
 @dataclass
 class CutPiece:
+    """One fabrication piece: geometry, cut length, end and branch info."""
     label: str                      # e.g. "5A" = item-code 5, longest piece
     item_code: str | None
     description: str | None
@@ -83,6 +86,7 @@ def _end_info(
     tolerance: float,
     inch_factor: float,
 ) -> EndInfo:
+    """Connection, real neighbour and modelled weld gap at one pipe end."""
     adjacent = None
     adjacent_type = None
     weld_gap = None
@@ -118,6 +122,7 @@ def _end_info(
 def _branches_on(
     pipe: Component, comps: list[Component], units_bore: str, tolerance: float
 ) -> list[BranchInfo]:
+    """Set-on olet branches landing on this pipe, sorted from end 1."""
     eps = pipe.end_points
     if len(eps) < 2:
         return []
@@ -179,6 +184,7 @@ def bend_arc_len(comp: Component) -> float:
 
 
 class _UnionFind:
+    """Union-find over component indices for merging bent-tube groups."""
     def __init__(self, n: int) -> None:
         self.parent = list(range(n))
 
@@ -542,6 +548,7 @@ def _assign_labels(pieces: list[CutPiece]) -> None:
 
 
 def _letter_suffix(n: int) -> str:
+    """0-based index as spreadsheet letters (A, B, ..., Z, AA)."""
     letters = ""
     n += 1
     while n:

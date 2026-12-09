@@ -120,6 +120,7 @@ def distance_drawing_count(docs, distance: float | None) -> int:
 
 
 def _entry(mode: str, drawings: int, total_comps: int, **extra) -> dict:
+    """One options-table row: mode, predicted drawings, and average components."""
     return {
         "id": mode, "option": OPTION_NUMBERS[mode], "drawings": drawings,
         "avg_components": round(total_comps / drawings, 1) if drawings else 0.0,
@@ -224,6 +225,7 @@ def options_are_trivial(options: list[dict], file_count: int) -> bool:
 
 
 def recommend_option(options: list[dict], tmin: int, tmax: int) -> dict:
+    """Pick the option whose average components lands closest to the target band."""
     def band_miss(o):
         avg = o["avg_components"]
         if tmin <= avg <= tmax:

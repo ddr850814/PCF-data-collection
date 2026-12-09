@@ -36,6 +36,7 @@ class SheetInfo:
 
 @dataclass
 class PagePlan:
+    """One planned sheet: components, cut pipe pieces, and boundary gaps."""
     cell: tuple[int, int]         # 唯一页标签：网格坐标或链式页序 (page, 0)
     # 本页组件原索引（文档序）；被切管可出现在多页，未切件只出现一次
     comp_ids: list[int] = field(default_factory=list)
@@ -46,6 +47,7 @@ class PagePlan:
 
 
 def _union(a, b):
+    """Union of two plan boxes; either side may be None."""
     if a is None:
         return b
     if b is None:

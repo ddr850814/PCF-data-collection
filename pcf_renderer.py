@@ -36,14 +36,17 @@ from pcf import (
 # ========== CSV 导出（与 pcf2iso scripts/_common.py 一致） ==========
 
 def _welds_csv_path(pdf_path: Path) -> Path:
+    """Weld list CSV path: sibling of the PDF with a _welds.csv suffix."""
     return pdf_path.with_name(pdf_path.stem + "_welds.csv")
 
 
 def _bom_csv_path(pdf_path: Path) -> Path:
+    """BOM CSV path: sibling of the PDF with a _bom.csv suffix."""
     return pdf_path.with_name(pdf_path.stem + "_bom.csv")
 
 
 def _cuts_csv_path(pdf_path: Path) -> Path:
+    """Cut list CSV path: sibling of the PDF with a _cuts.csv suffix."""
     return pdf_path.with_name(pdf_path.stem + "_cuts.csv")
 
 
@@ -70,10 +73,12 @@ def _safe_cell(value):
 
 
 def _safe_row(cells: list) -> list:
+    """Apply the Excel formula-injection guard to every cell of a row."""
     return [_safe_cell(v) for v in cells]
 
 
 def _write_welds_csv(result, path: Path, encoding: str = "utf-8-sig") -> Path:
+    """Write the weld list CSV: one row per weld, utf-8-sig by default."""
     fields = [
         "weld_number", "label", "joint", "nps", "x_mm", "y_mm",
         "page_width_mm", "page_height_mm",
@@ -96,6 +101,7 @@ def _write_welds_csv(result, path: Path, encoding: str = "utf-8-sig") -> Path:
 
 
 def _write_bom_csv(result, doc, path: Path, encoding: str = "utf-8-sig") -> Path:
+    """Write the BOM CSV; PIPE rows get length text in the doc's units."""
     fields = ["item", "code", "description", "nps", "class", "qty", "length_text",
               "length_in", "weight", "ucis", "sheet"]
     metric = is_metric_units(doc.units_coords)
@@ -118,6 +124,7 @@ def _write_bom_csv(result, doc, path: Path, encoding: str = "utf-8-sig") -> Path
 
 
 def _write_cuts_csv(result, doc, path: Path, encoding: str = "utf-8-sig") -> Path:
+    """Write the cut list CSV, sorted by cut length descending."""
     units = doc.units_coords
     fields = ["cut", "item_code", "description", "spool", "pipeline", "nps",
               "cut_length", "cut_length_text", "raw_length", "length_source",
@@ -959,6 +966,7 @@ def _render_parallel(files, common, weld_number_overrides, report,
 
 
 def main(argv=None) -> int:
+    """CLI entry point: parse args and batch-render PCF files to PDF + CSV."""
     parser = argparse.ArgumentParser(description="PCF 轴测图批量渲染")
     parser.add_argument("paths", nargs="+", help=".pcf 文件或目录")
     parser.add_argument("--out-dir", default="drawings", help="输出目录（默认 ./drawings）")

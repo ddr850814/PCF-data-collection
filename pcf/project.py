@@ -122,6 +122,7 @@ def sanitize_sheet_value(value: str) -> str:
 
 @dataclass
 class ProjectConfig:
+    """Per-job render and split settings, persisted as project.json."""
     north_axis: str = "Y"
     quadrant: str = "NE"
     paper: str = "tabloid"
@@ -207,6 +208,7 @@ class ProjectConfig:
 
 
 def init_project(root: str | Path, config: ProjectConfig | None = None) -> Path:
+    """Create the workspace skeleton, seeding project.json and wiki.md."""
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
     for sub in (SOURCE_DIR, WORKING_DIR, DRAWINGS_DIR):
@@ -237,6 +239,7 @@ def find_project_root(start: str | Path) -> Path | None:
 
 
 def load_config(root: str | Path) -> ProjectConfig:
+    """Read project.json into a ProjectConfig (defaults when missing)."""
     path = Path(root) / PROJECT_FILE
     if not path.is_file():
         return ProjectConfig()
@@ -249,6 +252,7 @@ def load_config(root: str | Path) -> ProjectConfig:
 
 
 def save_config(root: str | Path, config: ProjectConfig) -> Path:
+    """Write the config to project.json and return its path."""
     path = Path(root) / PROJECT_FILE
     path.write_text(json.dumps(asdict(config), indent=2), encoding="utf-8")
     return path

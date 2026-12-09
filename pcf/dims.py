@@ -85,6 +85,7 @@ _NEVER_OPEN_END = {"WELD", "BOLT", "GASKET", "SUPPORT", "CONNECTION",
 
 @dataclass
 class Dimension:
+    """A dimension callout between two 3D anchors, with human overrides."""
     id: str
     kind: str                    # auto | manual
     p_from: Vec3
@@ -104,6 +105,7 @@ class Dimension:
 
 
 def _dim_id(a: Vec3, b: Vec3) -> str:
+    """Stable 10-hex id for the dimension between two points."""
     lo, hi = sorted([a, b])
     raw = f"{lo[0]:.3f},{lo[1]:.3f},{lo[2]:.3f}|{hi[0]:.3f},{hi[1]:.3f},{hi[2]:.3f}"
     return hashlib.sha1(raw.encode()).hexdigest()[:10]
@@ -111,6 +113,7 @@ def _dim_id(a: Vec3, b: Vec3) -> str:
 
 @dataclass
 class _Landmark:
+    """A dimensioning landmark: 3D point, name and rank."""
     point: Vec3
     name: str
     rank: int   # lower rank wins when landmarks coincide or crowd
@@ -186,6 +189,7 @@ _NO_STRAIGHT_BODY = {"ELBOW", "BEND"}
 
 
 def _continuity(doc: PcfDocument, comps: list[Component]) -> _Continuity:
+    """Build the per-document map of drafting arrows and straight bodies."""
     materials = doc.materials_descriptions()
     arrows: list[Vec3] = []
     bodies: list[tuple[Vec3, Vec3]] = []
@@ -326,6 +330,7 @@ def branch_centre(comp: Component) -> Vec3 | None:
 
 
 def _valve_centre(comp: Component) -> Vec3 | None:
+    """Valve centreline point (CENTRE-POINT, else midpoint of the ends)."""
     if comp.centre_points:
         return comp.centre_points[0].xyz
     eps = comp.end_points
@@ -925,6 +930,7 @@ def _group_is_dimensioned(dims: list[Dimension],
 
 
 def sidecar_path(pdf_path: str | Path) -> Path:
+    """Path of the <stem>.dims.json sidecar next to a rendered PDF."""
     # Build the name by hand rather than with_suffix(): line numbers/spool ids
     # put dots inside the stem, and with_suffix would replace everything after
     # the *first* dot -- collapsing every sheet onto one "12.dims.json".
@@ -995,6 +1001,7 @@ def merge_with_sidecar(inferred: list[Dimension],
 
 
 def write_sidecar(path: str | Path, dims: list[Dimension], units_coords: str) -> Path:
+    """Write the dimension sidecar JSON and return its path."""
     path = Path(path)
     payload = {
         "comment": (

@@ -197,6 +197,7 @@ def build_continuation_map(
 
 
 def _bore_at(doc: PcfDocument, point: Vec3, tol: float) -> float | None:
+    """The bore at a hand-off point, from any connection point within tolerance."""
     for comp in doc.real_components():
         for pt in comp.connection_points():
             if geometry.dist(pt.xyz, point) <= tol and pt.bore:

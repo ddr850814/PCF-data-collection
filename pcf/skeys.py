@@ -61,6 +61,7 @@ _SKEY_TYPES_LOADED = False
 
 
 def _load_skey_types() -> None:
+    """Fill the skey->type lookup tables from the first readable skeys.json."""
     global _SKEY_TYPES_LOADED
     dirs = []
     env = os.environ.get("PCF_SYMBOL_DIR")
@@ -119,6 +120,7 @@ _SKEY_MIRROR_LOADED = False
 
 
 def _load_skey_mirror() -> None:
+    """Fill the skey->mirror lookup tables from the first readable skeys.json."""
     global _SKEY_MIRROR_LOADED
     dirs = []
     env = os.environ.get("PCF_SYMBOL_DIR")
@@ -267,6 +269,7 @@ def valve_subtype(description: str | None, skey: str | None) -> str:
 
 
 def is_slip_on_flange(description: str | None) -> bool:
+    """Whether a description names a slip-on flange (incl. a bare SO word)."""
     if not description:
         return False
     hay = description.lower()

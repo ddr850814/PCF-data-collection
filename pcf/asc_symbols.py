@@ -4,13 +4,10 @@
 - 501 记录：`501 <SKEY...> <size> <origin_x> <origin_y> ...`
   一个符号可挂多个 SKEY（如 `501 SLVE 01HG ...`）
 - 502 记录：`502 <el#> <x> <y> <pen> <x> <y> <pen> ...`
-  画笔语义（绘图仪模型）：
-    pen 1 = 空移（不画线）   pen 2 = 画线   pen 6 = 画线   pen 0 = 停止/空移
-  关键规则：
-    - 笔位在记录间连续传递（上一条记录停在哪，下一条从哪开始）
-    - 每条 502 首点的 pen 只用于"到达该点"的段（从上一记录末点画过来）；
-      从首点出发的段默认空移
-    - 符号初始笔位 = 原点 (origin_x, origin_y)，第一条记录首点即从原点到达
+  画笔语义（绘图仪模型，验证过的完整规则见 _parse_asc）：到达段 pen 1/2/6
+  均画线，离开段仅 pen 2 画线（pen 1 空移、pen 6 只画到达、pen 0 停止）；
+  笔位在记录间连续传递，符号初始笔位 = 原点 (origin_x, origin_y)，
+  第一条 502 冷启动于其首点
 - 999：符号结束
 
 符号目录发现顺序：环境变量 PCF_SYMBOL_DIR → 可执行文件/包所在目录的
@@ -143,6 +140,7 @@ def _flush(symbols, skeys, segs, first_pt, orient, stop_pt=None) -> None:
 
 
 def _candidate_dirs() -> list[Path]:
+    """Candidate symbols/ directories in discovery order."""
     dirs = []
     env = os.environ.get("PCF_SYMBOL_DIR")
     if env:

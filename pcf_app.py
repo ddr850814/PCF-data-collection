@@ -73,6 +73,7 @@ def _settings_path():
 
 
 def _load_settings():
+    """Load settings.json; return {} when missing, unreadable or not a dict."""
     try:
         with open(_settings_path(), "r", encoding="utf-8") as fh:
             data = json.load(fh)
@@ -98,6 +99,7 @@ class PcfApp:
     """PCF 收集器主应用程序"""
 
     def __init__(self, root):
+        """Initialize the main window: settings, UI, preview state, UI pump."""
         self.root = root
         self.root.title("PCF收集")
         self._settings = _load_settings()
@@ -173,7 +175,6 @@ class PcfApp:
         if style:
             style.configure("Treeview.Heading", relief="solid", borderwidth=1, font=("-size", 10, "-weight", "bold"))
             style.configure("Treeview", rowheight=26)
-            # 网格线样式
             style.layout("Grid.Treeview", style.layout("Treeview"))
             style.configure("Grid.Treeview", rowheight=26)
             style.configure("Grid.Treeview.Heading", relief="solid", borderwidth=1,
@@ -340,7 +341,6 @@ class PcfApp:
         self.render_summary.pack(side=LEFT, padx=6)
         self._update_render_summary()
 
-        # 下拉框
         # ========== 管线清单（原类型下拉+属性详情位置） ==========
         list_frame = ttkb.Labelframe(right_frame, text="管线清单", padding=4)
         list_frame.pack(fill=BOTH, expand=YES, padx=4, pady=4)
@@ -606,6 +606,7 @@ class PcfApp:
         return indexed
 
     def _redraw_list(self):
+        """Rebuild pipeline Treeview rows from the visible/sorted view."""
         if not hasattr(self, "pipe_tree"):
             return
         self.pipe_tree.delete(*self.pipe_tree.get_children())
@@ -1689,6 +1690,7 @@ class PcfApp:
             self.status_var.set("正在取消：当前文件完成后停止…")
 
     def _batch_buttons_done(self):
+        """Re-enable batch buttons and clear the progress bar/cancel state."""
         self.btn_render.state(["!disabled"])
         self.btn_merge.state(["!disabled"])
         self.btn_new.state(["!disabled"])
@@ -2102,6 +2104,7 @@ def _crash_log_path():
 
 
 def main():
+    """Application entry point: crash logging on, then the GUI main loop."""
     import faulthandler
 
     # 硬崩溃取证：native 段错误等 Python 接不到的崩溃也留栈；启动即清空旧日志

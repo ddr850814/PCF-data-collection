@@ -62,6 +62,7 @@ class MapItem:
 
 @dataclass
 class RecordMatch:
+    """One _welds.csv row matched to a tracking map item, and how."""
     weld_number: str
     map_item_id: str
     method: str          # "label" | "position"
@@ -70,6 +71,7 @@ class RecordMatch:
 
 @dataclass
 class RecordResult:
+    """Pull-back outcome: matches plus unmatched rows and map items."""
     matches: list[RecordMatch] = field(default_factory=list)
     unmatched_welds: list[str] = field(default_factory=list)   # rows with no map item
     unmatched_items: list[str] = field(default_factory=list)   # map items with no row
@@ -81,6 +83,7 @@ class RecordResult:
 
 @dataclass
 class CarriedWeld:
+    """A weld that survived the revision, keeping its map item."""
     old_weld_number: str
     new_weld_number: str
     map_item_id: str
@@ -89,18 +92,21 @@ class CarriedWeld:
 
 @dataclass
 class RemovedWeld:
+    """A weld absent from the new render; its map item should retire."""
     old_weld_number: str
     map_item_id: str
 
 
 @dataclass
 class AddedWeld:
+    """A weld the new render introduces (needs a tracking number)."""
     new_weld_number: str
     world_xyz: tuple[float, float, float]
 
 
 @dataclass
 class ReconcileResult:
+    """Revision outcome: carried, added, and removed welds."""
     carried: list[CarriedWeld] = field(default_factory=list)
     added: list[AddedWeld] = field(default_factory=list)
     removed: list[RemovedWeld] = field(default_factory=list)
@@ -230,6 +236,7 @@ def reconcile_welds(
 
 
 def _weld_sort_key(number: str):
+    """Sort key: plain numeric weld numbers first, then text labels."""
     try:
         return (0, int(number), "")
     except (TypeError, ValueError):

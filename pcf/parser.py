@@ -14,6 +14,7 @@ records become components with zero typed meaning but full raw fidelity, so
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from .model import AttrLine, Component, PcfDocument, Pipeline
@@ -27,6 +28,7 @@ def _is_indented(line: str) -> bool:
 
 
 def parse_document(text: str, source_path: str | None = None) -> PcfDocument:
+    """Parse PCF text into a PcfDocument, keeping every line verbatim."""
     newline = "\r\n" if "\r\n" in text else "\n"
     doc = PcfDocument(newline=newline, source_path=source_path)
 
@@ -97,6 +99,7 @@ def parse_document(text: str, source_path: str | None = None) -> PcfDocument:
 
 
 def write_document(doc: PcfDocument) -> str:
+    """Emit a PcfDocument as PCF text (round-trips the original file)."""
     out: list[str] = []
     out.extend(doc.header_lines)
     for pipeline in doc.pipelines:
@@ -149,6 +152,7 @@ def decode_pcf_bytes(raw: bytes, encoding: str = "auto") -> str:
 
 
 def load(path: str | Path, encoding: str = "auto") -> PcfDocument:
+    """Load a PCF file from disk, auto-detecting its encoding."""
     path = Path(path)
     text, used = _decode_pcf(path.read_bytes(), encoding)
     doc = parse_document(text, source_path=str(path))
@@ -158,6 +162,7 @@ def load(path: str | Path, encoding: str = "auto") -> PcfDocument:
 
 
 def save(doc: PcfDocument, path: str | Path) -> Path:
+    """Write a document to disk atomically in its source encoding."""
     path = Path(path)
     enc = getattr(doc, "source_encoding", None) or "utf-8"
     text = write_document(doc)

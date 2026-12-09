@@ -57,6 +57,7 @@ def midpoint(a: Vec3, b: Vec3) -> Vec3:
 
 
 def point_segment_distance(p: Vec3, a: Vec3, b: Vec3) -> float:
+    """Euclidean distance from point ``p`` to segment ``a``-``b``."""
     ab = sub(b, a)
     ab_len = length(ab)
     if ab_len < 1e-12:
@@ -88,6 +89,7 @@ def direction_name(vec: Vec3) -> str:
 
 
 def bounding_box(points: Iterable[Vec3]) -> tuple[Vec3, Vec3] | None:
+    """Axis-aligned bounds of a point cloud, or None when empty."""
     points = list(points)
     if not points:
         return None
@@ -254,6 +256,7 @@ def flood_values(
 
 
 def _component_distance(components: list[Component], i: int, j: int) -> float:
+    """Closest distance between any two points of two components."""
     pts_i = [p.xyz for p in components[i].all_points()]
     pts_j = [p.xyz for p in components[j].all_points()]
     if not pts_i or not pts_j:
@@ -264,6 +267,7 @@ def _component_distance(components: list[Component], i: int, j: int) -> float:
 def components_at_point(
     components: list[Component], point: Vec3, tolerance: float
 ) -> list[int]:
+    """Indices of components with a connection point within ``tolerance`` of ``point``."""
     hits = []
     for idx, comp in enumerate(components):
         for pt in comp.connection_points():

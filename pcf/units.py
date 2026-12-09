@@ -57,6 +57,7 @@ def unknown_unit_warnings(units_coords: str, units_bore: str) -> list[str]:
 
 
 def coord_to_inch_factor(units_co_ords: str) -> float:
+    """Inches per native coordinate unit; unknown units warn and return 1.0."""
     f = _COORD_TO_INCH.get(units_co_ords.upper())
     if f is None:
         # 未知单位静默按英寸会把 mm 文件坐标/口径错 25 倍，必须出声
@@ -66,6 +67,7 @@ def coord_to_inch_factor(units_co_ords: str) -> float:
 
 
 def coord_to_mm_factor(units_co_ords: str) -> float:
+    """Millimetres per native coordinate unit; unknown units warn and return 25.4."""
     f = _COORD_TO_MM.get(units_co_ords.upper())
     if f is None:
         _warn_unknown_units(units_co_ords)
@@ -87,6 +89,7 @@ def format_length(value: float, units_coords: str, *, force_feet: bool = False) 
 
 
 def bore_to_inch(bore: float, units_bore: str) -> float:
+    """Convert a bore value to inches according to its UNITS-BORE unit."""
     units = units_bore.upper().rstrip(".")
     if units in ("INCH", "INCHES"):
         return bore
@@ -167,4 +170,5 @@ def format_feet_inches(
 
 
 def format_mm(length_mm: float) -> str:
+    """Shop millimetre text: whole millimetres, no decimals."""
     return f"{length_mm:.0f}"

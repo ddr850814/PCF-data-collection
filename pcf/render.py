@@ -72,6 +72,8 @@ _NEAREST_SNAP_MIN_SHIFT_MM = 0.5
 
 @dataclass
 class RenderOptions:
+    """Every knob controlling one rendering pass (sheet, layout, tables)."""
+
     # 11x17 (tabloid/ledger) is the construction-industry standard iso sheet.
     paper: str = "tabloid"
     north_axis: str = "Y"            # Y | X | Y-decreasing | X-decreasing
@@ -144,6 +146,8 @@ class RenderOptions:
 
 @dataclass
 class WeldPosition:
+    """One weld: page anchor, identity and neighbours for CSV/tracking."""
+
     number: int
     label: str
     joint: str | None
@@ -164,6 +168,8 @@ class WeldPosition:
 
 @dataclass
 class BomLine:
+    """One material-list row aggregated per component kind + size."""
+
     item: str
     description: str
     nps: str
@@ -178,6 +184,8 @@ class BomLine:
 
 @dataclass
 class Callout:
+    """One balloon on the sheet: label position plus its anchored part."""
+
     item: str            # item-code (material) or cut label (pipe)
     kind: str            # "material" | "pipe"
     x_mm: float          # label centre, page mm
@@ -189,6 +197,8 @@ class Callout:
 
 @dataclass
 class RenderResult:
+    """What render_pdf hands back: the PDF plus per-sheet data for export."""
+
     pdf_path: Path
     page_width_mm: float
     page_height_mm: float
@@ -223,6 +233,7 @@ def _orient_plan(x: float, y: float, north_axis: str) -> tuple[float, float]:
 
 
 def _rotate_quadrant(e: float, n: float, quadrant: str) -> tuple[float, float]:
+    """Rotate the plan by 90°·k so ``quadrant`` faces the upper-left."""
     k = _QUADRANT_INDEX.get(quadrant.upper(), 0)
     for _ in range(k):
         e, n = n, -e
@@ -230,6 +241,13 @@ def _rotate_quadrant(e: float, n: float, quadrant: str) -> tuple[float, float]:
 
 
 class Projector:
+    """Model → page mapping: orientation, NTS warp, plan skew and fit.
+
+    The same instance serves both rendering and page-space measurement
+    (dimension planning, label placement), so every derived view of the
+    drawing goes through raw()/page() to stay consistent.
+    """
+
     def __init__(self, options: RenderOptions):
         self.north_axis = options.north_axis
         self.quadrant = options.quadrant
@@ -269,12 +287,14 @@ class Projector:
         self._axis_dirs_cache = None   # the projected axes just moved
 
     def _project(self, e: float, n: float, z: float) -> Vec2:
+        """Isometric projection of (east, north, elevation), skew applied."""
         if self.skew:
             shift = self.skew * (e - n) / 2
             e, n = e + shift, n + shift
         return ((e + n) * _COS30, (e - n) * _SIN30 - z)
 
     def raw(self, p: Vec3) -> Vec2:
+        """Orient + warp a model point into unscaled iso page coordinates."""
         if self.warp is not None:
             p = self.warp(p)
         e, n = _orient_plan(p[0], p[1], self.north_axis)
@@ -299,6 +319,9 @@ class Projector:
 
     def page(self, p: Vec3, *, apply_offset: bool = True,
              snap_nearest: bool = False) -> Vec2:
+        """Model point → final page mm, applying scale/offset plus the
+        chain-layout point_offsets and nearest-point fallbacks (see the
+        inline comments; ``snap_nearest`` gates dimension-anchor snapping)."""
         sx, sy = self.raw(p)
         page = (sx * self.scale + self.offset[0], sy * self.scale + self.offset[1])
         if apply_offset:
@@ -352,15 +375,10 @@ class Projector:
                                        - r1[0] * self.scale) * sigma,
                            base1[1] + (page[1] - self.offset[1]
                                       - r1[1] * self.scale) * sigma)
-                    # 尺寸锚点专用吸附（snap_nearest=True）：中心线 landmark 相
-                    # 对最近注册点是纯竖直差（管中心线标高 vs 管底注册标高，建
-                    # 模口径差）且 σ 回退把它甩离注册点肉眼可见（≥0.5mm）时，
-                    # 直接贴最近注册点——σ 若取到符号弦长对（弯头弧弦 31.75mm
-                    # 世界 / 5.4mm 页面 ≈ σ0.21，真实线比例 ~0.004）会把 Δz 放
-                    # 大成 8.6mm 离轴偏移，尺寸线甩离主管（2105-BR4S-30001 SHT4
-                    # 的 19990/18135）。带水平分量的差是真实几何（阀中心距阀端
-                    # 法兰面半阀长），位移不可见（<0.5mm）的结果保持已提交行为
-                    # 不动图——吸附把端点搬 0.4mm 也会扰动碰撞评分让尺寸翻边。
+                    # 三道门槛全过才贴最近注册点（完整原理见 _NEAREST_SNAP_MM
+                    # 常量注释）：世界距 ≤ 阈值、XY 分量≈0（纯竖直差=建模口径
+                    # 差而非真实几何）、σ 位移 ≥0.5mm 肉眼可见（不可见时保持
+                    # 已提交 σ 行为不动图）。
                     if (snap_nearest
                             and math.sqrt(best[0]) <= _NEAREST_SNAP_MM
                             and abs(p[0] - k1[0]) <= _NEAREST_SNAP_XY_MM
@@ -1371,6 +1389,7 @@ class _Canvas:
 def _boxes_overlap(a: tuple[float, float, float, float],
                    b: tuple[float, float, float, float],
                    pad: float = 0.6) -> bool:
+    """AABB overlap test (x, y, w, h boxes) with a breathing ``pad``."""
     return not (
         a[0] + a[2] + pad < b[0] or b[0] + b[2] + pad < a[0]
         or a[1] + a[3] + pad < b[1] or b[1] + b[3] + pad < a[1]
@@ -1391,6 +1410,11 @@ def render_pdf(
     output_path: str | Path,
     options: RenderOptions | None = None,
 ) -> RenderResult:
+    """Render one PCF document to a PDF and return captured sheet data.
+
+    Entry point for both paths: NTS fixed 1:1 multi-sheet (auto pagination)
+    and the plain single-sheet fallback; ``doc.warnings`` are merged in.
+    """
     try:
         from fpdf import FPDF
         from fpdf.errors import FPDFUnicodeEncodingException
@@ -1443,6 +1467,7 @@ _COMP_BOX_MARGIN_MM = 4.5   # 非 PIPE 件图面盒外扩（手轮/球标/法兰
 
 
 def _drawable_comps(doc: PcfDocument) -> list[tuple[Component, str]]:
+    """Flat (component, pipeline-reference) list across every pipeline."""
     comps: list[tuple[Component, str]] = []
     for pipeline in doc.pipelines:
         for comp in pipeline.real_components():
@@ -1451,6 +1476,7 @@ def _drawable_comps(doc: PcfDocument) -> list[tuple[Component, str]]:
 
 
 def _usable_window(draw_region: tuple) -> tuple:
+    """Draw region shrunk to the 0.82 margin actually usable for content."""
     rx, ry, rw, rh = draw_region
     m = _NTS_WINDOW_MARGIN
     uw, uh = rw * m, rh * m
@@ -1526,6 +1552,7 @@ def _measure_chain(doc: PcfDocument, comps: list[tuple[Component, str]],
 
 
 def _page_sheet_name(options: RenderOptions, doc: PcfDocument, n: int) -> str:
+    """Sheet file name: drawing number (or source stem) + _SHT_<n>."""
     stem = options.drawing_no or (Path(doc.source_path).stem if doc.source_path
                                   else "drawing")
     return f"{stem}_SHT_{n}"
@@ -1726,6 +1753,7 @@ def _render_pdf_nts(doc: PcfDocument, options: RenderOptions, backend, pdf,
 
 
 def _union_box(a, b):
+    """Join two (x0, y0, x1, y1) boxes; None passes the other through."""
     if a is None:
         return b
     if b is None:
@@ -1734,6 +1762,7 @@ def _union_box(a, b):
 
 
 def _merge_results(results: list[RenderResult], output_path: Path) -> RenderResult:
+    """Concatenate per-sheet results into one result over the merged PDF."""
     base = results[0]
     return RenderResult(
         pdf_path=output_path,
@@ -2605,6 +2634,7 @@ def _coordinate_lines(point: Vec3, doc: PcfDocument,
 
 def _coordinate_text(point: Vec3, doc: PcfDocument,
                      options: RenderOptions) -> str:
+    """N/E/EL lines joined into one callout text line."""
     return "  ".join(_coordinate_lines(point, doc, options))
 
 
@@ -4472,6 +4502,14 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                     bore_tags: list | None = None,
                     gasket_block_tasks: list | None = None,
                     ) -> Vec2 | None:
+    """Draw one component: symbol dispatch (SKEY library first, hand-drawn
+    fallback) plus its special-cased families (flanges, reducers, instruments).
+
+    Returns the page anchor other passes (welds, callouts, dims) key on, or
+    None for components that deliberately draw nothing (empty SKEYs).
+    Collector lists (instrument/bore tags, gasket tasks) defer those marks
+    to the late-placement passes in the main render loop.
+    """
     # 空 skey（数据驱动，见 _skey_draws_nothing）：查到空符号=有意不画，
     # 与"查不到符号回退手绘"分流。连接点仍留在模型：布局走链/连通/幻影/
     # 尺寸锚照常。
@@ -5195,6 +5233,7 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
 
 def _draw_bar(canvas: _Canvas, centre: Vec2, axis: Vec2, half_len: float,
               width: float = 0.45) -> None:
+    """Cross-bar across ``axis`` at ``centre`` (flange/gasket face marks)."""
     perp = _v2_perp(axis)
     a = _v2_add(centre, _v2_scale(perp, half_len))
     b = _v2_add(centre, _v2_scale(perp, -half_len))
@@ -5861,6 +5900,7 @@ def _draw_valve(canvas: _Canvas, proj: Projector, eps: list[Vec2],
                 mid: Vec2, comp: Component,
                 bore_in: float | None = None,
                 widen: float = 1.0) -> None:
+    """Programmatic bowtie valve + subtype decorations (library fallback)."""
     # 回退：程序化领结 + 子类型装饰（SKEY 符号库命中时不会走到这里，
     # 统一入口见 _draw_component 顶部的 _draw_symbol_2pt）
     half_w = _bore_half_w(bore_in) * widen
@@ -6101,6 +6141,7 @@ def _draw_bore_tag(canvas: _Canvas, proj: "Projector", anchor: Vec2,
 
 def _draw_cap(canvas: _Canvas, proj: "Projector", end: Vec2,
               axis_into_pipe: Vec2) -> None:
+    """Pipe-end cap: half-ellipse arc facing out of the pipe."""
     # 弧面沿轴测平面横轴（与阀领结/法兰杠/方块端面同族）
     perp = _iso_cross_dir(proj, axis_into_pipe) if proj is not None \
         else _v2_perp(axis_into_pipe)
@@ -6118,6 +6159,7 @@ def _draw_cap(canvas: _Canvas, proj: "Projector", end: Vec2,
 def _draw_box_on_axis(canvas: _Canvas, proj: "Projector", e0: Vec2,
                       e1: Vec2, bore_in: float | None = None,
                       widen: float = 1.0) -> None:
+    """Inline box (filter/strainer body) spanning e0-e1 on an iso plane."""
     axis = _v2_norm(_v2_sub(e1, e0))
     # 端面沿轴测平面横轴（与阀领结/法兰杠同族），不用页面垂直
     perp = _iso_cross_dir(proj, axis) if proj is not None else _v2_perp(axis)
@@ -6285,6 +6327,7 @@ def _segs_close(a: Vec2, b: Vec2, c: Vec2, d: Vec2, tol: float = 0.35) -> bool:
 
 def _seg_hits_box(p: Vec2, q: Vec2,
                   box: tuple[float, float, float, float]) -> bool:
+    """Segment vs axis-aligned box overlap test (endpoint-in or edge cross)."""
     bx, by, bw, bh = box
     if (bx <= p[0] <= bx + bw and by <= p[1] <= by + bh) or \
        (bx <= q[0] <= bx + bw and by <= q[1] <= by + bh):
@@ -6296,6 +6339,7 @@ def _seg_hits_box(p: Vec2, q: Vec2,
 
 def _text_aabb(centre: Vec2, w: float, h: float,
                angle_deg: float) -> tuple[float, float, float, float]:
+    """AABB (x, y, w, h) of a rotated w-by-h text rectangle."""
     theta = math.radians(angle_deg)
     ww = abs(w * math.cos(theta)) + abs(h * math.sin(theta))
     hh = abs(w * math.sin(theta)) + abs(h * math.cos(theta))
@@ -6782,6 +6826,11 @@ def _goalpost_pieces(a: Vec2, b: Vec2,
 
 
 def _render_dim(canvas: _Canvas, geom: dict) -> None:
+    """Draw one planned dimension: goalposts, line, arrows, leader, text.
+
+    Extension bars and leader use ``record=False`` (they lie along the run);
+    the measured line and text box are recorded so later labels avoid them.
+    """
     for e in geom["ext"]:
         for p, q in _goalpost_pieces(e[0], e[1], canvas.segments):
             canvas.line(p, q, width=0.15, record=False)
@@ -7004,6 +7053,8 @@ def _nearest_pipe_run_dir(proj: "Projector", doc, at: Vec2,
 
 def _draw_support_symbol(canvas: _Canvas, at: Vec2, comp,
                          proj=None, doc=None) -> None:
+    """Pipe-support symbol: .ASC library first (oriented along the run),
+    hand-drawn Isogen support marks as fallback (see block below)."""
     skey = (comp.skey or "").upper()
     text = " ".join([comp.description or "",
                      comp.get("SUPPORT-TYPE") or ""]).upper()
@@ -7176,6 +7227,7 @@ def _offset_box_edges(corners: dict[frozenset, Vec3]) -> list[tuple[Vec3, Vec3]]
 
 
 def _gauss_solve(m: list[list[float]], v: list[float]) -> list[float]:
+    """Gaussian elimination with partial pivoting; singular columns give 0."""
     n = len(v)
     for col in range(n):
         piv = max(range(col, n), key=lambda r: abs(m[r][col]))
@@ -7315,6 +7367,7 @@ def _bom_class(comp: Component) -> str:
 
 
 def _bom_key(comp: Component, cls: str | None = None) -> tuple:
+    """BOM aggregation key: (class, item-code, lowercase description)."""
     if cls is None:
         cls = _bom_class(comp)
     return (cls, comp.item_code or "?",
@@ -7353,6 +7406,12 @@ def _bom_row_key(comp: Component, materials: dict[str, str],
 
 
 def _build_bom(doc: PcfDocument, comps: list[tuple[Component, str]]) -> dict:
+    """Aggregate the material list: one row per (_bom_key, code, description).
+
+    Bent-pipe elbow records fold into the matching pipe row; row order is
+    document order (balloons number rows 1..N, see _bom_row_key for the
+    full admission rules).
+    """
     inch_factor = coord_to_inch_factor(doc.units_coords)
     materials = doc.materials_descriptions()
     # 弯制整管：弯段记录（ELBOW 类）的料号与直管相同 → 并入管材行
@@ -7672,6 +7731,7 @@ def _draw_overflow_warning(canvas: _Canvas, draw_region: tuple, which: str) -> N
 
 
 def _draw_border(canvas: _Canvas, page_w: float, page_h: float, border: float) -> None:
+    """Sheet frame: inner border plus its outer trim line."""
     pdf = canvas.pdf
     pdf.set_line_width(0.7)
     pdf.rect(border, border, page_w - 2 * border, page_h - 2 * border)
@@ -7681,6 +7741,7 @@ def _draw_border(canvas: _Canvas, page_w: float, page_h: float, border: float) -
 
 
 def _draw_north_arrow(canvas: _Canvas, proj: Projector, at: Vec2) -> None:
+    """North arrow: shaft along the projected north, "N" beyond the tip."""
     angle = math.radians(proj.north_arrow_angle())
     tip = (at[0] + 6.0 * math.cos(angle), at[1] - 6.0 * math.sin(angle))
     canvas.line(at, tip, width=0.4)
@@ -7860,6 +7921,7 @@ def _draw_bom_panel(canvas: _Canvas, bom_rows: dict, cut_pieces: list[CutPiece],
 
 
 def _item_sort_key(item: str):
+    """Sort key putting numeric item numbers before anything else."""
     try:
         return (0, int(item), item)
     except (TypeError, ValueError):

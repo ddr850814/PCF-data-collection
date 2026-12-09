@@ -41,6 +41,7 @@ _NON_WELD_CONNECTIONS = {"FL", "SC", "CP"}
 
 @dataclass
 class Weld:
+    """One derived weld point with its number, label and joint details."""
     number: int
     label: str                    # SW | FW | FFW
     joint: str | None             # BW | SW | FW | THD ... best-effort
@@ -69,12 +70,14 @@ class Weld:
 
 
 def _weld_label(description: str | None) -> str:
+    """FW when the description says field weld, SW otherwise."""
     if description and "field" in description.lower():
         return "FW"
     return "SW"
 
 
 def _is_gap_coupling(comp: Component, inch_factor: float) -> bool:
+    """Whether a COUPLING record is really a weld with a modelled root gap."""
     if classify(comp.type, comp.skey) != "COUPLING":
         return False
     desc = (comp.description or "").lower()
@@ -91,6 +94,7 @@ def _neighbor_names(
     graph: geometry.ConnectivityGraph,
     idx: int,
 ) -> list[str]:
+    """Up to two distinct neighbour descriptions, skipping couplings and marks."""
     names = []
     for other_idx in sorted(graph.neighbours(idx)):
         other = doc_components[other_idx]
@@ -169,6 +173,7 @@ def component_spools(
 def derive_welds(
     doc: PcfDocument, *, detect_ffw: bool = False, spool_key: str | None = None
 ) -> list[Weld]:
+    """Derive every weld in the document and number them deterministically."""
     inch_factor = coord_to_inch_factor(doc.units_coords)
     tolerance = geometry.model_tolerance(doc)
 

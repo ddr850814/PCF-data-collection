@@ -187,6 +187,7 @@ class Component:
             lambda k: k in POINT_KEYS or _PORT_POINT_RE.match(k))))
 
     def _filter_points(self, want) -> list[Point]:
+        """Parse points from every attribute line whose key passes ``want``."""
         out = []
         for attr in self.attributes:
             if want(attr.key):
@@ -200,6 +201,7 @@ class Component:
         return list(self._cached_points("_CONN_", lambda: self._compute_conn_points()))
 
     def _compute_conn_points(self) -> list[Point]:
+        """Connection keypoints, falling back to CO-ORDS when the part has none."""
         out = []
         for attr in self.attributes:
             if attr.key in ("END-POINT", "BRANCH1-POINT", "BRANCH2-POINT") or _PORT_POINT_RE.match(
@@ -222,6 +224,7 @@ class Component:
         return default
 
     def get_all(self, key: str) -> list[str]:
+        """All values of a (possibly repeated) scalar attribute, in file order."""
         key = key.upper()
         return [attr.value for attr in self.attributes if attr.key == key]
 
@@ -253,6 +256,7 @@ class Component:
         self._pcache = None
 
     def remove(self, key: str) -> int:
+        """Delete every line carrying ``key``; return how many went."""
         key_u = key.upper()
         before = len(self.attributes)
         self.attributes = [a for a in self.attributes if a.key != key_u]
@@ -391,9 +395,11 @@ class PcfDocument:
         return (self.header_get("UNITS-BORE") or "INCH").upper()
 
     def all_components(self) -> list[Component]:
+        """Every component record across all pipelines, records included."""
         return [c for p in self.pipelines for c in p.components]
 
     def real_components(self) -> list[Component]:
+        """Physical components across all pipelines (records excluded)."""
         return [c for p in self.pipelines for c in p.real_components()]
 
     def materials_descriptions(self) -> dict[str, str]:

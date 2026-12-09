@@ -27,15 +27,16 @@ PIPELINE_KEY = "PIPELINE-REFERENCE"
 
 
 class SplitError(ValueError):
-    pass
+    """Raised when a split request cannot be carried out."""
 
 
 class MergeError(ValueError):
-    pass
+    """Raised when documents cannot be merged."""
 
 
 @dataclass
 class SplitResult:
+    """Outcome of a split: the part documents, notes, and optional labels."""
     parts: list[PcfDocument]
     notes: list[str] = field(default_factory=list)
     # For key-based splits: the grouping value behind each part, aligned
@@ -45,20 +46,24 @@ class SplitResult:
 
 @dataclass
 class MergeResult:
+    """Outcome of a merge: merged document, warnings, and item-code remaps."""
     document: PcfDocument
     warnings: list[str] = field(default_factory=list)
     item_code_remaps: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 def _copy_document(doc: PcfDocument) -> PcfDocument:
+    """Deep-copy a document by round-tripping it through PCF text."""
     return parse_document(write_document(doc), source_path=doc.source_path)
 
 
 def _format_coord(value: float) -> str:
+    """Format one coordinate as the .4f text PCF files write."""
     return f"{value:.4f}"
 
 
 def _point_line(key: str, xyz: Vec3, bore: float | None, flags: tuple[str, ...]) -> str:
+    """Build an indented point attribute line (key, xyz, bore, flags)."""
     parts = [f"    {key}"]
     parts.extend(_format_coord(v) for v in xyz)
     if bore is not None:
@@ -636,6 +641,7 @@ def _joint_axis(comps: list[Component], at_cut: list[int], cut: Vec3) -> Vec3:
 
 
 def _group_distance(comps: list[Component], a: set[int], b: set[int]) -> float:
+    """Closest distance between any two points of two component groups."""
     pts_a = [p.xyz for i in a for p in comps[i].all_points()]
     pts_b = [p.xyz for i in b for p in comps[i].all_points()]
     if not pts_a or not pts_b:
@@ -644,6 +650,7 @@ def _group_distance(comps: list[Component], a: set[int], b: set[int]) -> float:
 
 
 def _renumber_code(existing: set[str], code: str) -> str:
+    """A code absent from ``existing``: numerics count up, others gain -2, -3..."""
     try:
         candidate = int(code)
         while str(candidate) in existing:
@@ -657,6 +664,7 @@ def _renumber_code(existing: set[str], code: str) -> str:
 
 
 def merge_documents(docs: list[PcfDocument]) -> MergeResult:
+    """Merge documents: re-code colliding item codes, warn when parts do not touch."""
     if len(docs) < 2:
         raise MergeError("need at least two documents to merge")
 
@@ -732,6 +740,7 @@ def merge_documents(docs: list[PcfDocument]) -> MergeResult:
 
 
 def _min_distance(placed: list[PcfDocument], doc: PcfDocument) -> float | None:
+    """Closest distance from ``doc`` to the placed documents (None if no points)."""
     other_points = [
         p.xyz for d in placed for c in d.real_components() for p in c.connection_points()
     ]
