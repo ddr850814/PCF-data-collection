@@ -3764,12 +3764,23 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
     # 中段贴附件（支座/仪表挂在管壁中段、不与任何接点重合）自成松散组：排除出竖排
     # 打包，打包后再按所挂直管的最终图面位置整组平移吸附（打包前吸附会被撕掉）。
     pipe_segs: list[tuple[Vec3, Vec3]] = []
+    pos_keys = list(pos)
     for c in real:
         if classify(c.type, c.skey) != "PIPE":
             continue
         ep = [p.xyz for p in c.connection_points()]
-        if len(ep) >= 2 and ep[0] in pos and ep[1] in pos:
-            pipe_segs.append((ep[0], ep[1]))
+        if len(ep) < 2:
+            continue
+        # 同一接头各组件的端点声明存在 ±0.001mm 舍入差（弯头 748、
+        # 直管 749 并存），精确 in-pos 查找会把直管整段排除出贴附候选，
+        # 挂在管轴中段的支座/流向箭头随之失去吸附目标。端点按容差
+        # 吸附到已布键（段端必须落在 pos，贴附件二次吸附要读最终位）。
+        ends: list[Vec3 | None] = []
+        for q in ep[:2]:
+            near = min(pos_keys, key=lambda k: geometry.dist(k, q))
+            ends.append(near if geometry.dist(near, q) <= tol else None)
+        if ends[0] is not None and ends[1] is not None and ends[0] != ends[1]:
+            pipe_segs.append((ends[0], ends[1]))
     # 管端点集：贴附件判定的反例特征——组内含直管就是管线连通组，不是挂壁件
     pipe_ends = {ep for seg in pipe_segs for ep in seg}
     to_snap: list[tuple[list[Vec3], Vec3, Vec3, Vec3, float]] = []
