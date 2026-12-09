@@ -3241,6 +3241,25 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
         b2[k] += w[k]
         return _pdir(a, (b2[0], b2[1], b2[2]))
 
+    def _inline_instr(c: Component) -> bool:
+        # 直通仪表（II** 温度计套管等：CENTRE 恰在 EP 连线上）：EP 弦线是
+        # 斜插真方向（非偏心歪斜产物），主轴吸附会把设备两侧镜像口拧成同
+        # 一正竖直方向、与 NZFE 管口符号的真实投影不自洽（TRIM-R1202 T1/T2
+        # 实锤）——布局与符号同法兰/垫片走真实弦线。
+        if classify(c.type, c.skey) != "INSTRUMENT" or not c.centre_points:
+            return False
+        eps = [p.xyz for p in c.end_points]
+        if len(eps) < 2:
+            return False
+        a, b = eps[0], eps[1]
+        ln = geometry.dist(a, b)
+        if ln <= 1e-9:
+            return False
+        p = c.centre_points[0].xyz
+        t = sum((p[i] - a[i]) * (b[i] - a[i]) for i in range(3)) / (ln * ln)
+        foot = tuple(a[i] + (b[i] - a[i]) * t for i in range(3))
+        return geometry.dist(foot, p) <= 1.0
+
     def _cps(c: Component) -> list[Vec3]:
         pts = [p.xyz for p in c.connection_points()]
         # OLET/TEE-STUB 的主管贴附点存在 CENTRE-POINT（connection_points 不收）：
@@ -3407,9 +3426,10 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
             if not others:
                 return
             far = max(others, key=lambda c: geometry.dist(s, c))
-            if cls in ("FLANGE", "GASKET"):
+            if cls in ("FLANGE", "GASKET") or _inline_instr(comp):
                 # 法兰/垫片自身不带偏心偏移：方向随邻管弦线（真斜管主轴占比
-                # 可 >0.9，主轴吸附会把符号拧到 30° 族轴测轴上、与邻管折线脱节）
+                # 可 >0.9，主轴吸附会把符号拧到 30° 族轴测轴上、与邻管折线脱
+                # 节）；直通仪表同例——EP 弦线是斜插真走向
                 d = _pdir(s, far) or din
             else:
                 d = _sym_dir(s, far) or din
@@ -3611,10 +3631,15 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
             s = anchor0
             others0 = [c for c in cps if geometry.dist(c, anchor0) > tol]
             # 起步方向走主轴吸附（偏心变径裸弦线含偏心歪斜，回走会把歪方向
-            # 传给挂在组根上的三通/弯头入口腿）；真斜管（占比<0.9）保留弦线
-            din = (_sym_dir(anchor0, max(
-                others0, key=lambda c: geometry.dist(anchor0, c)))
-                if others0 else (1.0, 0.0)) or (1.0, 0.0)
+            # 传给挂在组根上的三通/弯头入口腿）；真斜管（占比<0.9）保留弦线；
+            # 直通仪表起步同例走弦线（吸附抹镜像，见 _inline_instr）
+            if others0:
+                tgt = max(others0, key=lambda c: geometry.dist(anchor0, c))
+                din = (_pdir(anchor0, tgt) if _inline_instr(comp)
+                       else _sym_dir(anchor0, tgt))
+            else:
+                din = (1.0, 0.0)
+            din = din or (1.0, 0.0)
         else:
             if len(cps) >= 2:
                 pairs = [(a, b) for a in cps for b in cps
@@ -3625,8 +3650,9 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                     s, f = cps[0], None
             else:
                 s, f = cps[0], None
-            # 同上：主轴吸附防偏心变径歪弦线起步（真斜管保留弦线）
-            din = _sym_dir(s, f) if f is not None else (1.0, 0.0)
+            # 同上：主轴吸附防偏心变径歪弦线起步（真斜管/直通仪表保留弦线）
+            din = ((_pdir(s, f) if _inline_instr(comp) else _sym_dir(s, f))
+                   if f is not None else (1.0, 0.0))
         # 弯头/三通起步：行进方向取 s→中心（s→f 是弦线，方向错）
         if comp.centre_points and classify(comp.type, comp.skey) in (
                 "ELBOW", "TEE"):
