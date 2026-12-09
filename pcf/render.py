@@ -1958,8 +1958,9 @@ def _render_document(
                                     draw_centre, doc, options)
 
     # MESSAGE 纯标注（不占位——不进组件集/分页规划/避让集合；分页由
-    # splitmerge 记录件跟随最近实组件归页），按文档全量补画：TEXT 文字
-    # 画在 CO-ORDS 投影处，链式下走最近点回退跟随已布几何。
+    # splitmerge 记录件跟随最近实组件归页）：只收集，标注链最末统一
+    # place 放置（见仪表圈后的绘制段）。
+    message_notes: list[tuple[Vec2, list[str], str]] = []
     for pipeline in doc.pipelines:
         for comp in pipeline.components:
             if classify(comp.type, comp.skey) != "MESSAGE":
@@ -1967,12 +1968,11 @@ def _render_document(
             text = (comp.get("TEXT") or comp.get("MESSAGE") or "").strip()
             if not text or not comp.co_ords:
                 continue
-            at = projector.page(comp.co_ords[0].xyz)
             lines = [seg.strip() for seg in text.split("$") if seg.strip()]
-            with canvas.tagged("component", comp.uci or "message"):
-                for i, seg in enumerate(lines):
-                    canvas.text(_v2_add(at, (0.0, -2.0 - 5.5 * i)),
-                                seg, size=5.5)
+            if lines:
+                message_notes.append(
+                    (projector.page(comp.co_ords[0].xyz), lines,
+                     comp.uci or "message"))
 
     # ---- welds (dots only) ------------------------------------------------
     # Numbered balloons live in the weld-tracking overlay, not on the sheet; every
@@ -2205,6 +2205,50 @@ def _render_document(
     # 画在其后的阀体；尺寸线与球标引线也不避让已放圈，故须放最后
     for tag_anchor, tag_comp in instrument_tags:
         _draw_instrument_tag(canvas, tag_anchor, tag_comp)
+
+    # MESSAGE 纯标注统一延后放置（标注链最末，仪表圈之后——优先级最低
+    # 的纯注释）：尺寸线/球标引线/接图盒/仪表圈都已登记 segments 或
+    # label_boxes，place_label 避让可见完整标注几何；引线从 CO-ORDS 锚
+    # 点拉到文字盒边，白底垫底盖住线头。
+    for note_anchor, note_lines, note_uci in message_notes:
+        canvas.pdf.set_font("Helvetica", size=_MSG_FONT)
+        text_w = max(canvas.pdf.get_string_width(s) for s in note_lines)
+        cap = _cap_height_mm(_MSG_FONT)
+        line_h = cap + 0.5
+        w = text_w + 1.6
+        h = len(note_lines) * line_h + 1.0
+        # away_from 取锚点正下方虚拟点：自然方向即正上方（图纸惯例），
+        # 拥挤时放置器自动换斜向/侧向
+        centre = canvas.place_label(note_anchor, w, h,
+                                    _v2_add(note_anchor, (0.0, 20.0)),
+                                    # 文字盒宽（长注释可逾 20mm），下限必须
+                                    # 盖过盒对角半径——否则锚点侧向落在盒
+                                    # 内，引线无处可画（圈径小无此问题）
+                                    min_leader=math.hypot(w / 2, h / 2) + 1.0,
+                                    avoid_geometry=True,
+                                    clearance=_CALLOUT_CLEARANCE_MM)
+        d = _v2_sub(centre, note_anchor)
+        ln = _v2_len(d)
+        with canvas.tagged("component", note_uci):
+            if ln > 1e-9:
+                u = (d[0] / ln, d[1] / ln)
+                t_x = (w / 2) / abs(u[0]) if abs(u[0]) > 1e-9 else math.inf
+                t_y = (h / 2) / abs(u[1]) if abs(u[1]) > 1e-9 else math.inf
+                t_edge = min(t_x, t_y)
+                if ln > t_edge:
+                    edge = _v2_add(centre, _v2_scale(u, -t_edge))
+                    canvas.line(note_anchor, edge, width=0.15)
+            with canvas.pdf.local_context():
+                canvas.pdf.set_fill_color(255, 255, 255)
+                canvas.pdf.polygon([(centre[0] - w / 2, centre[1] - h / 2),
+                                    (centre[0] + w / 2, centre[1] - h / 2),
+                                    (centre[0] + w / 2, centre[1] + h / 2),
+                                    (centre[0] - w / 2, centre[1] + h / 2)],
+                                   style="F")
+            for i, s in enumerate(note_lines):
+                y = centre[1] + (i - (len(note_lines) - 1) / 2) * line_h \
+                    + cap / 2
+                canvas.text((centre[0], y), s, size=_MSG_FONT)
 
     # ---- furniture ----------------------------------------------------------
     # 预览模式仍画北向标/注释/NTS 戳（图面内容），只跳过图框/BOM/切割表/标题栏
@@ -5961,6 +6005,7 @@ def _draw_box_on_axis(canvas: _Canvas, proj: "Projector", e0: Vec2,
 
 
 _INSTR_FONT = 5.0   # 仪表位号圈字号（与变径就地标签同级）；圈径随文本自适应 ~8mm
+_MSG_FONT = 5.5     # MESSAGE 纯标注文字字号（沿用原死代码分支的定稿值）
 
 
 def _draw_instrument_tag(canvas: _Canvas, anchor: Vec2, comp: Component) -> None:
