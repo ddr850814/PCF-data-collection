@@ -3592,9 +3592,18 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                     comp = real[parent[pq][1]]
                     cls = classify(comp.type, comp.skey)
                     if cls == "PIPE":
-                        cap_x, cap_s = 400.0, max(n - 3.0, 0.0)
+                        # 压缩保底=一条示意腿长：弯头/三通的符号腿是刚性
+                        # 笔画（固定 6.75mm 不随段缩），管段压到腿长以内时
+                        # 邻件腿必越段界叠画到管线上（HOS-12004 管48 压
+                        # 3mm 后弯头腿伸出 1.5mm 实锤）。吃不满的 err 交
+                        # anchor 侧臂分摊（对侧直管伸长），不再死压单段。
+                        cap_x, cap_s = 400.0, max(
+                            n - _SCHEMATIC_LEG_MM - 0.5, 0.0)
                     elif cls in ("ELBOW", "TEE"):
-                        cap_x = cap_s = min(n, _SCHEMATIC_LEG_MM)
+                        # 腿可伸不可压：腿是符号刚性笔画（固定 6.75mm，
+                        # 不随段缩），压腿即毁转角（HOS-12004 弯46 腿被
+                        # 压零长后腿 1 退化成尖点实锤）；err 流向对侧臂。
+                        cap_x, cap_s = min(n, _SCHEMATIC_LEG_MM), 0.0
                     else:
                         cap_x = cap_s = 0.25 * n
                     pool.append((i, (d[0], d[1]), cap_x))
