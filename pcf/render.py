@@ -3397,24 +3397,14 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
         b2[k] += w[k]
         return _pdir(a, (b2[0], b2[1], b2[2]))
 
-    def _inline_instr(c: Component) -> bool:
-        # 直通仪表（II** 温度计套管等：CENTRE 恰在 EP 连线上）：EP 弦线是
-        # 斜插真方向（非偏心歪斜产物），主轴吸附会把设备两侧镜像口拧成同
-        # 一正竖直方向、与 NZFE 管口符号的真实投影不自洽（TRIM-R1202 T1/T2
-        # 实锤）——布局与符号同法兰/垫片走真实弦线。
-        if classify(c.type, c.skey) != "INSTRUMENT" or not c.centre_points:
-            return False
-        eps = [p.xyz for p in c.end_points]
-        if len(eps) < 2:
-            return False
-        a, b = eps[0], eps[1]
-        ln = geometry.dist(a, b)
-        if ln <= 1e-9:
-            return False
-        p = c.centre_points[0].xyz
-        t = sum((p[i] - a[i]) * (b[i] - a[i]) for i in range(3)) / (ln * ln)
-        foot = tuple(a[i] + (b[i] - a[i]) * t for i in range(3))
-        return geometry.dist(foot, p) <= 1.0
+    def _needs_axis_snap(c: Component) -> bool:
+        # 主轴吸附的受益者只有端点带径向偏心的件（偏心变径）：弦线含偏心
+        # 歪斜才需要摆回主轴。其余双端件（阀/法兰/仪表/同心变径）EP 与管
+        # 严格共线、弦线即真方向，默认走弦线——旧版按 0.9 占比对全体吸附
+        # 误伤真斜管件（WT-39005 法兰 0.94、TRIM-R1202 镜像仪表 0.913、
+        # TPT-15002 球阀 0.917 三案实锤，原 FLANGE/GASKET/VALVE/直通仪
+        # 表的逐件豁免名单由此整体废除）。
+        return reducer_is_eccentric(c.type, c.skey)
 
     def _cps(c: Component) -> list[Vec3]:
         pts = [p.xyz for p in c.connection_points()]
@@ -3594,13 +3584,13 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
             if not others:
                 return
             far = max(others, key=lambda c: geometry.dist(s, c))
-            if cls in ("FLANGE", "GASKET") or _inline_instr(comp):
-                # 法兰/垫片自身不带偏心偏移：方向随邻管弦线（真斜管主轴占比
-                # 可 >0.9，主轴吸附会把符号拧到 30° 族轴测轴上、与邻管折线脱
-                # 节）；直通仪表同例——EP 弦线是斜插真走向
-                d = _pdir(s, far) or din
-            else:
+            if _needs_axis_snap(comp):
+                # 偏心变径：弦线含偏心歪斜，吸附摆回主轴（真斜管占比 <0.9
+                # 时 _sym_dir 自身也走弦线）
                 d = _sym_dir(s, far) or din
+            else:
+                # 其余双端件：EP 与管共线，弦线即真方向（斜向/镜像保留）
+                d = _pdir(s, far) or din
             req = _v2_add(p_in, _v2_scale(d, natural))
             if _write(idx, far, req, s):
                 if comp.centre_points:
@@ -3811,13 +3801,12 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
         if anchor0 is not None:
             s = anchor0
             others0 = [c for c in cps if geometry.dist(c, anchor0) > tol]
-            # 起步方向走主轴吸附（偏心变径裸弦线含偏心歪斜，回走会把歪方向
-            # 传给挂在组根上的三通/弯头入口腿）；真斜管（占比<0.9）保留弦线；
-            # 直通仪表起步同例走弦线（吸附抹镜像，见 _inline_instr）
+            # 起步方向：偏心变径吸附主轴（弦线含偏心歪斜、回走会把歪方向传
+            # 给挂在组根上的三通/弯头入口腿）；其余件弦线即真方向直接走
             if others0:
                 tgt = max(others0, key=lambda c: geometry.dist(anchor0, c))
-                din = (_pdir(anchor0, tgt) if _inline_instr(comp)
-                       else _sym_dir(anchor0, tgt))
+                din = (_sym_dir(anchor0, tgt) if _needs_axis_snap(comp)
+                       else _pdir(anchor0, tgt))
             else:
                 din = (1.0, 0.0)
             din = din or (1.0, 0.0)
@@ -3831,8 +3820,9 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                     s, f = cps[0], None
             else:
                 s, f = cps[0], None
-            # 同上：主轴吸附防偏心变径歪弦线起步（真斜管/直通仪表保留弦线）
-            din = ((_pdir(s, f) if _inline_instr(comp) else _sym_dir(s, f))
+            # 同上：偏心变径吸附主轴起步，其余件走弦线真方向
+            din = ((_sym_dir(s, f) if _needs_axis_snap(comp)
+                    else _pdir(s, f))
                    if f is not None else (1.0, 0.0))
         # 弯头/三通起步：行进方向取 s→中心（s→f 是弦线，方向错）
         if comp.centre_points and classify(comp.type, comp.skey) in (
