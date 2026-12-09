@@ -3426,6 +3426,18 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                         perp_v, _v2_sub(pos[far], pos[s]))))
                     _chain_qa.append(
                         f"QA chord fix: far={far} frm={s} perp={perp:.2f}")
+                elif (pos[far][0] - pos[s][0]) * d[0] \
+                        + (pos[far][1] - pos[s][1]) * d[1] < 2.0:
+                    # 对接位过近/反向：相向两链走过头，far 的占用位落在
+                    # 入口 s 的反向侧（或不足最小可画跨距）。管长恒正无
+                    # 法表达负跨距，横跨画线必然反向、插进对侧符号里
+                    # （HOS-12004 旁路管 52 插进阀门实锤）。按全量 gapv
+                    # 登记闭环，补偿链把 far 侧支链拉回正向对接位；正向
+                    # 远距 gap 才是直管弹性，保持横跨不修。
+                    closures.append((far, s, _v2_sub(req, pos[s])))
+                    _chain_qa.append(
+                        f"QA chord overlap: far={far} frm={s} "
+                        f"gap={_v2_len(gapv):.2f}")
                 else:
                     _chain_qa.append(
                         f"QA chord: far={far} frm={s} "
