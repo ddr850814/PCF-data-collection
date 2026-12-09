@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import sys
 from contextlib import contextmanager
@@ -763,6 +764,63 @@ class _FpdfBackend:
 # fpdf2 导入推迟到首次使用。
 _metrics_fpdf = None
 
+# ---------------------------------------------------------------------------
+# CJK 文本通道：PCF（GBK 导出）的 MESSAGE/描述可含中文，内置 Helvetica 只
+# 覆盖 cp1252，此前降级为 '?' 上图（PL-18008 "装 桶" 显示 ？? 实锤）。
+# 需要时惰性嵌入 Windows 系统黑体（simhei.ttf 单 TTF 最稳，fpdf2 按用到的
+# 字形子集嵌入）；纯西文保持 Helvetica——版式/度量零影响。字体缺失时回退
+# 原 cp1252 降级（？保底），出图不中断。
+_CJK_FAMILY = "CJK"
+_cjk_font_path_cache: str | None | bool = False   # False=未探测
+
+
+def _cjk_font_path() -> str | None:
+    global _cjk_font_path_cache
+    if _cjk_font_path_cache is False:
+        _cjk_font_path_cache = None
+        windir = Path(os.environ.get("WINDIR") or r"C:\Windows")
+        for name in ("simhei.ttf", "simfang.ttf", "simkai.ttf"):
+            p = windir / "Fonts" / name
+            if p.is_file():
+                _cjk_font_path_cache = str(p)
+                break
+    return _cjk_font_path_cache
+
+
+def _needs_cjk(text: str) -> bool:
+    """cp1252 写不出的字符（中文/希伯来等）需要 CJK 字体通道。"""
+    try:
+        text.encode("cp1252")
+        return False
+    except UnicodeEncodeError:
+        return True
+
+
+def _ensure_cjk(pdf) -> bool:
+    """给 FPDF 实例惰性注册 CJK 字体族（幂等）。返回是否可用。"""
+    if getattr(pdf, "_cjk_ready", False):
+        return True
+    p = _cjk_font_path()
+    if p is None:
+        return False
+    try:
+        pdf.add_font(_CJK_FAMILY, fname=p)
+    except Exception:
+        return False
+    try:
+        pdf._cjk_ready = True
+    except Exception:
+        pass
+    return True
+
+
+def _set_font_for(pdf, text: str, size: float, style: str = "") -> None:
+    """按文本内容选字体：中文走嵌入黑体，西文保持 Helvetica。"""
+    if _needs_cjk(text) and _ensure_cjk(pdf):
+        pdf.set_font(_CJK_FAMILY, style=style, size=size)
+    else:
+        pdf.set_font("Helvetica", style=style, size=size)
+
 
 def _metrics():
     global _metrics_fpdf
@@ -881,6 +939,8 @@ class _SceneBackend:
     def set_font(self, family, style="", size=8.0):
         self._size = size
         self._bold = "B" in (style or "")
+        if family == _CJK_FAMILY and not _ensure_cjk(_metrics()):
+            family = "Helvetica"   # 度量单例没有 CJK 字体：退西文度量
         _metrics().set_font(family, style=style, size=size)
 
     def get_string_width(self, s):
@@ -996,8 +1056,14 @@ class _SceneBackend:
             self._ink(x, y, x + w, y + h)
 
     def text(self, x, y, txt):
-        txt = _metric_safe_text(txt)
+        cjk = _needs_cjk(txt)
+        if cjk and not _ensure_cjk(_metrics()):
+            # 字体不可用：退回 cp1252 降级（？保底），出图不中断
+            txt = _metric_safe_text(txt)
+            cjk = False
         met = _metrics()
+        if cjk:
+            met.set_font(_CJK_FAMILY, size=self._size)
         w = met.get_string_width(txt)
         widths = tuple(met.get_string_width(ch) for ch in txt)
         cap = _cap_height_mm(self._size)
@@ -1094,7 +1160,8 @@ class _Canvas:
 
     def text(self, pos: Vec2, message: str, size: float = 7.0, angle: float = 0.0,
              centred: bool = True) -> None:
-        self.pdf.set_font("Helvetica", size=size)
+        # 中文（cp1252 外字符）切嵌入黑体；西文保持 Helvetica 版式不变
+        _set_font_for(self.pdf, message, size)
         width = self.pdf.get_string_width(message)
         x, y = pos
         if angle:
@@ -2211,7 +2278,9 @@ def _render_document(
     # label_boxes，place_label 避让可见完整标注几何；引线从 CO-ORDS 锚
     # 点拉到文字盒边，白底垫底盖住线头。
     for note_anchor, note_lines, note_uci in message_notes:
-        canvas.pdf.set_font("Helvetica", size=_MSG_FONT)
+        # 宽度度量按内容选字体（中文黑体），与绘制通道同源
+        longest = max(note_lines, key=len)
+        _set_font_for(canvas.pdf, longest, _MSG_FONT)
         text_w = max(canvas.pdf.get_string_width(s) for s in note_lines)
         cap = _cap_height_mm(_MSG_FONT)
         line_h = cap + 0.5

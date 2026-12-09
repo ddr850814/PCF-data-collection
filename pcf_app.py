@@ -805,15 +805,17 @@ class PcfApp:
         self._draw_scene()
         self.status_var.set(f"预览：{label}" if label else "预览完成")
 
-    def _scene_font(self, size_pt, bold, k):
+    def _scene_font(self, size_pt, bold, k, cjk=False):
         """pt 字号 × 缩放系数 → Tk 像素字体（负字号=像素）。返回 (Font, ascent)，
-        ascent 用于把 fpdf 的基线 y 换算成 Tk 的文字顶 y。"""
+        ascent 用于把 fpdf 的基线 y 换算成 Tk 的文字顶 y。cjk=True 时用系统
+        雅黑（PCF 中文 MESSAGE 等文本，Tk 的 Helvetica 族无中文字形）。"""
         px = max(4, round(size_pt / 72 * 25.4 * k))
-        key = (bool(bold), px)
+        key = (bool(bold), px, bool(cjk))
         cached = self._font_cache.get(key)
         if cached is None:
-            f = tkfont.Font(family="Helvetica", size=-px,
-                            weight=("bold" if bold else "normal"))
+            f = tkfont.Font(
+                family=("Microsoft YaHei" if cjk else "Helvetica"),
+                size=-px, weight=("bold" if bold else "normal"))
             cached = (f, f.metrics("ascent"))
             self._font_cache[key] = cached
         return cached
@@ -961,8 +963,9 @@ class PcfApp:
         文字方向跟着标注线走。PDF 的 iso_text 还有字形斜切，Tk 画不出
         斜切字形，纯旋转是计划内的近似。"""
         col = self._scene_color(item.color)
+        cjk = self._text_has_cjk(item.text)
         if item.matrix is None:
-            font, ascent = self._scene_font(item.size, item.bold, k)
+            font, ascent = self._scene_font(item.size, item.bold, k, cjk=cjk)
             x, y = item.pts[0]
             # fpdf text() 的 y 是基线；Tk anchor=nw 从顶画，先减 ascent
             c.create_text(PX(x), PY(y) - ascent, text=item.text,
@@ -972,7 +975,7 @@ class PcfApp:
         dx, dy = m[0], m[1]             # CTM x 轴 = 基线方向（页 mm，y 向下）
         ux, uy = -m[2], -m[3]           # CTM (0,-1) = 字形上方向
         scale = math.hypot(dx, dy) or 1.0
-        font, ascent = self._scene_font(item.size * scale, item.bold, k)
+        font, ascent = self._scene_font(item.size * scale, item.bold, k, cjk=cjk)
         descent = font.metrics("descent")
         x, y = item.pts[0]              # 局部基线锚点，经 CTM 映射到页 mm
         wmm = (sum(item.widths) if item.widths
@@ -992,6 +995,17 @@ class PcfApp:
         c.create_text(mid[0] + ux / nun * off, mid[1] + uy / nun * off,
                       text=item.text, fill=col, font=font,
                       angle=ang, anchor="center", tags=tag)
+
+    @staticmethod
+    def _text_has_cjk(text) -> bool:
+        """cp1252 外字符（GBK 导出的中文 MESSAGE 等）走雅黑回放。"""
+        if not text:
+            return False
+        try:
+            text.encode("cp1252")
+            return False
+        except UnicodeEncodeError:
+            return True
 
     @staticmethod
     def _pil_dash_segment(d, p0, p1, col, w, dash):
