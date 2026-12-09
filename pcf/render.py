@@ -636,6 +636,24 @@ _SKEW_FLAT_FRACTION = 0.05
 _SKEW_VERTICAL_TAN = 0.15
 
 
+def _apply_view_skew(projector: "Projector",
+                     comps: list[tuple[Component, str]],
+                     options: RenderOptions) -> None:
+    """45° 平面管投影纯竖直（与立管同向不可分）时前置视觉 shear。
+
+    必须在任何布局/测量/平移表生成之前调用：链式布局的方向（_pdir/
+    _sym_dir/_across_v 全部经投影动态取）与 deltas 都以含 shear 的投影
+    为基准，前后一致——旧版对链式禁用是因为后置 shear 会把已生成的
+    平移表带偏；前置则基准统一。测量遍与页遍两遍同条件调用，preset
+    复用同基准。链式布局里 45° 段与立管同竖直线叠画（SI-14011 主管
+    45° 段 vs LN-14029 支管实锤）由此前置消解。
+    """
+    skew_deg = max(0.0, min(20.0, options.skew_deg))
+    if (skew_deg
+            and _draws_flat_run_vertically(projector, _straight_runs(comps))):
+        projector.set_skew(skew_deg)
+
+
 def _straight_runs(comps: list[tuple[Component, str]]) -> list[tuple[Vec3, Vec3]]:
     """The straight pipe centrelines the sheet draws, in world coordinates.
 
@@ -1443,6 +1461,9 @@ def _measure_chain(doc: PcfDocument, comps: list[tuple[Component, str]],
     测量投影只取方向（scale/offset 不影响链式几何），warp 必须为空。
     """
     proj = Projector(options)
+    # 45° 平面管前置 shear（须在链式布局前：方向/deltas 以含 shear 投影
+    # 为基准；与页遍同条件保证 preset 复用一致）
+    _apply_view_skew(proj, comps, options)
     info: dict = {}
     chain = _chain_layout(proj, doc, comps, draw_region, fit=False, collect=info)
     if chain is None or not chain[0]:
@@ -1826,6 +1847,10 @@ def _render_document(
 
     # 搭积木链式布局（示意模式）：位置由拓扑走链决定；失败回退 warp。
     # 分页路径（chain_preset）已带测量遍结果，这里只落位不再布局。
+    # 45° 平面管前置视觉 shear：链式（preset/直接布局）两路都在布局前
+    # 与测量遍同条件应用；非链式回退 warp 时走下方后置逻辑（含 warp 判定）。
+    if options.not_to_scale:
+        _apply_view_skew(projector, comps, options)
     chain = None
     floored = False
     chain_on = False
@@ -1906,8 +1931,9 @@ def _render_document(
             projector.fit(all_points, draw_region)
 
     # Flat 45-degree runs project vertical like a riser; tilt them off vertical so the
-    # sheet reads (checked through the projector as configured, warp included). 链式布局
-    # 不用 skew：平移表以当时投影为基准，后置 shear 会把映射整体带偏。
+    # sheet reads (checked through the projector as configured, warp included). 链式
+    # 布局已在上方前置应用（_apply_view_skew，布局前基准一致）；此处为非
+    # 链式/按比例路径的后置应用，warp 后重检——已 set 时同值幂等。
     skew_deg = max(0.0, min(20.0, options.skew_deg))
     if (not chain_on and skew_deg
             and _draws_flat_run_vertically(projector, _straight_runs(comps))):
