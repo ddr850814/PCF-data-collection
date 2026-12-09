@@ -3331,12 +3331,25 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
             if _write(idx, far, req, s):
                 frontier.append((far, d))
             else:
+                gapv = _v2_sub(req, pos[far])
+                along = gapv[0] * d[0] + gapv[1] * d[1]
+                perp_v = _v2_sub(gapv, _v2_scale(d, along))
+                perp = _v2_len(perp_v)
                 _chain_debug.append(
                     f"PIPE chord: idx={idx} req={req} occ={pos[far]} "
                     f"owner={parent.get(far)}")
-                _chain_qa.append(
-                    f"QA chord: far={far} frm={s} "
-                    f"gap={_v2_len(_v2_sub(req, pos[far])):.2f}")
+                if perp > 2.0:
+                    # 横向错位超阈：两端点分属两条链、写入位置横向脱开，
+                    # 直接横跨会把本该沿 d 的直管画成斜线。登记闭环把
+                    # far 侧拉回 d 轴线；轴向差仍是直管弹性，保持横跨。
+                    closures.append((far, s, _v2_add(
+                        perp_v, _v2_sub(pos[far], pos[s]))))
+                    _chain_qa.append(
+                        f"QA chord fix: far={far} frm={s} perp={perp:.2f}")
+                else:
+                    _chain_qa.append(
+                        f"QA chord: far={far} frm={s} "
+                        f"gap={_v2_len(gapv):.2f}")
         elif cls == "ELBOW" and others:
             corner = _v2_add(p_in, _v2_scale(din, _SCHEMATIC_LEG_MM))
             far = others[0]
