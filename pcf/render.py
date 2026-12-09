@@ -3600,10 +3600,14 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                         cap_x, cap_s = 400.0, max(
                             n - _SCHEMATIC_LEG_MM - 0.5, 0.0)
                     elif cls in ("ELBOW", "TEE"):
-                        # 腿可伸不可压：腿是符号刚性笔画（固定 6.75mm，
-                        # 不随段缩），压腿即毁转角（HOS-12004 弯46 腿被
-                        # 压零长后腿 1 退化成尖点实锤）；err 流向对侧臂。
-                        cap_x, cap_s = min(n, _SCHEMATIC_LEG_MM), 0.0
+                        # 腿可伸不可压（压腿毁转角，HOS-12004 弯46 腿压
+                        # 零长尖点化实锤）；伸长不设小上限（用户定稿
+                        # 2026-12）：腿间长度画的是管线而非符号变形，
+                        # 主管 TEE↔TEE 区间无直管时 err 全靠腿伸长消化；
+                        # 原 cap 顶格后转嫁给阀/法兰 0.25n 微调，刚性件
+                        # 被挪会把邻接接缝拉断（OLET 横线与法兰杠断口
+                        # 0.9mm 实锤）——腿分摊延伸让刚性件零挪动。
+                        cap_x, cap_s = 400.0, 0.0
                     else:
                         cap_x = cap_s = 0.25 * n
                     pool.append((i, (d[0], d[1]), cap_x))
