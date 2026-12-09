@@ -1957,6 +1957,23 @@ def _render_document(
         _draw_equipment_connections(canvas, projector, equip_recs, comps,
                                     draw_centre, doc, options)
 
+    # MESSAGE 纯标注（不占位——不进组件集/分页规划/避让集合；分页由
+    # splitmerge 记录件跟随最近实组件归页），按文档全量补画：TEXT 文字
+    # 画在 CO-ORDS 投影处，链式下走最近点回退跟随已布几何。
+    for pipeline in doc.pipelines:
+        for comp in pipeline.components:
+            if classify(comp.type, comp.skey) != "MESSAGE":
+                continue
+            text = (comp.get("TEXT") or comp.get("MESSAGE") or "").strip()
+            if not text or not comp.co_ords:
+                continue
+            at = projector.page(comp.co_ords[0].xyz)
+            lines = [seg.strip() for seg in text.split("$") if seg.strip()]
+            with canvas.tagged("component", comp.uci or "message"):
+                for i, seg in enumerate(lines):
+                    canvas.text(_v2_add(at, (0.0, -2.0 - 5.5 * i)),
+                                seg, size=5.5)
+
     # ---- welds (dots only) ------------------------------------------------
     # Numbered balloons live in the weld-tracking overlay, not on the sheet; every
     # weld's page position is still captured here so the weld-map upload has an anchor.
