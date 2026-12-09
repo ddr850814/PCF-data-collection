@@ -5449,12 +5449,21 @@ def _across_v(proj: "Projector | None", run3: tuple | None,
     排序前先把主轴万分之一以下的分量归零：纯轴管两端坐标常带
     0.001mm 级浮点尾差（如 run3=(0.001,-178,0)），不量化会让 Z 排到
     X 之前、符号横向被竖直轴接管，与相邻法兰/管口的横向族不一致。
+    归零之外再按主轴千分位相对量化：45° 平面斜管 X/Y 理论相等、
+    尾数差 0.001 同样会打破平票（SI-14011 球阀 26 跨到 Y 而同图纯 Z
+    立管球阀跨 X，页面同为竖直管但阀腿一左一右实锤）——量化成平票
+    后按轴序稳定取 X，与立管的横轴族一致。
     """
     if proj is None or run3 is None or wp is None:
         return None
     main = max(abs(c) for c in run3) if run3 else 0.0
-    weights = tuple(0.0 if abs(c) <= main * 1e-4 else abs(c) for c in run3) \
-        if main > 0 else (0.0, 0.0, 0.0)
+    if main > 0:
+        weights = tuple(
+            0.0 if abs(c) <= main * 1e-4
+            else round(abs(c) / main, 3) * main
+            for c in run3)
+    else:
+        weights = (0.0, 0.0, 0.0)
     for axis in sorted(range(3), key=lambda i: (weights[i], i)):
         across = tuple(1.0 if i == axis else 0.0 for i in range(3))
         # 点偏移只平移最终图面位置；方向两点必须同时取原始投影，
