@@ -2315,6 +2315,13 @@ def _render_document(
             if direction is not None:
                 chain_dirs.setdefault(kf, direction)
                 chain_dirs.setdefault(kt, direction)
+                # 别名端补注册：邻档端点与本体档端面差一个偏心量（如法
+                # 兰面对变径小端面），经归一是同一链节点——raw 键注册查
+                # 不到别名侧的端键，补 canon 键让链跨过偏心端连续。
+                if ckf != kf:
+                    chain_dirs.setdefault(ckf, direction)
+                if ckt != kt:
+                    chain_dirs.setdefault(ckt, direction)
 
     # ---- callouts -----------------------------------------------------------
     # 预览不出 BOM 表/切割表/球标，构建它们是纯浪费：整段短路
@@ -6895,22 +6902,42 @@ def _chain_reducer_groups(dims: list[Dimension]) -> list[Dimension]:
                 return d
         return None
 
+    def nearest_sharer(point: Vec3, skip: Dimension) -> Dimension | None:
+        """同端面兜底：取别名距离内最近的腿档（端点常差一个偏心量）。"""
+        best, best_d = None, None
+        for d in dims:
+            if d is skip or d.coaxial:
+                continue
+            for p in (d.p_from, d.p_to):
+                dist = geometry.dist(point, p)
+                if 1e-6 < dist <= _ECC_ALIAS_MM \
+                        and (best_d is None or dist < best_d):
+                    best, best_d = d, dist
+        return best
+
     grouped: dict[int, list[Dimension]] = {}
     taken: set[int] = set()
     for c in dims:
         if not c.coaxial or id(c) in taken:
             continue
         near = first_sharer(c.p_from, c)
+        if near is None:
+            near = nearest_sharer(c.p_from, c)
         far = first_sharer(c.p_to, c)
         if far is None:
-            for d in dims:
-                if d is c or d.coaxial:
-                    continue
-                if _ecc_same_face(c.p_to, d.p_from) \
-                        or _ecc_same_face(c.p_to, d.p_to):
-                    far = d
-                    break
-        group = [d for d in (near, c, far) if d is not None]
+            far = nearest_sharer(c.p_to, c)
+        near_exact = near is not None and (
+            key(near.p_from) == key(c.p_from) or key(near.p_to) == key(c.p_from))
+        far_exact = far is not None and (
+            key(far.p_from) == key(c.p_to) or key(far.p_to) == key(c.p_to))
+        if far_exact and not near_exact:
+            # 远端腿档与原链精确共点：从它画起才能继承已画链的方向；
+            # 变径档居中（另一端 hit 不中时还有已注册的近端键），
+            # 近端腿档（常是别名端）最后接上。变径档打头则无方向可
+            # 继承，自由评分会把链条翻到另一侧（1000-TE-15077）。
+            group = [d for d in (far, c, near) if d is not None]
+        else:
+            group = [d for d in (near, c, far) if d is not None]
         if len(group) < 2 or any(id(d) in taken for d in group):
             continue
         pos = min(pos_of[id(d)] for d in group)
