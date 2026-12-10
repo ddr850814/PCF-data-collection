@@ -2284,6 +2284,10 @@ def _render_document(
                         # 键不精确相等时 kf/ckf/kt/ckt 全部落空）。
                         ecc_face.setdefault(near_key, end_key(end))
         chain_dirs: dict[tuple, Vec2] = {}
+        # 链线（锚点空间的 (锚点, 轴向)）：与 chain_dirs 同键同注册，链档
+        # 端点投影归线用——warp/符号布局逐点位移让 landmark 页面点带横向
+        # 散布，不归线时链排会出现零点几度的小折角（15077 链排实测）。
+        chain_lines: dict[tuple, tuple[Vec2, Vec2]] = {}
 
         def canon(k: tuple) -> tuple:
             return ecc_alias.get(k, k)
@@ -2308,14 +2312,20 @@ def _render_document(
                       or chain_dirs.get(ckt)
                       or chain_dirs.get(ecc_face.get(kf, kf))
                       or chain_dirs.get(ecc_face.get(kt, kt)))
+            line = (chain_lines.get(kf)
+                    or chain_lines.get(ckf)
+                    or chain_lines.get(kt)
+                    or chain_lines.get(ckt)
+                    or chain_lines.get(ecc_face.get(kf, kf))
+                    or chain_lines.get(ecc_face.get(kt, kt)))
             free_from = end_use.get(ckf, 0) <= 1
             free_to = end_use.get(ckt, 0) <= 1
             text_pos = ("near" if free_from
                         else ("far" if free_to else "mid"))
-            ok, direction = _draw_dimension(canvas, projector, dim,
-                                            doc.units_coords, draw_centre,
-                                            prefer=prefer,
-                                            text_pos=text_pos)
+            ok, direction, dim_line = _draw_dimension(
+                canvas, projector, dim,
+                doc.units_coords, draw_centre,
+                prefer=prefer, chain_line=line, text_pos=text_pos)
             if not ok:
                 warnings.append(
                     f"dimension {dim.landmark_from} -> {dim.landmark_to} "
@@ -2325,6 +2335,9 @@ def _render_document(
             if direction is not None:
                 chain_dirs.setdefault(kf, direction)
                 chain_dirs.setdefault(kt, direction)
+                if dim_line is not None:
+                    chain_lines.setdefault(kf, dim_line)
+                    chain_lines.setdefault(kt, dim_line)
 
     # ---- callouts -----------------------------------------------------------
     # 预览不出 BOM 表/切割表/球标，构建它们是纯浪费：整段短路
@@ -6664,6 +6677,7 @@ def _plan_dim_geometry(canvas: _Canvas, a: Vec2, b: Vec2, direction: Vec2,
             "segs": segs, "arrows": arrows, "leader": leader,
             "text_centre": centre, "baseline": baseline, "along": along,
             "up": up, "text": text, "text_box": text_box,
+            "a": a, "b": b,
             "direction": direction, "text_pos": text_pos}
 
 
@@ -6717,6 +6731,7 @@ def _plan_best_dim(canvas: _Canvas, proj: Projector, p3a: Vec3, p3b: Vec3,
                    text: str, offset_mm: float, span_axes: list[int],
                    draw_centre: Vec2, *, coaxial: bool = False,
                    prefer: Vec2 | None = None,
+                   chain_line: tuple[Vec2, Vec2] | None = None,
                    text_pos: str = "near") -> tuple[dict | None, float]:
     """Best-scoring placement for a dimension between two 3D points.
 
@@ -6729,6 +6744,13 @@ def _plan_best_dim(canvas: _Canvas, proj: Projector, p3a: Vec3, p3b: Vec3,
     "推向图面开阔侧"的 ±0.5 偏好、让共享端点的档落在同一条 offset 直线
     上（用户定稿：变径处链条分档、标注保持连续），但压不过任何实碰撞
     （延伸线近邻 +1.0 起步）。
+
+    ``chain_line`` 是链线（锚点空间的 (锚点, 轴向)，链首档的实际线经共
+    享端点键传递）：NTS warp/符号布局逐世界点注册页面位移，同一条世界
+    直线上的 landmark 页面点带 0.1-0.3mm 横向散布，逐档沿各自两点画线
+    就出 0.6°-2.8° 小折角（15077 的 161/66/103/89 排）。链档端点投影
+    归线后整条链严格共线共方向（用户定稿：链档必须共线共方向）；延伸
+    线只挪亚毫米级、不可见。
 
     ``text_pos``：outside 短跨文本站位——near 站 a 端尾线外（默认）、
     far 站 b 端尾线外（a 端被接、b 端自由）、mid 站中点外侧引线（两端
@@ -6750,6 +6772,18 @@ def _plan_best_dim(canvas: _Canvas, proj: Projector, p3a: Vec3, p3b: Vec3,
             ab = _v2_sub(b, a)
             axial = ab[0] * unit[0] + ab[1] * unit[1]
             b = _v2_add(a, _v2_scale(unit, axial))
+    if chain_line is not None:
+        # 归线放 coaxial trim 之后：trim 出的端点一并投到链线上，链线
+        # 不再吃符号横移/偏心弦的残余角度。只在本档方向与继承链线近平
+        # 行（|cos|>0.99 ≈ 8°）时归线——拐角折线链跨方向共享端点，硬
+        # 投影会把跨轴分离压缩 cos60°≈0.5，档被压扁改向。
+        anchor, unit = chain_line
+        own = _v2_norm(_v2_sub(b, a))
+        if abs(own[0] * unit[0] + own[1] * unit[1]) > 0.99:
+            ta = (a[0] - anchor[0]) * unit[0] + (a[1] - anchor[1]) * unit[1]
+            tb = (b[0] - anchor[0]) * unit[0] + (b[1] - anchor[1]) * unit[1]
+            a = _v2_add(anchor, _v2_scale(unit, ta))
+            b = _v2_add(anchor, _v2_scale(unit, tb))
     screen_axis = _v2_norm(_v2_sub(b, a))
     if screen_axis == (0.0, 0.0):
         return None, 0.0
@@ -7348,7 +7382,9 @@ def _draw_support_symbol(canvas: _Canvas, at: Vec2, comp,
 def _draw_dimension(canvas: _Canvas, proj: Projector, dim: Dimension,
                     units_coords: str, draw_centre: Vec2, *,
                     prefer: Vec2 | None = None,
-                    text_pos: str = "near") -> tuple[bool, Vec2 | None]:
+                    chain_line: tuple[Vec2, Vec2] | None = None,
+                    text_pos: str = "near") -> tuple[bool, Vec2 | None,
+                                                     tuple[Vec2, Vec2] | None]:
     """Draw one dimension. False when it was inferred but could not be drawn.
 
     A dropped dimension used to be a bare `return`. It still went into
@@ -7356,34 +7392,38 @@ def _draw_dimension(canvas: _Canvas, proj: Projector, dim: Dimension,
     real value, so the only evidence that a number was missing from the sheet
     was noticing the gap by eye. The caller now turns a False into a warning.
 
-    返回 (是否画出, 实际选用的偏移方向)：偏移盒档无单一方向，返回 None。
-    调用循环把方向注册到共享端点上，相邻档继承同一方向——链条在图面上
-    是连续的一串（用户定稿：变径处链条分档、标注保持连续），而不是逐档
-    各自选边。``text_pos``：outside 短跨文本站位（near/far/mid），见
-    _plan_best_dim。
+    返回 (是否画出, 实际选用的偏移方向, 链线)。偏移盒档无单一方向，后两者
+    返回 None。调用循环把方向和链线注册到共享端点上，相邻档继承同方向并
+    归到同一条线上——链条在图面上是连续共线的一串（用户定稿：变径处链条
+    分档、标注保持连续；链档必须共线共方向），而不是逐档各自选边。
+    ``chain_line``：继承的链线（锚点空间的 (锚点, 轴向)），传给
+    _plan_best_dim 做端点归线投影。``text_pos``：outside 短跨文本站位
+    （near/far/mid），见 _plan_best_dim。
     """
     delta = tuple(t - f for f, t in zip(dim.p_from, dim.p_to))
     span_axes = _span_axes(proj, dim.p_from, delta,
                            coord_to_inch_factor(units_coords))
     if not span_axes:
-        return False, None  # nothing measurable at this scale
+        return False, None, None  # nothing measurable at this scale
     # Magnitude only: the side is chosen by collision scoring, and an
     # explicit sidecar offset_mm of 0 (flush on the run) is honoured.
     offset_mm = abs(dim.offset_mm)
     if len(span_axes) >= 2 and not dim.text:
         _draw_offset_box(canvas, proj, dim, delta, span_axes,
                          units_coords, draw_centre, offset_mm)
-        return True, None
+        return True, None, None
     # Axis-aligned (or overridden-text) segment: one dimension.
     geom, _ = _plan_best_dim(canvas, proj, dim.p_from, dim.p_to,
                              dim.computed_text(units_coords),
                              offset_mm, span_axes, draw_centre,
                              coaxial=dim.coaxial, prefer=prefer,
-                             text_pos=text_pos)
+                             chain_line=chain_line, text_pos=text_pos)
     if geom is None:
-        return False, None   # both ends project to the same page point
+        return False, None, None  # both ends project to the same page point
     _render_dim(canvas, geom)
-    return True, geom["direction"]
+    # 链线用锚点空间（未加 offset）的 a——后档端点投影归线后再各自加
+    # offset，档线才落在同一条直线上。
+    return True, geom["direction"], (geom["a"], geom["axis"])
 
 
 def _offset_box_corners(p_from: Vec3, delta: Vec3,
