@@ -2054,8 +2054,8 @@ def _draw_slope_tags(canvas: _Canvas, projector: Projector,
     竖直，斜管取实际夹角）。**短边立低端**（用户定稿 2026-12-10：短边
     立高端时比例文字随短边落在离主管远的那一端；立低端后文字落近主管
     一侧），斜边自高端管侧落向低端外顶、指示下坡。文字用 iso_text
-    斜切到「长边-短边」平面上，字高方向随短边，与三角一致；居中于标注
-    中点、外移到三角外包络外 0.5mm（用户定稿 2026-12-10：不站两端）。
+    斜切到「长边-短边」平面上，字高方向随短边，与三角一致；骑在短边
+    中间：带中心对准短边中点、白底擦除压线段（用户定稿 2026-12-10）。
     """
     runs = _slope_tag_runs(comps)
     if not runs:
@@ -2100,18 +2100,15 @@ def _draw_slope_tags(canvas: _Canvas, projector: Projector,
             # 文字斜切到「管长边-短边」平面上（字高方向随短边，baseline 沿长边），
             # 不用纯旋转——纯旋转字高恒竖直，与短边方向不一致。
             along, up = _iso_text_frame((ux, uy), (vx, vy))
-            # 落位在标注中点（用户定稿 2026-12-10：两端都不要，放中间）：
-            # 基线锚在底边中点、整串沿长边居中，沿页面法向外移到三角外
-            # 包络（外顶）之外 0.5mm。文字带平行长边（along⊥n̂，长边侧对
-            # 法向零贡献），带高全部来自字高方向，按 up·n̂ 折算内缘位置，
-            # 与字串长短无关（1:10000 也不压线）。
+            # 落位骑在短边中间（用户定稿 2026-12-10：字要「在边上」、带
+            # 中心对准短边中点——同尺寸线文字骑线画法：白底擦除压在字下
+            # 的边线段，短边在文字上下各露出一段）。基线 = 短边中点沿字
+            # 高方向退半字高，整串沿长边以短边中点居中。
             label = f"1:{n}"
             cap = _cap_height_mm(_SLOPE_FONT)
-            un = up[0] * nx + up[1] * ny          # 字高方向在法向上的分量
-            inner = min(-0.35 * un, (cap + 0.35) * un)     # 带内缘相对基线（≤0）
-            out_tri = max(0.0, (vx * nx + vy * ny) * 3.5)  # 三角超出底边的外包络
-            lift = out_tri + 0.5 - inner
-            tpos = (ox + nx * lift, oy + ny * lift)
+            short_mid = ((base1[0] + apex[0]) / 2, (base1[1] + apex[1]) / 2)
+            tpos = (short_mid[0] - up[0] * cap / 2,
+                    short_mid[1] - up[1] * cap / 2)
             canvas.iso_text(tpos, label, _SLOPE_FONT, along, up)
 
 
