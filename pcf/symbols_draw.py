@@ -2097,10 +2097,25 @@ def _draw_slope_tags(canvas: _Canvas, projector: Projector,
             # 文字斜切到「管长边-短边」平面上（字高方向随短边，baseline 沿长边），
             # 不用纯旋转——纯旋转字高恒竖直，与短边方向不一致。
             along, up = _iso_text_frame((ux, uy), (vx, vy))
-            # 落位在三角升起的一侧（短边正向），沿斜边中点外移，不压管线。
-            hy_mid = ((base1[0] + apex[0]) / 2, (base1[1] + apex[1]) / 2)
-            tpos = (hy_mid[0] + vx * 3.0, hy_mid[1] + vy * 3.0)
-            canvas.iso_text(tpos, f"1:{n}", _SLOPE_FONT, along, up)
+            # 落位在短边旁：文字带中心对齐短边中点，沿「页面内垂直短边、
+            # 背离三角」的方向外移。偏移量 = 文字半宽在基线方向上的投影
+            # + 0.5mm 间隙（长文字如 1:10000 也不压边线）。此前沿 v 偏移是
+            # 平行于短边滑动，文字滑到了边末端的拐角外。
+            short_mid = ((base2[0] + apex[0]) / 2,
+                         (base2[1] + apex[1]) / 2)
+            px, py = vy, -vx                    # 页面内垂直短边
+            if px * (base1[0] - base2[0]) + py * (base1[1] - base2[1]) > 0:
+                px, py = -px, -py               # base1 在体内一侧，翻向背离三角
+            label = f"1:{n}"
+            # 先定字号再测宽：get_string_width 按后端当前字体度量，
+            # 不 set_font 会拿到上次绘制残留字号的宽度，间隙算不准。
+            canvas.pdf.set_font("Helvetica", size=_SLOPE_FONT)
+            half = canvas.pdf.get_string_width(label) / 2.0
+            gap = half * abs(along[0] * px + along[1] * py) + 0.5
+            cap = _cap_height_mm(_SLOPE_FONT)
+            tpos = (short_mid[0] + px * gap - up[0] * cap / 2,
+                    short_mid[1] + py * gap - up[1] * cap / 2)
+            canvas.iso_text(tpos, label, _SLOPE_FONT, along, up)
 
 
 def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,

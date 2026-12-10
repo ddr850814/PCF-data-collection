@@ -1000,7 +1000,8 @@ class PcfApp:
         """文字回放。普通文字整串画；带矩阵的（尺寸标注 iso_text、F.W.
         斜置标签等）整串旋转，基线顺着 CTM x 轴方向——与 PDF 出图一致，
         文字方向跟着标注线走。PDF 的 iso_text 还有字形斜切，Tk 画不出
-        斜切字形，纯旋转是计划内的近似。"""
+        斜切字形，纯旋转是计划内的近似；坡度比例文字（slope-tags）字高
+        方向须严格沿短边，改用逐字符步进近似斜切。"""
         col = self._scene_color(item.color)
         cjk = self._text_has_cjk(item.text)
         if item.matrix is None:
@@ -1013,6 +1014,23 @@ class PcfApp:
         m = item.matrix
         dx, dy = m[0], m[1]             # CTM x 轴 = 基线方向（页 mm，y 向下）
         ux, uy = -m[2], -m[3]           # CTM (0,-1) = 字形上方向
+        if "slope-tags" in (item.tags or ()) and item.widths:
+            # 坡度比例文字：PDF 是 iso 斜切字（竖笔沿 up=短边方向、行进沿
+            # along=长边方向），整串纯旋转的字高方向垂直基线而非沿短边——
+            # 逐字符近似：字符沿基线按记录宽度步进，字形按 up 方向立起。
+            font, _asc = self._scene_font(
+                item.size * (math.hypot(dx, dy) or 1.0), item.bold, k, cjk=cjk)
+            char_ang = math.degrees(math.atan2(-ux, -uy))   # tk 视觉逆时针
+            bx, by = item.pts[0]
+            adv = 0.0
+            for ch, w in zip(item.text, item.widths):
+                cx = m[0] * (bx + adv) + m[2] * by + m[4]
+                cy = m[1] * (bx + adv) + m[3] * by + m[5]
+                c.create_text(PX(cx), PY(cy), text=ch, fill=col,
+                              font=font, angle=char_ang, anchor="sw",
+                              tags=tag)
+                adv += w
+            return
         scale = math.hypot(dx, dy) or 1.0
         font, ascent = self._scene_font(item.size * scale, item.bold, k, cjk=cjk)
         descent = font.metrics("descent")
