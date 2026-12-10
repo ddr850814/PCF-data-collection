@@ -2256,6 +2256,7 @@ def _render_document(
 
         draw_dims = [d for d in dimensions if not d.suppressed]
         ecc_alias: dict[tuple, tuple] = {}
+        ecc_face: dict[tuple, tuple] = {}
         for c in draw_dims:
             if not c.coaxial:
                 continue
@@ -2270,11 +2271,18 @@ def _render_document(
                     near_key, near_d = None, None
                     for face in (c.p_from, c.p_to):
                         dist = geometry.dist(face, end)
-                        if 1e-6 < dist <= _ECC_ALIAS_MM \
+                        # dist=0（腿档端恰在端面上）也归到该端面自身：
+                        # 排除它会把精确共面的端错归到另一端面，端点
+                        # 共享计数失真（15077 的 89 自由端被当成被接）。
+                        if dist <= _ECC_ALIAS_MM \
                                 and (near_d is None or dist < near_d):
                             near_key, near_d = end_key(face), dist
                     if near_key is not None:
                         ecc_alias[end_key(end)] = near_key
+                        # 反查：面键 → 腿端键。变径档自身绘制时据此查到
+                        # 已画腿档注册的方向（landmark 分居大小端轴线、
+                        # 键不精确相等时 kf/ckf/kt/ckt 全部落空）。
+                        ecc_face.setdefault(near_key, end_key(end))
         chain_dirs: dict[tuple, Vec2] = {}
 
         def canon(k: tuple) -> tuple:
@@ -2297,7 +2305,9 @@ def _render_document(
             prefer = (chain_dirs.get(kf)
                       or chain_dirs.get(ckf)
                       or chain_dirs.get(kt)
-                      or chain_dirs.get(ckt))
+                      or chain_dirs.get(ckt)
+                      or chain_dirs.get(ecc_face.get(kf, kf))
+                      or chain_dirs.get(ecc_face.get(kt, kt)))
             free_from = end_use.get(ckf, 0) <= 1
             free_to = end_use.get(ckt, 0) <= 1
             text_pos = ("near" if free_from
@@ -2315,13 +2325,6 @@ def _render_document(
             if direction is not None:
                 chain_dirs.setdefault(kf, direction)
                 chain_dirs.setdefault(kt, direction)
-                # 别名端补注册：邻档端点与本体档端面差一个偏心量（如法
-                # 兰面对变径小端面），经归一是同一链节点——raw 键注册查
-                # 不到别名侧的端键，补 canon 键让链跨过偏心端连续。
-                if ckf != kf:
-                    chain_dirs.setdefault(ckf, direction)
-                if ckt != kt:
-                    chain_dirs.setdefault(ckt, direction)
 
     # ---- callouts -----------------------------------------------------------
     # 预览不出 BOM 表/切割表/球标，构建它们是纯浪费：整段短路
@@ -6774,14 +6777,14 @@ def _plan_best_dim(canvas: _Canvas, proj: Projector, p3a: Vec3, p3b: Vec3,
             # 都不值一提）；只有文字放不下（压 label 框/压已有线段）或
             # 出界这类不可读硬碰撞才回退普通评分。硬碰撞先试同线换位
             # （见 _chain_text_alt）：文本挪开即化解，不值得为此断链。
-            if _dim_text_blocked(canvas, geom["text_box"]):
+            if _dim_text_blocked(canvas, geom):
                 alt = _chain_text_alt(canvas, geom, text, a, b, direction,
                                       offset_mm)
                 if alt is not None:
                     geom = alt
                     score = _score_dim_geometry(canvas, alt, away,
                                                 ignore_ext=True)
-            if not _dim_text_blocked(canvas, geom["text_box"]):
+            if not _dim_text_blocked(canvas, geom):
                 return geom, score - 0.75
             score -= 0.75
         if best is None or score < best_score:
@@ -6823,7 +6826,7 @@ def _chain_text_alt(canvas: _Canvas, geom: dict, text: str, a: Vec2, b: Vec2,
                                         text, text_pos=p)
                      for p in pos)
         for alt in cands:
-            if not _dim_text_blocked(canvas, alt["text_box"]):
+            if not _dim_text_blocked(canvas, alt):
                 return alt
         return None
     if geom["style"] == "leader":
@@ -6836,26 +6839,36 @@ def _chain_text_alt(canvas: _Canvas, geom: dict, text: str, a: Vec2, b: Vec2,
                                       _v2_scale(geom["up"], _DIM_CAP / 2))
             alt["text_box"] = _skew_text_box(alt["baseline"], tw, _DIM_CAP,
                                              geom["along"], geom["up"])
-            if not _dim_text_blocked(canvas, alt["text_box"]):
+            if not _dim_text_blocked(canvas, alt):
                 return alt
     if geom["style"] == "inline":
         for sign in (1.0, -1.0):
             alt = _plan_dim_geometry(canvas, a, b, direction, offset_mm, text,
                                      gap_shift=sign * (tw + 2.5))
-            if not _dim_text_blocked(canvas, alt["text_box"]):
+            if not _dim_text_blocked(canvas, alt):
                 return alt
     return None
 
 
-def _dim_text_blocked(canvas: _Canvas,
-                      tb: tuple[float, float, float, float]) -> bool:
-    """链档文本框是否硬碰撞：压 label 框、压已有线段或出界。"""
+def _dim_text_blocked(canvas: _Canvas, geom: dict) -> bool:
+    """链档文本框是否硬碰撞：压 label 框、压已有线段或出界。
+
+    线段判穿用文本自身平面 OBB（SAT）而非直立外接框：斜文本的直立框
+    四角是空白区，邻档共线尾线伸进空角并未压到字——AABB 误判碰撞会把
+    mid 文本逼离中位（15077 的 103 被 66 尾线逼到 near）。OBB 是 AABB
+    的内接矩形，判穿只会更宽松，不会新增碰撞。
+    """
+    tb = geom["text_box"]
     for box in canvas.label_boxes:
         if _boxes_overlap(tb, box, 0.3):
             return True
     if canvas.segments:
+        canvas.pdf.set_font("Helvetica", size=_DIM_FONT)
+        tw = canvas.pdf.get_string_width(geom["text"])
         for seg in canvas.segments:
-            if _seg_hits_box(seg[0], seg[1], tb):
+            if _seg_hits_obb(seg[0], seg[1], geom["text_centre"],
+                             geom["along"], tw / 2 + 0.2,
+                             _DIM_CAP / 2 + 0.2):
                 return True
     if canvas.bounds is not None:
         bx, by, bw, bh = canvas.bounds
@@ -6886,6 +6899,7 @@ def _chain_reducer_groups(dims: list[Dimension]) -> list[Dimension]:
     后画变径档注册的方向，链在变径处断开。聚组插到三档原序最早处：
     近端腿先定方向，变径档共享端点继承并向远端腿档注册（后者经偏心
     别名查到），链条连成一条线。孤立变径档（找不到腿档）保持原序。
+    近端无腿档时反序 [远端腿, 变径档]：方向从链上经远端腿档流入本体档。
     """
     if not any(d.coaxial for d in dims):
         return dims
@@ -6902,42 +6916,27 @@ def _chain_reducer_groups(dims: list[Dimension]) -> list[Dimension]:
                 return d
         return None
 
-    def nearest_sharer(point: Vec3, skip: Dimension) -> Dimension | None:
-        """同端面兜底：取别名距离内最近的腿档（端点常差一个偏心量）。"""
-        best, best_d = None, None
-        for d in dims:
-            if d is skip or d.coaxial:
-                continue
-            for p in (d.p_from, d.p_to):
-                dist = geometry.dist(point, p)
-                if 1e-6 < dist <= _ECC_ALIAS_MM \
-                        and (best_d is None or dist < best_d):
-                    best, best_d = d, dist
-        return best
-
     grouped: dict[int, list[Dimension]] = {}
     taken: set[int] = set()
     for c in dims:
         if not c.coaxial or id(c) in taken:
             continue
         near = first_sharer(c.p_from, c)
-        if near is None:
-            near = nearest_sharer(c.p_from, c)
         far = first_sharer(c.p_to, c)
         if far is None:
-            far = nearest_sharer(c.p_to, c)
-        near_exact = near is not None and (
-            key(near.p_from) == key(c.p_from) or key(near.p_to) == key(c.p_from))
-        far_exact = far is not None and (
-            key(far.p_from) == key(c.p_to) or key(far.p_to) == key(c.p_to))
-        if far_exact and not near_exact:
-            # 远端腿档与原链精确共点：从它画起才能继承已画链的方向；
-            # 变径档居中（另一端 hit 不中时还有已注册的近端键），
-            # 近端腿档（常是别名端）最后接上。变径档打头则无方向可
-            # 继承，自由评分会把链条翻到另一侧（1000-TE-15077）。
-            group = [d for d in (far, c, near) if d is not None]
-        else:
-            group = [d for d in (near, c, far) if d is not None]
+            for d in dims:
+                if d is c or d.coaxial:
+                    continue
+                if _ecc_same_face(c.p_to, d.p_from) \
+                        or _ecc_same_face(c.p_to, d.p_to):
+                    far = d
+                    break
+        group = [d for d in (near, c, far) if d is not None]
+        if near is None and far is not None:
+            # 近端无腿档（链在本档近端止步）：远端腿档先画——它从链上
+            # 带着 prefer，本档经共享端点键（或端面反查）继承同一方向；
+            # 本体档打头则无人可继承、自行翻边（15077 的 89 翻到链对侧）。
+            group = [far, c]
         if len(group) < 2 or any(id(d) in taken for d in group):
             continue
         pos = min(pos_of[id(d)] for d in group)
