@@ -1155,6 +1155,49 @@ def _rot_matrix(angle_deg: float, cx: float, cy: float):
     return _mat_mul(t1, _mat_mul(rot, t2))
 
 
+_SEG_GRID_MM = 16.0
+
+
+class _SegGrid:
+    """实线段空间网格（AABB 分桶）：碰撞评分的保守预筛。
+
+    cProfile 实测单图渲染约一半时间耗在碰撞评分——place_label/_score_
+    dim_geometry/变径标签对 canvas.segments 全量逐段测相交。真相交/穿
+    盒之前两段 AABB 必先重叠、重叠必共桶，桶查询不漏检；命中集按原始
+    段序返回——评分是浮点累加、_chain_text_alt 是短路 bool，遍历序与
+    全量扫描逐位一致（被跳过的段贡献恰为 +0 或 False，不改变结果）。
+    """
+
+    __slots__ = ("cells",)
+
+    def __init__(self) -> None:
+        self.cells: dict[tuple[int, int], list[int]] = {}
+
+    def add(self, idx: int, a: Vec2, b: Vec2) -> None:
+        c = _SEG_GRID_MM
+        x0, x1 = (a[0], b[0]) if a[0] <= b[0] else (b[0], a[0])
+        y0, y1 = (a[1], b[1]) if a[1] <= b[1] else (b[1], a[1])
+        for gx in range(math.floor(x0 / c), math.floor(x1 / c) + 1):
+            for gy in range(math.floor(y0 / c), math.floor(y1 / c) + 1):
+                cell = self.cells.get((gx, gy))
+                if cell is None:
+                    self.cells[(gx, gy)] = [idx]
+                else:
+                    cell.append(idx)
+
+    def query(self, x0: float, y0: float, x1: float,
+              y1: float) -> list[int]:
+        """AABB 与查询盒重叠的段索引，按原始段序（加入序）排序去重。"""
+        c = _SEG_GRID_MM
+        seen: set[int] = set()
+        for gx in range(math.floor(x0 / c), math.floor(x1 / c) + 1):
+            for gy in range(math.floor(y0 / c), math.floor(y1 / c) + 1):
+                bucket = self.cells.get((gx, gy))
+                if bucket:
+                    seen.update(bucket)
+        return sorted(seen)
+
+
 class _Canvas:
     """Thin drawing wrapper over fpdf2 with collision tracking for labels."""
 
@@ -1165,6 +1208,9 @@ class _Canvas:
         # Solid geometry drawn so far; dimension placement scores candidate
         # positions against these segments to pick the least-colliding side.
         self.segments: list[tuple[Vec2, Vec2]] = []
+        # 实线段的空间网格（同步于 segments，见 _SegGrid）：碰撞评分先取
+        # 近桶段再精确测试，免去对全图段的全量扫描。
+        self._grid = _SegGrid()
         # 虚线单独成集：变径标签评分里虚线罚 25 重于实线 8——接图/幻影
         # 虚线是跨图指示线，压上必躲；实线压碰一条可容忍保就地
         self.dashed_segments: list[tuple[Vec2, Vec2]] = []
@@ -1173,6 +1219,17 @@ class _Canvas:
         # longer leaders, <1 packs them tighter and tolerates near-touching.
         self.spread = spread
         self.pad = 0.6 * spread
+
+    def _record_segment(self, a: Vec2, b: Vec2) -> None:
+        self.segments.append((a, b))
+        self._grid.add(len(self.segments) - 1, a, b)
+
+    def segments_in(self, x0: float, y0: float, x1: float,
+                    y1: float) -> list[tuple[Vec2, Vec2]]:
+        """AABB 邻域（x0,y0)-(x1,y1) 内的实线段，按原始绘制序。"""
+        idxs = self._grid.query(min(x0, x1), min(y0, y1),
+                                max(x0, x1), max(y0, y1))
+        return [self.segments[i] for i in idxs]
 
     @contextmanager
     def tagged(self, *tags):
@@ -1184,7 +1241,7 @@ class _Canvas:
         self.pdf.set_line_width(width)
         self.pdf.line(a[0], a[1], b[0], b[1])
         if record:
-            self.segments.append((a, b))
+            self._record_segment(a, b)
 
     def dashed(self, a: Vec2, b: Vec2, width: float = 0.2, dash: float = 1.2,
                record: bool = True) -> None:
@@ -1196,7 +1253,7 @@ class _Canvas:
             # 双登记：segments 供 place_label/尺寸等通用评分看见虚线（否则
             # 接图盒子落虚线上白底盖线——34a6404 单集曾致回归）；dashed_
             # segments 供变径标签 OBB 评分重罚 25（接图指示压上必躲）
-            self.segments.append((a, b))
+            self._record_segment(a, b)
             self.dashed_segments.append((a, b))
 
     def polyline(self, pts: list[Vec2], width: float = 0.4, close: bool = False,
@@ -1207,9 +1264,10 @@ class _Canvas:
         if close and len(pts) > 2:
             self.pdf.line(pts[-1][0], pts[-1][1], pts[0][0], pts[0][1])
         if record:
-            self.segments.extend(zip(pts, pts[1:]))
+            for p, q in zip(pts, pts[1:]):
+                self._record_segment(p, q)
             if close and len(pts) > 2:
-                self.segments.append((pts[-1], pts[0]))
+                self._record_segment(pts[-1], pts[0])
 
     def circle(self, centre: Vec2, r: float, width: float = 0.3, fill: bool = False) -> None:
         self.pdf.set_line_width(width)
@@ -1392,7 +1450,8 @@ class _Canvas:
         """
         px, py = point
         near = []
-        for p, q in self.segments:
+        for p, q in self.segments_in(px - radius, py - radius,
+                                     px + radius, py + radius):
             if (min(p[0], q[0]) - radius <= px <= max(p[0], q[0]) + radius
                     and min(p[1], q[1]) - radius <= py <= max(p[1], q[1]) + radius):
                 near.append((p, q))
@@ -6372,6 +6431,8 @@ def _draw_bore_tag(canvas: _Canvas, proj: "Projector", anchor: Vec2,
     def _score(a: Vec2) -> float:
         c = _v2_add(a, rot_off)
         s = 0.0
+        # 注意不可用网格预筛：_seg_hits_obb 是不完备 3 轴 SAT（故意宽
+        # 松），True 不保证 AABB 重叠，AABB 预筛会漏段改变累加分
         for p, q in canvas.segments:
             if _seg_hits_obb(p, q, c, u, half_len, half_wid):
                 s += 8.0
@@ -6789,7 +6850,28 @@ def _score_dim_geometry(canvas: _Canvas, geom: dict, away: Vec2, *,
     """
     score = 0.0
     edge = _dim_leader_edge(geom)
-    for seg in canvas.segments:
+    # 联合 AABB 预筛（_SegGrid）：geom 全部元素（尺寸线/文本框/延伸线/
+    # 引线）的包围盒一次取近桶段——真相交必先 AABB 重叠不漏检；命中按
+    # 原始段序，浮点累加与全量扫描逐位一致。
+    xs: list[float] = []
+    ys: list[float] = []
+    for p, q in geom["segs"]:
+        xs += (p[0], q[0])
+        ys += (p[1], q[1])
+    bx, by, bw, bh = geom["text_box"]
+    xs += (bx, bx + bw)
+    ys += (by, by + bh)
+    for e in geom["ext"]:
+        xs += (e[0][0], e[1][0])
+        ys += (e[0][1], e[1][1])
+    if edge is not None:
+        lx, ly = geom["leader"]
+        xs += (edge[0], lx)
+        ys += (edge[1], ly)
+    # 外扩 0.4mm：ext 罚用 _segs_close 默认容差 0.35——两段近距但 AABB
+    # 恰不重叠时（0~0.35mm 缝）原版会罚 1.0，预筛不外扩会漏掉这批段
+    for seg in canvas.segments_in(min(xs) - 0.4, min(ys) - 0.4,
+                                  max(xs) + 0.4, max(ys) + 0.4):
         for p, q in geom["segs"]:
             if _segs_cross(p, q, seg[0], seg[1]):
                 score += 3.0
@@ -6987,6 +7069,8 @@ def _dim_text_blocked(canvas: _Canvas, geom: dict) -> bool:
     if canvas.segments:
         canvas.pdf.set_font("Helvetica", size=_DIM_FONT)
         tw = canvas.pdf.get_string_width(geom["text"])
+        # 注意不可用网格预筛：_seg_hits_obb 是不完备 3 轴 SAT（故意宽
+        # 松），True 不保证 AABB 重叠，AABB 预筛会漏段翻转 bool 结果
         for seg in canvas.segments:
             if _seg_hits_obb(seg[0], seg[1], geom["text_centre"],
                              geom["along"], tw / 2 + 0.2,
@@ -7189,7 +7273,14 @@ def _render_dim(canvas: _Canvas, geom: dict) -> None:
     the measured line and text box are recorded so later labels avoid them.
     """
     for e in geom["ext"]:
-        for p, q in _goalpost_pieces(e[0], e[1], canvas.segments):
+        # 近旁段预筛（_SegGrid，AABB 外扩 trim 容差 0.3mm）：近平行剪除只
+        # 发生在延伸线两侧 0.3mm 内；命中按原始段序，cuts 顺序不变
+        ex0 = min(e[0][0], e[1][0]) - 0.5
+        ey0 = min(e[0][1], e[1][1]) - 0.5
+        ex1 = max(e[0][0], e[1][0]) + 0.5
+        ey1 = max(e[0][1], e[1][1]) + 0.5
+        for p, q in _goalpost_pieces(e[0], e[1],
+                                     canvas.segments_in(ex0, ey0, ex1, ey1)):
             canvas.line(p, q, width=0.15, record=False)
     for p, q in geom["segs"]:
         canvas.line(p, q, width=0.2)  # recorded: later dims avoid it
