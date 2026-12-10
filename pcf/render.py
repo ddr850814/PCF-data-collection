@@ -4840,13 +4840,6 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                 if _v2_len(_v2_sub(pb, pa)) > 1e-9:
                     ecc_dir = _v2_sub(pb, pa)
         op_kw = {}
-        # mirror 权威表（0=none/1=flow dependent/2=reducing/3=flanged end；
-        # 缺表 None）。流向翻转与折返画法共用。
-        _mir = mirror_from_skey(comp.skey)
-        if _mir is None:
-            _fam = (comp.skey or "").upper().split("*")[0]
-            _mir = 1 if (_fam.startswith("CK")
-                         or _fam.startswith("VTM")) else None
         # 角式仪表件（带 CENTRE-POINT 的 INSTRUMENT）柄锚拐点。柄的存在性
         # 统一按两个客观信号：skey 有柄配对（_OP_PAIRS）且 PCF 给了
         # SPINDLE-DIRECTION 字段——缺字段不画柄、不回退默认方向，普通阀
@@ -5902,7 +5895,6 @@ def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,
                      proj: "Projector | None" = None,
                      run3: tuple | None = None, wp: tuple | None = None,
                      axis: Vec2 | None = None,
-                     drop_isolated: bool = True,
                      width: float = 0.4,
                      height_mm: float = 4.5,
                      across: Vec2 | None = None,
@@ -5935,7 +5927,7 @@ def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,
     正算小端高度和偏心量，X 基始终沿主管轴，平齐底边保持平行。小端侧
     管线由 Projector.point_offsets 整体接到正算出口，不画折线连接。
     未查到符号或几何退化时返回 False，调用方走手写回退分支。
-    drop_isolated：所有 skey 通用的 tap 指示线剔除——孤立腿（不与任何
+    孤立腿 tap 指示线剔除（所有 skey 通用，恒启用）——孤立腿（不与任何
     腿共端点）中只剔竖直短杠（长 ≤250、中心在符号 x 中带），即 RE/RC/
     II/NC 的中位短竖线；横线/斜线/长线/成组填充是符号本体笔画不剔。
     """
@@ -6055,7 +6047,7 @@ def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,
               y0 + stop[0] * bx[1] + stop[1] * by[1])
         x0 += p1[0] - ex[0]
         y0 += p1[1] - ex[1]
-    if drop_isolated and len(sym) > 1:
+    if len(sym) > 1:
         # 孤立腿里只剔「tap 指示线」：与任何腿不共端点，且竖直短杠
         # （|dx|≈0、长 ≤250 符号单位）、中心位于符号 x 中带 15%~85%
         # （RE/RC/II/NC 的中位短竖线，ISOGEN 约定真有支管接上才显示）。

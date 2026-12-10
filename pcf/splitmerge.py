@@ -104,6 +104,7 @@ def _split_pipe(comp: Component, cut: Vec3) -> tuple[Component, Component]:
     for attr in second.attributes:
         if attr.key == "END-POINT":
             attr.raw = _point_line("END-POINT", cut, end1.bore, end1.flags)
+            attr.refresh()   # 直改 raw 后重建预解析的 key/value
             break
     return first, second
 

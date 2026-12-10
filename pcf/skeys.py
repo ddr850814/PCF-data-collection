@@ -227,13 +227,25 @@ def _classify_type(component_type: str) -> str:
     return "OTHER"
 
 
+_CLASSIFY_MEMO: dict[tuple[str, str | None], str] = {}
+
+
 def classify(component_type: str, skey: str | None = None) -> str:
-    """按 COMPONENT-TYPE 分类；类型不认识（OTHER）时用 SKEY 反查兜底。"""
-    cls = _classify_type(component_type)
-    if cls == "OTHER" and skey:
-        resolved = type_from_skey(skey)
-        if resolved:
-            return _classify_type(resolved)
+    """按 COMPONENT-TYPE 分类；类型不认识（OTHER）时用 SKEY 反查兜底。
+
+    结果按 (归一化类型, SKEY) 记忆化——建图/焊接/下料/渲染循环里同一
+    组件要问多遍，重复的归一化+startswith 链是纯浪费。skeys.json 惰
+    性加载后映射恒定，缓存不会过期。
+    """
+    key = (component_type.upper(), skey.upper() if skey else None)
+    cls = _CLASSIFY_MEMO.get(key)
+    if cls is None:
+        cls = _classify_type(component_type)
+        if cls == "OTHER" and skey:
+            resolved = type_from_skey(skey)
+            if resolved:
+                cls = _classify_type(resolved)
+        _CLASSIFY_MEMO[key] = cls
     return cls
 
 

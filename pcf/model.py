@@ -101,6 +101,21 @@ class AttrLine:
     """One attribute line of a component or pipeline header, kept verbatim."""
 
     raw: str
+    # key/value 派生自 raw：渲染一次出图要读几十万次（get/_points/
+    # classify 全走这），每次重 split 纯浪费，构造/set_value/refresh 时
+    # 算一次缓存。绕过 set_value 直改 raw 的调用方须补 refresh()。
+    _key: str = field(init=False, repr=False, compare=False, default="")
+    _value: str = field(init=False, repr=False, compare=False, default="")
+
+    def __post_init__(self) -> None:
+        self.refresh()
+
+    def refresh(self) -> None:
+        """raw 变更后重建派生字段（key/value）。"""
+        toks = self.raw.split()
+        self._key = toks[0].upper() if toks else ""
+        parts = self.raw.strip().split(None, 1)
+        self._value = parts[1] if len(parts) > 1 else ""
 
     @property
     def tokens(self) -> list[str]:
@@ -108,18 +123,16 @@ class AttrLine:
 
     @property
     def key(self) -> str:
-        toks = self.tokens
-        return toks[0].upper() if toks else ""
+        return self._key
 
     @property
     def value(self) -> str:
-        stripped = self.raw.strip()
-        parts = stripped.split(None, 1)
-        return parts[1] if len(parts) > 1 else ""
+        return self._value
 
     def set_value(self, value: str) -> None:
         key_text = self.raw.strip().split(None, 1)[0]
         self.raw = f"{INDENT}{key_text}  {value}".rstrip()
+        self.refresh()
 
 
 @dataclass

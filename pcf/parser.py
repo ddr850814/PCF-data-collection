@@ -146,11 +146,6 @@ def _decode_pcf(raw: bytes, encoding: str) -> tuple[str, str]:
     return raw.decode("latin-1"), "latin-1"
 
 
-def decode_pcf_bytes(raw: bytes, encoding: str = "auto") -> str:
-    """PCF 字节 → 文本，编码规则见 _decode_pcf。"""
-    return _decode_pcf(raw, encoding)[0]
-
-
 def load(path: str | Path, encoding: str = "auto") -> PcfDocument:
     """Load a PCF file from disk, auto-detecting its encoding."""
     path = Path(path)
