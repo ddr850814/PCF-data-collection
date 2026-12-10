@@ -3832,11 +3832,12 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
 
                 每段两种操作：延长（沿段轴正放）或缩短（反向收），容量
                 按段类型：直管延到 400 / 缩到余 3；弯头三通腿当短管
-                ±腿长；其余符号 1/4 段长微调。每轮取投影最大的操作吃
-                min(投影, 容量)，容量随吃递减、未耗尽可复用（等轴测两
-                轴互成 60°，单方向吃分量会再引入正交残差、需回头续吃，
-                一次性移除操作会饿死），吃满（remain < 0.4）才落盘返回
-                True；吃不满不落盘返回 False，交下一级兜底。落盘按
+                ±腿长；其余符号 1/4 段长微调。段类别分优先级（直管 >
+                腿 > 刚性符号）、同档内取投影最大的操作吃 min(投影, 容
+                量)，容量随吃递减、未耗尽可复用（等轴测两轴互成 60°，
+                单方向吃分量会再引入正交残差、需回头续吃，一次性移除
+                操作会饿死），吃满（remain < 0.4）才落盘返回 True；吃
+                不满不落盘返回 False，交下一级兜底。落盘按
                 w(j) = target - Σ_{k<j} Δ_k 逐区间平移：段 j 净伸缩恰为
                 Δ_j、root 端位移恰为 target，stop（分叉点）不动，臂外
                 侧枝随挂点刚性跟随。
@@ -3848,6 +3849,12 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                     _chain_debug.append(f"arm fail: short arm root={root}")
                     return False
                 pool: list[list] = []
+                # 段优先级：0 直管（弹性件，闭差首选） / 1 弯头三通腿 /
+                # 2 其余刚性符号（0.25n 微调收尾）。同档内才比投影——纯
+                # 最大投影会把 22mm 闭差整条喂给方向恰好顺的弯头腿、两
+                # 侧直管纹丝不动（15020 左上弯头腿拉到 25.8mm 实锤）；
+                # 腿兜底（无直管的 TEE↔TEE 区间）与刚性件零挪动两条既
+                # 有定稿仍成立。
                 for i in range(len(pts) - 1):
                     pq, pi = pts[i], pts[i + 1]
                     if pi not in pos or pq not in pos:
@@ -3869,6 +3876,7 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                         # anchor 侧臂分摊（对侧直管伸长），不再死压单段。
                         cap_x, cap_s = 400.0, max(
                             n - _SCHEMATIC_LEG_MM - 0.5, 0.0)
+                        tier = 0
                     elif cls in ("ELBOW", "TEE"):
                         # 腿可伸不可压（压腿毁转角，HOS-12004 弯46 腿压
                         # 零长尖点化实锤）；伸长不设小上限（用户定稿
@@ -3878,17 +3886,19 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                         # 被挪会把邻接接缝拉断（OLET 横线与法兰杠断口
                         # 0.9mm 实锤）——腿分摊延伸让刚性件零挪动。
                         cap_x, cap_s = 400.0, 0.0
+                        tier = 1
                     else:
                         cap_x = cap_s = 0.25 * n
-                    pool.append([i, (d[0], d[1]), cap_x])
-                    pool.append([i, (-d[0], -d[1]), cap_s])
+                        tier = 2
+                    pool.append([i, (d[0], d[1]), cap_x, tier])
+                    pool.append([i, (-d[0], -d[1]), cap_s, tier])
                 picked: dict[int, tuple[float, float]] = {}
                 remain = target
                 # 容量随吃递减、未耗尽可复用（原一次性移除操作会饿死：
                 # 等轴测两轴互成 60°，沿 x 轴吃分量会再引入竖向残差、
                 # 回头想再吃竖向容量时该操作已被移除——14003 双臂分别
                 # 停在 1.3/0.67mm 上够不到 0.4 门槛，被迫 box-shift 整
-                # 组刚性平移把闭环撕开）。每轮仍取投影最大的操作。
+                # 组刚性平移把闭环撕开）。
                 rounds = 0
                 while _v2_len(remain) >= 0.4:
                     rounds += 1
@@ -3896,18 +3906,23 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                         _chain_debug.append(
                             f"arm fail: rounds root={root}")
                         return False
-                    best, best_p = None, 0.05
+                    best, best_p, best_t = None, 0.05, 3
                     for op in pool:
+                        if op[2] <= 1e-9:
+                            continue        # 零容量操作不参选不空耗轮次
                         proj = remain[0] * op[1][0] + remain[1] * op[1][1]
-                        if proj > best_p:
-                            best, best_p = op, proj
+                        if proj <= 0.05:
+                            continue
+                        if op[3] < best_t or (op[3] == best_t
+                                              and proj > best_p):
+                            best, best_p, best_t = op, proj, op[3]
                     if best is None:
                         _chain_debug.append(
                             f"arm fail: no capacity root={root} "
                             f"target=({target[0]:.1f},{target[1]:.1f}) "
                             f"arm_len={len(pts)}")
                         return False
-                    i, u, cap = best
+                    i, u, cap = best[0], best[1], best[2]
                     take = min(best_p, cap)
                     step = (u[0] * take, u[1] * take)
                     picked[i] = _v2_add(picked.get(i, (0.0, 0.0)), step)
@@ -3918,6 +3933,13 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                 arm = set(pts[:-1])
                 moved = set(arm)
                 acc = (0.0, 0.0)
+                _chain_debug.append(
+                    "arm shift: root=" + str(root) + " picked="
+                    + "; ".join(
+                        f"{j}:{classify(real[parent[pts[j]][1]].type,
+                                        real[parent[pts[j]][1]].skey)}"
+                        f"=({picked[j][0]:.1f},{picked[j][1]:.1f})"
+                        for j in picked))
                 for j in range(len(pts) - 1):
                     w = _v2_sub(target, acc)
                     pos[pts[j]] = _v2_add(pos[pts[j]], w)
