@@ -1949,6 +1949,12 @@ def _render_document(
             # 平移回退。
             projector.schematic_scale = chain[2] if floored else 1.0
             projector.offset_nearest = True
+            # σ 回退与分页 preset 路径同开：纯平移插值下两个锚点各自沿不同
+            # 最近点段插平移（水平管段 vs 立管段），平移差叠上 raw 干净方向
+            # 会把尺寸线甩歪（PSV12012 预览 1021/76 甩 7~9°，PDF 因 preset
+            # 路径 σ+snap 贴回管点而干净）。开 σ 后派生点同样能过 snap 三
+            # 门槛贴回映射点，预览与 PDF 回退行为一致。
+            projector.nearest_local_scale = True
             if chain[1]:
                 warnings.append(chain[1])
         # 偏心变径：小端连通侧整体平移到符号出口（按 skey 正算的小端中点，与 warp
