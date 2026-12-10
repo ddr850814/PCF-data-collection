@@ -1020,14 +1020,29 @@ class PcfApp:
             # 逐字符近似：字符沿基线按记录宽度步进，字形按 up 方向立起。
             font, _asc = self._scene_font(
                 item.size * (math.hypot(dx, dy) or 1.0), item.bold, k, cjk=cjk)
-            char_ang = math.degrees(math.atan2(-ux, -uy))   # tk 视觉逆时针
+            # Tk 正角为视觉逆时针（屏幕 y 向下时旋转阵为
+            # [[cosθ, sinθ], [-sinθ, cosθ]]）。angle=0 字形向上 (0,-1)，
+            # 转 θ 后为 (-sinθ, -cosθ)；令其等于 (ux, uy) 得
+            # θ = atan2(-ux, -uy)。
+            char_ang = math.degrees(math.atan2(-ux, -uy))
+            nun = math.hypot(ux, uy) or 1.0
+            # 放置按「绕对齐点旋转」：对齐点 = 字符基线位置沿短边上移半个
+            # 行框高（Tk 行框中心），anchor="center" 使 Tk 以对齐点为旋转
+            # 不动点。此前 anchor="sw"（先绕框角自转再摆位）会让字随字体
+            # 框底边的 descent 整体抬高：对齐的是框、不是字，字心偏向短
+            # 边远端。
+            half = (font.metrics("ascent") - font.metrics("descent")) / 2
             bx, by = item.pts[0]
+            # iso_text 把基线的 *左端起笔点* 交给后端（pdf.text(x - width/2)），
+            # 逐字符从 adv=0 起按记录宽度步进即可，不要再退半个字宽。
             adv = 0.0
             for ch, w in zip(item.text, item.widths):
                 cx = m[0] * (bx + adv) + m[2] * by + m[4]
                 cy = m[1] * (bx + adv) + m[3] * by + m[5]
-                c.create_text(PX(cx), PY(cy), text=ch, fill=col,
-                              font=font, angle=char_ang, anchor="sw",
+                c.create_text(PX(cx) + ux / nun * half,
+                              PY(cy) + uy / nun * half,
+                              text=ch, fill=col,
+                              font=font, angle=char_ang, anchor="center",
                               tags=tag)
                 adv += w
             return
