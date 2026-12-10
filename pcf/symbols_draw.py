@@ -2046,16 +2046,17 @@ def _draw_slope_tags(canvas: _Canvas, projector: Projector,
                      comps: list[tuple[Component, str]]) -> None:
     """缓坡管管旁注释：坡度三角（斜边沿管方向）+ "1:N" 比例文字。
 
-    三角底边 7mm、高 3.5mm，是示意图不按真实坡度画（1:500 按真实比例
-    只有 0.02mm）；比例 N 由管段两端模型坐标实测、四舍五入到整数。放管
-    中线法向 4mm 处（贴管；不避让尺寸标注）。方向语义：长边从低点指向
+    三角底边 5mm、高 2.5mm，是示意图不按真实坡度画（1:500 按真实比例
+    只有 0.02mm；2026-12-10 从 7×3.5 缩小，用户嫌大）；比例 N 由管段
+    两端模型坐标实测、四舍五入到整数。放管中线法向 4mm 处（贴管；不避让尺寸标注）。方向语义：长边从低点指向
     高点（按世界 z 排向，与 PCF 端点记录顺序无关），短边取世界空间
     「管道-竖直平面内垂直于管子」的方向按等轴测投影（水平管投影成图面
     竖直，斜管取实际夹角）。**短边立低端**（用户定稿 2026-12-10：短边
     立高端时比例文字随短边落在离主管远的那一端；立低端后文字落近主管
     一侧），斜边自高端管侧落向低端外顶、指示下坡。文字用 iso_text
     斜切到「长边-短边」平面上，字高方向随短边，与三角一致；从短边沿
-    长边方向往外滑半底长，落在三角外近低端（用户定稿 2026-12-10）。
+    长边方向往外滑至带内缘越过低端 0.3mm，落在三角外近低端（定稿
+    2026-12-10）。
     """
     runs = _slope_tag_runs(comps)
     if not runs:
@@ -2090,9 +2091,9 @@ def _draw_slope_tags(canvas: _Canvas, projector: Projector,
                 vx, vy = (r1[0] - r0[0]) / vl, (r1[1] - r0[1]) / vl
             nx, ny = -uy, ux                    # 页面法向（仅用于贴管偏移）
             ox, oy = mx + nx * _SLOPE_GAP_MM, my + ny * _SLOPE_GAP_MM
-            base1 = (ox - ux * 3.5, oy - uy * 3.5)      # 低端：短边立这端，
-            base2 = (ox + ux * 3.5, oy + uy * 3.5)      # 高端                # 文字随短边落近主管侧
-            apex = (base1[0] + vx * 3.5, base1[1] + vy * 3.5)
+            base1 = (ox - ux * 2.5, oy - uy * 2.5)      # 低端：短边立这端，
+            base2 = (ox + ux * 2.5, oy + uy * 2.5)      # 高端                # 文字随短边落近主管侧
+            apex = (base1[0] + vx * 2.5, base1[1] + vy * 2.5)
             canvas.line(base1, base2, width=0.5)
             canvas.line(base1, apex, width=0.5)
             canvas.line(apex, base2, width=0.5)
@@ -2100,16 +2101,26 @@ def _draw_slope_tags(canvas: _Canvas, projector: Projector,
             # 文字斜切到「管长边-短边」平面上（字高方向随短边，baseline 沿长边），
             # 不用纯旋转——纯旋转字高恒竖直，与短边方向不一致。
             along, up = _iso_text_frame((ux, uy), (vx, vy))
-            # 落位（用户定稿 2026-12-10）：沿长边方向从短边「往外」滑半底
-            # 长 3.5mm——背离三角内部（往里滑会压到斜边上，已弃）。带中心
-            # 落在短边中点沿 -u 外移 3.5mm 处：文字在三角外近低端（近主管
-            # 侧）平行长边，短边两端各露一小段，字下压线段白底擦除。
+            # 落位（用户定稿 2026-12-10）：沿长边方向从短边「往外」滑，
+            # 直到文字带（含白底框）靠三角一侧的内缘越过低端基端 0.3mm。
+            # 内缘 = 带四角沿 u 的最大投影——字高方向与长边呈 60/120°、
+            # 对 u 有分量，不能只按字串半宽算（字带比小三角长，滑半底长
+            # 会重新盖住短边）。往里滑会压到三角边，已弃。
             label = f"1:{n}"
+            # 先定字号再测宽：get_string_width 按后端当前字体度量，
+            # 不 set_font 会拿到上次绘制残留字号的宽度。
+            canvas.pdf.set_font("Helvetica", size=_SLOPE_FONT)
+            half = canvas.pdf.get_string_width(label) / 2.0
             cap = _cap_height_mm(_SLOPE_FONT)
-            mid = ((base1[0] + apex[0]) / 2 - ux * 3.5,
-                   (base1[1] + apex[1]) / 2 - uy * 3.5)
-            tpos = (mid[0] - up[0] * cap / 2,
-                    mid[1] - up[1] * cap / 2)
+            mid = ((base1[0] + apex[0]) / 2, (base1[1] + apex[1]) / 2)
+            tpos = (mid[0] - up[0] * cap / 2, mid[1] - up[1] * cap / 2)
+            bw = half + 0.35
+            umax = max((tpos[0] + s * bw * along[0] - d * up[0]) * ux
+                       + (tpos[1] + s * bw * along[1] - d * up[1]) * uy
+                       for s in (-1, 1) for d in (-(cap + 0.35), 0.35))
+            slide = umax - (base1[0] * ux + base1[1] * uy) + 0.3
+            if slide > 0:
+                tpos = (tpos[0] - ux * slide, tpos[1] - uy * slide)
             canvas.iso_text(tpos, label, _SLOPE_FONT, along, up)
 
 
