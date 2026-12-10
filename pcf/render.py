@@ -2492,7 +2492,10 @@ def _render_document(
         bom_truncated=bom_truncated,
         cut_truncated=cut_truncated,
         warnings=warnings,
-        pages=(sheet_total or 1) + cont_pages,
+        # 本次调用的物理页数（图面页 1 + BOM 续页）——分页循环逐页调用时
+        # sheet_total 是全局总页数，并入 pages 会被 _merge_results 求和成
+        # total²（PSV12012 规划 3 页曾报 9 页）
+        pages=1 + cont_pages,
     )
 
 
@@ -3234,7 +3237,11 @@ def _eccentric_small_end_exit(
 
     if not reducer_is_eccentric(comp.type, comp.skey) or len(comp.end_points) < 2:
         return None
-    first, last = comp.end_points[0], comp.end_points[1]
+    # EP 顺序不定：按孔径排序出大端 first / 小端 last——PSV12012 有小端在
+    # EP0 的件，写死 EP0=大端曾直接 return None，偏心平移整条失效成同轴
+    eps = sorted(comp.end_points[:2],
+                 key=lambda e: e.bore or 0.0, reverse=True)
+    first, last = eps[0], eps[1]
     if not first.bore or not last.bore or first.bore <= last.bore:
         return None
     found = find_symbol_full(comp.skey or "")
@@ -3302,7 +3309,8 @@ def _eccentric_small_side_offsets(
     for idx, comp in enumerate(real):
         if id(comp) not in runs or len(comp.end_points) < 2:
             continue
-        last = comp.end_points[1]
+        e0, e1 = comp.end_points[0], comp.end_points[1]
+        last = e0 if (e0.bore or 0.0) <= (e1.bore or 0.0) else e1  # 小端
         exit_pt = _eccentric_small_end_exit(
             proj, comp, runs[id(comp)], proportional=proportional)
         if exit_pt is None:
@@ -3346,7 +3354,8 @@ def _continuation_eccentric_offsets(
     for comp in doc.real_components():
         if id(comp) not in runs or len(comp.end_points) < 2:
             continue
-        small = comp.end_points[1].xyz
+        e0, e1 = comp.end_points[0], comp.end_points[1]
+        small = (e0 if (e0.bore or 0.0) <= (e1.bore or 0.0) else e1).xyz
         matched = [point for point in points
                    if geometry.dist(point, small) <= tol]
         if not matched:
