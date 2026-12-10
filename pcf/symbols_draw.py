@@ -2055,7 +2055,7 @@ def _draw_slope_tags(canvas: _Canvas, projector: Projector,
     立高端时比例文字随短边落在离主管远的那一端；立低端后文字落近主管
     一侧），斜边自高端管侧落向低端外顶、指示下坡。文字用 iso_text
     斜切到「长边-短边」平面上，字高方向随短边，与三角一致；从短边沿
-    长边方向滑到斜边中点骑线、白底擦除压线段（用户定稿 2026-12-10）。
+    长边方向往外滑半底长，落在三角外近低端（用户定稿 2026-12-10）。
     """
     runs = _slope_tag_runs(comps)
     if not runs:
@@ -2100,14 +2100,14 @@ def _draw_slope_tags(canvas: _Canvas, projector: Projector,
             # 文字斜切到「管长边-短边」平面上（字高方向随短边，baseline 沿长边），
             # 不用纯旋转——纯旋转字高恒竖直，与短边方向不一致。
             along, up = _iso_text_frame((ux, uy), (vx, vy))
-            # 落位骑在斜边中点上（用户定稿 2026-12-10）：从短边沿长边方向
-            # （投影方向，u·3.5=半底长）滑动到三角中部，带中心正好落在斜
-            # 边中点（=底边中点沿短边方向外移 1.75mm），文字横跨斜边中段、
-            # 白底擦除压线段。不能垂直/侧向平移——那会盖掉整条短边或把
-            # 字挪到三角外。
+            # 落位（用户定稿 2026-12-10）：沿长边方向从短边「往外」滑半底
+            # 长 3.5mm——背离三角内部（往里滑会压到斜边上，已弃）。带中心
+            # 落在短边中点沿 -u 外移 3.5mm 处：文字在三角外近低端（近主管
+            # 侧）平行长边，短边两端各露一小段，字下压线段白底擦除。
             label = f"1:{n}"
             cap = _cap_height_mm(_SLOPE_FONT)
-            mid = (ox + vx * 1.75, oy + vy * 1.75)      # 斜边中点
+            mid = ((base1[0] + apex[0]) / 2 - ux * 3.5,
+                   (base1[1] + apex[1]) / 2 - uy * 3.5)
             tpos = (mid[0] - up[0] * cap / 2,
                     mid[1] - up[1] * cap / 2)
             canvas.iso_text(tpos, label, _SLOPE_FONT, along, up)
