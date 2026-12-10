@@ -3579,6 +3579,51 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
         children.setdefault(from_pt, []).append(pt)
         return True
 
+    def _place_tap_points(idx: int, comp: Component) -> None:
+        """主体骑点写位：END-POINT 之外的 CO-ORDS（嵌套 TAP-CONNECTION 导出）。
+
+        嵌套在管件记录里的 TAP-CONNECTION 把骑点坐标落进宿主的 CO-ORDS，
+        不在 END-POINT 里——图与摆位都不认识，挂在骑点上的分支组（焊点+
+        管线+MESSAGE）锚不到宿主、整组脱开另起原点（1000-HOR-10012 实
+        锤）。摆件后把骑点按世界投影分数插值到本体段（两端点已写 pos），
+        分支组经 anchor0 跨组共点锚接续摆并并入宿主包盒。常规件 CO-ORDS
+        为空；无 END-POINT 的伪组件 CO-ORDS 即接点（回退收进
+        connection_points，与端点重合被滤掉），均不受影响。
+        """
+        conn = [p.xyz for p in comp.connection_points()]
+        taps = [p.xyz for p in comp.co_ords
+                if all(geometry.dist(p.xyz, q) > tol for q in conn)]
+        if not taps:
+            return
+        keys = [q for q in (p.xyz for p in (*comp.connection_points(),
+                                            *comp.centre_points))
+                if q in pos]
+        for tp in taps:
+            if tp in pos or len(keys) < 2:
+                continue
+            best = None      # (垂距, 段端a, 段端b, 投影分数)
+            for ia, a in enumerate(keys):
+                for b in keys[ia + 1:]:
+                    lab = geometry.dist(a, b)
+                    if lab < 1e-6:
+                        continue
+                    w = (tp[0] - a[0], tp[1] - a[1], tp[2] - a[2])
+                    t = (w[0] * (b[0] - a[0]) + w[1] * (b[1] - a[1])
+                         + w[2] * (b[2] - a[2])) / (lab * lab)
+                    if not 0.0 <= t <= 1.0:
+                        continue      # 端外点不骑在段上
+                    foot = (a[0] + (b[0] - a[0]) * t,
+                            a[1] + (b[1] - a[1]) * t,
+                            a[2] + (b[2] - a[2]) * t)
+                    perp = geometry.dist(tp, foot)
+                    if perp <= tol and (best is None or perp < best[0]):
+                        best = (perp, a, b, t)
+            if best is not None:
+                _perp, a, b, t = best
+                ip = (pos[a][0] + (pos[b][0] - pos[a][0]) * t,
+                      pos[a][1] + (pos[b][1] - pos[a][1]) * t)
+                _write(idx, tp, ip, a)
+
     def _place(idx: int, comp: Component, s: Vec3, p_in: Vec2, din: Vec2,
                frontier: list[tuple[Vec3, Vec2]]) -> None:
         """从入口点 s（图面位置 p_in、来向 din）摆放一个管件。
@@ -3993,6 +4038,7 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
             pos[s] = (0.0, 0.0)
         frontier: list[tuple[Vec3, Vec2]] = []
         _place(start, comp, s, pos[s], din, frontier)
+        _place_tap_points(start, comp)
         # 起步件近端（s 侧）的邻件也要走链：frontier 只带远端出口，近端邻件落不到链
         # 上会各自另起组（盲法兰被甩出阀组）。行进方向取反（从 s 向组外走）。
         frontier.append((s, _v2_scale(din, -1.0)))
@@ -4037,6 +4083,7 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                         closures.append((entry, pt, (0.0, 0.0)))
                     nb_front: list[tuple[Vec3, Vec2]] = []
                     _place(j, real[j], entry, pos[entry], d, nb_front)
+                    _place_tap_points(j, real[j])
                     pending.extend((j, p2, d2) for p2, d2 in nb_front)
             else:
                 _o, pt, d, j, shared = deferred.popleft()
@@ -4048,6 +4095,7 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                     closures.append((shared, pt, (0.0, 0.0)))
                 nb_front = []
                 _place(j, real[j], shared, pos[shared], d, nb_front)
+                _place_tap_points(j, real[j])
                 pending.extend((j, p2, d2) for p2, d2 in nb_front)
         _absorb_closures()
         keys = [k for k in pos if k not in before]
