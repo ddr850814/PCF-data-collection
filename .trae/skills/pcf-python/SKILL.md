@@ -23,7 +23,7 @@ PCF → 单线轴测图（ISO）渲染器：`pcf/` 渲染引擎 + ttkbootstrap G
 
 1. vendor 源：`d:\Users\jiazheng100002\Desktop\新建文件夹 (2)\BSF.asc`（勿动源文件）
 2. 复制为 `symbols/ALIAS.asc`；`_prev_keys.json` 存符号全集基线，同步后对差集即新增清单，更新基线
-3. 跑全量回归确认零异常
+3. 回归仅在用户明确要求时跑（见下方流程规则）
 
 ## 打包 exe
 
@@ -33,7 +33,11 @@ py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 
 - onefile → `dist/PCF收集器.exe`；symbols/ 目录、ttkbootstrap 全量已随 spec 打入；pymupdf/fitz 显式排除
 - 版本号在 `version_info.py`（当前 1.0.0.0，升级时同步四处 filevers/prodvers/FileVersion/ProductVersion）
-- 打包前先跑全量回归
+
+## 流程规则（用户定稿 2026-12-10）
+
+- **全量回归与 git push 仅在用户明确要求时执行**——平时改完直接提交 + 按需打包 exe，不等回归、不主动推远端
+- 冒烟/小样本自测（确认编译与改动本身没炸）不受此限，但别自行扩大到 524 全量
 
 ## 提交规范
 
