@@ -208,8 +208,12 @@ def _classify_type(component_type: str) -> str:
         return "BOLT"
     if t in ("SUPPORT", "REINFORCEMENT-PAD", "PENETRATION-PLATE"):
         return "SUPPORT"
-    if t.startswith("INSTRUMENT") or t.startswith("MISC-COMPONENT"):
+    if t.startswith("INSTRUMENT"):
         return "INSTRUMENT"
+    # MISC-COMPONENT 与 INSTRUMENT 是平行的 PCF 记录类型，独立成类；
+    # 符号绘制/尺寸挂载按几何走同一分支，仅仪表位号圈不再标到散件上。
+    if t.startswith("MISC-COMPONENT"):
+        return "MISC"
     if t.startswith("FILTER") or t.startswith("TRAP"):
         return "FILTER"
     if t == "CAP":
@@ -337,7 +341,7 @@ def is_annotation_symbol(component_type: str, description: str | None = None,
     """A record that is a drawing symbol rather than a piece of material.
 
     Exporters emit flow/slope arrows as MISC-COMPONENT records: one repeated
-    point, zero weight, classify as INSTRUMENT -- they drew nothing (both ends
+    point, zero weight, classify as MISC -- they drew nothing (both ends
     the same point) yet earned a BOM row and balloon apiece. Matched on the
     description ("6 inch pipe slope arrow" -- no real material is named that);
     the SKEY (CHPL) alone is not specific enough. Pass the *resolved* description

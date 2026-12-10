@@ -499,7 +499,7 @@ def _off_line(leg: _Leg, point: Vec3) -> tuple[float, float]:
 # On a normal spool this adds nothing, because a flange or valve welded into
 # a run is collinear with the pipe beside it and merges into its leg.
 _LEG_CLASSES = {"PIPE", "FLANGE", "VALVE", "REDUCER", "CAP", "COUPLING",
-                "TEE", "INSTRUMENT", "FILTER"}
+                "TEE", "INSTRUMENT", "MISC", "FILTER"}
 
 
 def _leg_segments(comp: Component) -> list[tuple[Vec3, Vec3]]:
@@ -698,7 +698,7 @@ def infer_dimensions(doc: PcfDocument) -> list[Dimension]:
     # 同款接触判定，但骑挂方限定流路挂件）。管架（SUPPORT）不算：共管廊
     # 双管的支架点会同时落在两条邻线管轴上，并组会把两条独立管线熔成一
     # 组、门失效；弯头/阀等走管件落在他线管轴上同样只是共走廊巧合。
-    _attach_cls = {"OLET", "INSTRUMENT"}
+    _attach_cls = {"OLET", "INSTRUMENT", "MISC"}
 
     def _axis_attach(rider: int, host: int) -> bool:
         if classify(comps[host].type, comps[host].skey) != "PIPE":

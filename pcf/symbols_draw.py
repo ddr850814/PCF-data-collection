@@ -531,7 +531,7 @@ def _symbol_face_offsets(proj: "Projector", doc: PcfDocument,
     for comp in real:
         cls = classify(comp.type, comp.skey)
         if cls not in ("VALVE", "FLANGE", "REDUCER", "COUPLING", "FILTER",
-                       "INSTRUMENT", "MULTIPORT"):
+                       "INSTRUMENT", "MISC", "MULTIPORT"):
             continue
         if len(comp.end_points) < 2:
             continue
@@ -911,7 +911,7 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
     # 不走 SKEY 符号——符号 X 轴仿射对齐在偏心件上靠下游平移补偿，与
     # "忠实坐标"语义冲突；SAFETY-DISC（sym_first）无手绘等价物仍走符号库。
     if (cls in ("VALVE", "FLANGE", "ELBOW", "REDUCER", "COUPLING", "FILTER",
-                "INSTRUMENT", "MULTIPORT", "OLET") or sym_first) \
+                "INSTRUMENT", "MISC", "MULTIPORT", "OLET") or sym_first) \
             and not skip_sym and len(eps) >= 2 \
             and (sym_first or not proj.proportional):
         ep3 = comp.end_points
@@ -1003,7 +1003,7 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
         # 统一按两个客观信号：skey 有柄配对（_OP_PAIRS）且 PCF 给了
         # SPINDLE-DIRECTION 字段——缺字段不画柄、不回退默认方向，普通阀
         # 与直通型仪表同规则。
-        angle_inst = cls == "INSTRUMENT" and bool(cps) and len(eps) >= 2
+        angle_inst = cls in ("INSTRUMENT", "MISC") and bool(cps) and len(eps) >= 2
         if cls == "VALVE" or angle_inst:
             # 阀柄：映射表查柄 skey，SPINDLE-DIRECTION 投影成页面方向。第二线
             # （手轮横杆）取轮盘平面内"管轴"的投影——阀杆垂直于管线，管轴天然
@@ -1495,7 +1495,7 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
             _draw_support_symbol(canvas, at, comp, proj, doc)
             return at
 
-    elif cls in ("INSTRUMENT", "FILTER", "MULTIPORT"):
+    elif cls in ("INSTRUMENT", "MISC", "FILTER", "MULTIPORT"):
         anchor = None
         if len(eps) >= 2:
             _draw_box_on_axis(canvas, proj, eps[0], eps[1], bore_in,
