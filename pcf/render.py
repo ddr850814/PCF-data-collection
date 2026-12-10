@@ -3788,8 +3788,10 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                 每段两种操作：延长（沿段轴正放）或缩短（反向收），容量
                 按段类型：直管延到 400 / 缩到余 3；弯头三通腿当短管
                 ±腿长；其余符号 1/4 段长微调。每轮取投影最大的操作吃
-                min(投影, 容量)，吃满（remain < 0.4）才落盘返回 True；
-                吃不满不落盘返回 False，交下一级兜底。落盘按
+                min(投影, 容量)，容量随吃递减、未耗尽可复用（等轴测两
+                轴互成 60°，单方向吃分量会再引入正交残差、需回头续吃，
+                一次性移除操作会饿死），吃满（remain < 0.4）才落盘返回
+                True；吃不满不落盘返回 False，交下一级兜底。落盘按
                 w(j) = target - Σ_{k<j} Δ_k 逐区间平移：段 j 净伸缩恰为
                 Δ_j、root 端位移恰为 target，stop（分叉点）不动，臂外
                 侧枝随挂点刚性跟随。
@@ -3798,11 +3800,14 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                 if stop is not None and stop in pts:
                     pts = pts[:pts.index(stop) + 1]
                 if len(pts) < 2:
+                    _chain_debug.append(f"arm fail: short arm root={root}")
                     return False
-                pool: list[tuple[int, tuple[float, float], float]] = []
+                pool: list[list] = []
                 for i in range(len(pts) - 1):
                     pq, pi = pts[i], pts[i + 1]
                     if pi not in pos or pq not in pos:
+                        _chain_debug.append(
+                            f"arm fail: pt missing root={root}")
                         return False
                     seg = _v2_sub(pos[pq], pos[pi])
                     n = _v2_len(seg)
@@ -3830,24 +3835,41 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                         cap_x, cap_s = 400.0, 0.0
                     else:
                         cap_x = cap_s = 0.25 * n
-                    pool.append((i, (d[0], d[1]), cap_x))
-                    pool.append((i, (-d[0], -d[1]), cap_s))
+                    pool.append([i, (d[0], d[1]), cap_x])
+                    pool.append([i, (-d[0], -d[1]), cap_s])
                 picked: dict[int, tuple[float, float]] = {}
                 remain = target
+                # 容量随吃递减、未耗尽可复用（原一次性移除操作会饿死：
+                # 等轴测两轴互成 60°，沿 x 轴吃分量会再引入竖向残差、
+                # 回头想再吃竖向容量时该操作已被移除——14003 双臂分别
+                # 停在 1.3/0.67mm 上够不到 0.4 门槛，被迫 box-shift 整
+                # 组刚性平移把闭环撕开）。每轮仍取投影最大的操作。
+                rounds = 0
                 while _v2_len(remain) >= 0.4:
+                    rounds += 1
+                    if rounds > 400:
+                        _chain_debug.append(
+                            f"arm fail: rounds root={root}")
+                        return False
                     best, best_p = None, 0.05
                     for op in pool:
                         proj = remain[0] * op[1][0] + remain[1] * op[1][1]
                         if proj > best_p:
                             best, best_p = op, proj
                     if best is None:
+                        _chain_debug.append(
+                            f"arm fail: no capacity root={root} "
+                            f"target=({target[0]:.1f},{target[1]:.1f}) "
+                            f"arm_len={len(pts)}")
                         return False
                     i, u, cap = best
                     take = min(best_p, cap)
                     step = (u[0] * take, u[1] * take)
                     picked[i] = _v2_add(picked.get(i, (0.0, 0.0)), step)
                     remain = _v2_sub(remain, step)
-                    pool.remove(best)
+                    best[2] = cap - take
+                    if best[2] <= 1e-9:
+                        pool.remove(best)
                 arm = set(pts[:-1])
                 moved = set(arm)
                 acc = (0.0, 0.0)
