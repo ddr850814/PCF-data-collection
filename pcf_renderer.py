@@ -193,12 +193,12 @@ def _render_write_all(doc, options, pdf_path: Path, csv_encoding: str):
 
 
 def collect_pcf_files(paths) -> list[Path]:
-    """展开文件/目录参数为排序后的 .pcf 文件列表"""
+    """展开文件/目录参数为排序后的 .pcf 文件列表（目录递归子目录）"""
     out = []
     for arg in paths:
         path = Path(arg)
         if path.is_dir():
-            out.extend(sorted(path.glob("*.pcf")))
+            out.extend(sorted(path.rglob("*.pcf")))
         elif path.is_file():
             out.append(path)
         else:
@@ -216,12 +216,20 @@ _SET_CACHE_MAX = 4   # 最多同时保留几个目录的整套数据
 
 
 def _folder_stamp(folder: str) -> tuple:
-    """目录内全部 .pcf 的（文件名, mtime）指纹，任一变动即缓存失效。"""
+    """目录树内全部 .pcf 的（相对路径, mtime）指纹，任一变动即缓存失效。"""
     try:
-        return tuple(sorted(
-            (e.name, e.stat().st_mtime_ns)
-            for e in os.scandir(folder)
-            if e.name.lower().endswith(".pcf") and e.is_file()))
+        entries = []
+        for root, _, names in os.walk(folder):
+            for name in names:
+                if not name.lower().endswith(".pcf"):
+                    continue
+                p = os.path.join(root, name)
+                try:
+                    entries.append((os.path.relpath(p, folder),
+                                    os.stat(p).st_mtime_ns))
+                except OSError:
+                    pass
+        return tuple(sorted(entries))
     except OSError:
         return ()
 
@@ -232,8 +240,8 @@ def render_set(pcf_path, encoding="auto"):
     预览只画单条管线，但 SEE ISO/SHT/坐标续接标注与分图幻影件必须
     拿到邻图文档才能解析绘制（同 render_pcf_files 的批量路径）。按
     目录把整套文档与续接表缓存起来，首次点击加载全套、之后即时复
-    用；目录内任一 .pcf 变动自动重建。预览在 GUI 后台线程触发，用
-    锁保证只建一份。
+    用；目录树（含子目录，与 GUI 递归扫描一致）内任一 .pcf 变动自动
+    重建。预览在 GUI 后台线程触发，用锁保证只建一份。
     """
     folder = os.path.dirname(os.path.abspath(str(pcf_path)))
     stamp = _folder_stamp(folder)
@@ -265,49 +273,6 @@ def render_set(pcf_path, encoding="auto"):
     return docs, cont_map
 
 
-def render_preview_bytes(pcf_path, north_axis=None, quadrant=None, paper=None,
-                         to_scale=False, nts_min_mm=None, nts_max_mm=None,
-                         skew_deg=None, encoding="auto"):
-    """实时预览：渲染单条管线的纯图面（无图框/标题栏/材料表），返回 PDF 字节。
-
-    供 GUI 管线清单点击时后台调用，不出文件、不带图纸家具。
-    """
-    from pcf import RenderOptions, load, render_pdf as _render_pdf
-
-    options = RenderOptions(preview=True)
-    if north_axis:
-        options.north_axis = north_axis
-    if quadrant:
-        options.quadrant = quadrant
-    if paper:
-        options.paper = paper
-    options.not_to_scale = not to_scale
-    if nts_min_mm is not None:
-        options.nts_min_mm = float(nts_min_mm)
-    if nts_max_mm is not None:
-        options.nts_max_mm = float(nts_max_mm)
-    if skew_deg is not None:
-        options.skew_deg = float(skew_deg)
-
-    docs, cont_map = render_set(pcf_path, encoding=encoding)
-    stem = Path(pcf_path).stem
-    doc = docs.get(stem) or load(pcf_path, encoding=encoding)
-    options.continuations = cont_map.get(stem, [])
-    options.neighbour_docs = docs
-    import tempfile
-    fd, tmp = tempfile.mkstemp(suffix=".pdf")
-    os.close(fd)
-    try:
-        _render_pdf(doc, tmp, options)
-        with open(tmp, "rb") as f:
-            return f.read()
-    finally:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-
-
 def render_preview_scene(pcf_path, north_axis=None, quadrant=None, paper=None,
                          to_scale=False, nts_min_mm=None, nts_max_mm=None,
                          skew_deg=None, encoding="auto",
@@ -315,9 +280,8 @@ def render_preview_scene(pcf_path, north_axis=None, quadrant=None, paper=None,
                          weld_number_overrides=None):
     """实时预览（全矢量）：渲染单条管线的纯图面，返回 (SceneModel, RenderResult)。
 
-    与 render_preview_bytes 同参数体系，但走矢量场景后端——不经临时
-    PDF/PyMuPDF 栅格化，GUI 主线程直接回放 SceneModel；RenderResult
-    携带焊点页坐标等元数据。
+    走矢量场景后端——不经临时 PDF/PyMuPDF 栅格化，GUI 主线程直接回
+    放 SceneModel；RenderResult 携带焊点页坐标等元数据。
     """
     from pcf import RenderOptions, load, render_scene
 
@@ -632,7 +596,7 @@ def _pipeline_colors(doc) -> dict:
 
 
 def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
-                      paper=None, project="", job="", revision=None,
+                      project="", job="", revision=None,
                       notes=None, properties=None, to_scale=False,
                       spool_key=None, detect_ffw=False,
                       nts_min_mm=None, nts_max_mm=None, skew_deg=None,
@@ -647,8 +611,7 @@ def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
     焊点编号全系统连续。只出 PDF，不写 CSV/sidecar。
     """
     # 合并总图固定 A1 横向（用户定稿 2026-12）：系统图幅面不走出图设置——
-    # 多线大图的图例栏/图框/标题栏版式按 A1 定版，参数传入值一律覆盖。
-    paper = "a1"
+    # 多线大图的图例栏/图框/标题栏版式按 A1 定版，不设 paper 形参。
     report = progress_cb or (lambda *a: None)
     merged, files, merge_result = _build_merged_document(
         entries, encoding=encoding, progress_cb=report)
@@ -667,7 +630,7 @@ def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
 
     common = dict(
         out_dir=str(out.resolve()), north_axis=north_axis, quadrant=quadrant,
-        paper=paper, project=project, job=job, revision=revision, notes=notes,
+        paper="a1", project=project, job=job, revision=revision, notes=notes,
         properties=properties, to_scale=to_scale, spool_key=spool_key,
         detect_ffw=detect_ffw, nts_min_mm=nts_min_mm,
         nts_max_mm=nts_max_mm, skew_deg=skew_deg,
@@ -707,7 +670,7 @@ def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
     }
 
 
-def render_merged_scene(entries, north_axis=None, quadrant=None, paper=None,
+def render_merged_scene(entries, north_axis=None, quadrant=None,
                         to_scale=False, nts_min_mm=None, nts_max_mm=None,
                         skew_deg=None, encoding="auto",
                         weld_number_overrides=None):
@@ -720,7 +683,6 @@ def render_merged_scene(entries, north_axis=None, quadrant=None, paper=None,
     from pcf import RenderOptions, render_scene
 
     # 合并总图固定 A1 横向（与 render_merged_pdf 同一定稿）：不走出图设置
-    paper = "a1"
     merged, _files, _merge_result = _build_merged_document(entries, encoding)
     stem = _merged_sheet_name(_files)
     try:
@@ -733,8 +695,8 @@ def render_merged_scene(entries, north_axis=None, quadrant=None, paper=None,
         options.north_axis = north_axis
     if quadrant:
         options.quadrant = quadrant
-    if paper:
-        options.paper = paper
+    # 合并总图固定 A1（同 render_merged_pdf 定稿）
+    options.paper = "a1"
     options.not_to_scale = not to_scale
     if nts_min_mm is not None:
         options.nts_min_mm = float(nts_min_mm)

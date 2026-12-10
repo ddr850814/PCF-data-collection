@@ -941,7 +941,7 @@ class PcfApp:
             ys = [p[1] for p in item.pts]
             x, y = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
         else:
-            x, y = item.pts[0]
+            return None    # 无几何图元没有视觉中心（防御，实际 weld 都有）
         return x * k + ox, y * k + oy
 
     def _draw_weld_marks(self, c, k, ox, oy):
@@ -956,7 +956,10 @@ class PcfApp:
         for _, item in self._weld_items:
             if item.tags[2] not in ov:
                 continue
-            x, y = self._weld_anchor_px(item, k, ox, oy)
+            anchor = self._weld_anchor_px(item, k, ox, oy)
+            if anchor is None:
+                continue
+            x, y = anchor
             r = 3.5
             c.create_oval(x - r, y - r, x + r, y + r,
                           outline="#d35400", width=1.4, tags=("weldmark",))
@@ -1330,7 +1333,6 @@ class PcfApp:
         if item.tags and item.tags[0] == "weld":
             self._edit_weld_number(item.tags)      # 单击焊点：改号对话框
             return
-        print(f"[预览] kind={item.kind} tags={item.tags} text={item.text!r}")
         if item.tags:
             self.status_var.set(f"选中：{item.tags[0]} {item.tags[1]}")
 
@@ -1891,13 +1893,13 @@ class PcfApp:
         weld_snapshot = {k: dict(v) for k, v in self._weld_overrides.items()}
         thread = threading.Thread(
             target=self._render_merged_worker,
-            args=(folder, entries, s["north"], s["quadrant"], s["paper"],
+            args=(folder, entries, s["north"], s["quadrant"],
                   s["to_scale"], s["nts_min"], s["nts_max"], s["skew"],
                   s.get("encoding", "auto"), weld_snapshot,
                   s.get("bom_ratios"), s.get("cut_ratios")), daemon=True)
         thread.start()
 
-    def _render_merged_worker(self, folder, paths, north, quadrant, paper,
+    def _render_merged_worker(self, folder, paths, north, quadrant,
                               to_scale, nts_min, nts_max, skew,
                               encoding="auto", weld_overrides=None,
                               bom_ratios=None, cut_ratios=None):
@@ -1912,7 +1914,7 @@ class PcfApp:
             out_dir = os.path.join(folder, "drawings")
             summary = pcf_renderer.render_merged_pdf(
                 [(p, None) for p in paths], out_dir, north_axis=north,
-                quadrant=quadrant, paper=paper, to_scale=to_scale,
+                quadrant=quadrant, to_scale=to_scale,
                 nts_min_mm=nts_min, nts_max_mm=nts_max, skew_deg=skew,
                 encoding=encoding, bom_col_ratios=bom_ratios,
                 cut_col_ratios=cut_ratios,
@@ -1943,7 +1945,7 @@ class PcfApp:
                 if token == getattr(self, "_preview_token", 0) and messagebox.askyesno(
                         "合并预览", "是否在左侧查看合并总图？\n（需要再渲染一次，稍候）",
                         parent=self.root):
-                    self._start_merged_preview(paths, north, quadrant, paper, to_scale,
+                    self._start_merged_preview(paths, north, quadrant, to_scale,
                                                nts_min, nts_max, skew, encoding,
                                                weld_overrides, token)
             self._post(done)
@@ -1958,7 +1960,7 @@ class PcfApp:
         finally:
             self._render_lock.release()
 
-    def _start_merged_preview(self, paths, north, quadrant, paper, to_scale,
+    def _start_merged_preview(self, paths, north, quadrant, to_scale,
                               nts_min, nts_max, skew, encoding, weld_overrides, token):
         """合并 PDF 完成后的按需预览：重新走一遍合并+场景渲染（后台）。
 
@@ -1966,7 +1968,7 @@ class PcfApp:
         重渲染（象限取 _preview_quadrant 覆盖值，见 _rerender_preview）。"""
         if not self._render_lock.acquire(blocking=False):
             return
-        self._merged_preview_last = (paths, north, quadrant, paper, to_scale,
+        self._merged_preview_last = (paths, north, quadrant, to_scale,
                                      nts_min, nts_max, skew, encoding,
                                      weld_overrides)
         self.status_var.set("正在生成合并预览…")
@@ -1977,7 +1979,7 @@ class PcfApp:
                 scene, result = pcf_renderer.render_merged_scene(
                     [(p, None) for p in paths], north_axis=north,
                     quadrant=(self._preview_quadrant or quadrant),
-                    paper=paper, to_scale=to_scale,
+                    to_scale=to_scale,
                     nts_min_mm=nts_min, nts_max_mm=nts_max, skew_deg=skew,
                     encoding=encoding, weld_number_overrides=weld_overrides)
 
