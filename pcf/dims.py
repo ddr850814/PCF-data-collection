@@ -798,8 +798,17 @@ def infer_dimensions(doc: PcfDocument) -> list[Dimension]:
                                 0, (tb, _Landmark(big, name_lg, RANK_FACE)))
                         nxt.append(right)
                 subs = nxt
+            # 跨本体区间的对不配：ts>tb（小端垂足在大端垂足下游）时
+            # left/right 区间重叠，切分防不住「从大端垂足一路配过本体、
+            # 接上端面外的邻档」（15077：RED LG 直配法兰垫片面 93.5，
+            # 叠在 89 本体档上）。放行 {t1,t2}=={lo,hi}——那正是量本体
+            # 两垂足的注入档，与本体独立档同 id 去重、链靠它保持连续。
+            body_spans = [(min(ts, tb), max(ts, tb)) for ts, tb, *_ in cuts]
             for sub in subs:
                 for (_t1, lm1), (_t2, lm2) in zip(sub, sub[1:]):
+                    if any(_t1 < hi and _t2 > lo and {_t1, _t2} != {lo, hi}
+                           for lo, hi in body_spans):
+                        continue
                     if frozenset((tuple(round(v, 3) for v in lm1.point),
                                   tuple(round(v, 3) for v in lm2.point))) in ecc_ends:
                         continue
