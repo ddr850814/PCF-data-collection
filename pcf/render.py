@@ -770,6 +770,27 @@ def _v2_mid(a: Vec2, b: Vec2) -> Vec2:
     return ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
 
 
+def _rider_mid(cos: list[Vec2], eps: list[Vec2]) -> Vec2 | None:
+    """骑管符号（管架/流向箭头）绘制锚点。
+
+    链式布局占链长后两端点在图面拉开（管架 6mm 空档、流向箭头双端件
+    默认占位），符号取最远端点对的中点放进空档正中；物理投影模式两端
+    重合（<0.5mm），退回旧锚点（co_ords 优先）保持零变化。
+    """
+    pts = [p for p in (*cos, *eps)]
+    if not pts:
+        return None
+    best: tuple[float, Vec2, Vec2] | None = None
+    for i in range(len(pts)):
+        for j in range(i + 1, len(pts)):
+            d = _v2_len(_v2_sub(pts[j], pts[i]))
+            if best is None or d > best[0]:
+                best = (d, pts[i], pts[j])
+    if best is not None and best[0] > 0.5:
+        return _v2_mid(best[1], best[2])
+    return cos[0] if cos else pts[0]
+
+
 def _cap_height_mm(font_pts: float) -> float:
     """Helvetica digit cap-height in mm (pt -> mm is 0.3528)."""
     return font_pts * 0.3528 * 0.72
@@ -2040,6 +2061,9 @@ def _render_document(
                                 apply_offset=(not ecc) or getattr(
                                     projector, "offset_nearest", False)),
                  id(comp)))
+    # 骑管撑长表已随链式布局消费完毕：清掉防跨图 id 复用误命中
+    # （_RIDER_EDGE 键为模型坐标，残留永不误命中，留给绘制锚点查询）
+    _RIDER_EXTRA.clear()
     olet_header_pts = _olet_header_points(doc)
     olet_branch_conn = _olet_branch_connected(doc)
     flange_bar_mm = max(1.0, options.flange_bar_mm)
@@ -3412,6 +3436,7 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
         return None
     tol = geometry.model_tolerance(doc)
     graph = geometry.ConnectivityGraph(real, tol)
+    _plan_rider_support(real, tol)
 
     def _page(p: Vec3) -> Vec2:
         return proj.page(p, apply_offset=False)
@@ -3523,14 +3548,18 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
             if exact:
                 far = max(exact, key=lambda c: geometry.dist(s, c))
                 d = _pdir(s, far) or din
+                # 骑管撑长计入需求长度（用户定稿：撑长目的就是占真实链长，
+                # 分页测量遍同样计入——放不下就随正常装箱拆页）
                 _write(idx, far, _v2_add(p_in, _v2_scale(
-                    d, _chain_pipe_len(geometry.dist(s, far), pipe_scale))), s)
+                    d, _chain_pipe_len(geometry.dist(s, far), pipe_scale)
+                    + _RIDER_EXTRA.get(id(comp), 0.0))), s)
             return
         if cls == "PIPE" and others:
             far = max(others, key=lambda c: geometry.dist(s, c))
             d = _pdir(s, far) or din
             req = _v2_add(p_in, _v2_scale(
-                d, _chain_pipe_len(geometry.dist(s, far), pipe_scale)))
+                d, _chain_pipe_len(geometry.dist(s, far), pipe_scale)
+                + _RIDER_EXTRA.get(id(comp), 0.0)))
             if _write(idx, far, req, s):
                 frontier.append((far, d))
             else:
@@ -3602,7 +3631,24 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                     frontier.append((c, d))
                 else:
                     closures.append((c, c3, _v2_sub(req, pos[c3])))
-        elif cls in ("WELD", "BOLT", "MESSAGE", "SUPPORT"):
+        elif cls == "SUPPORT":
+            # 管架占一档链长（示意模式撑开直管给符号腾位，防压邻件/放不下；
+            # 比例投影不经链式布局）。远端沿来向摆出空档，链从空档远端继续；
+            # 已落位（环闭合）则注册闭合量刚性拉齐。
+            if not others:
+                return
+            far = max(others, key=lambda c: geometry.dist(s, c))
+            d = din if _v2_len(din) > 1e-6 else (_pdir(s, far) or din)
+            req = _v2_add(p_in, _v2_scale(d, _SUPPORT_CHAIN_MM))
+            if _write(idx, far, req, s):
+                frontier.append((far, d))
+            else:
+                closures.append((far, s, _v2_sub(req, p_in)))
+            for c in others:
+                if c is not far and not _write(idx, c, p_in, s) and \
+                        _v2_len(_v2_sub(pos[c], p_in)) > 0.4:
+                    closures.append((c, s, (0.0, 0.0)))
+        elif cls in ("WELD", "BOLT", "MESSAGE"):
             # 点件：直通，其余接点吸附在同一位置
             for c in others:
                 if not _write(idx, c, p_in, s) and \
@@ -4826,7 +4872,7 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
     # 流向箭头（SKEY=FLOW）：优先用符号库官方符号，无符号时回退实心小三角；
     # 沿管道流向定向（FLOW=2 反向），图面符号不进 BOM/气球
     if comp.type.upper().replace("_", "-").startswith("FLOW-ARROW"):
-        at = cos[0] if cos else (eps[0] if eps else None)
+        at = _rider_edge_anchor(comp, proj) or _rider_mid(cos, eps)
         if at is not None and proj is not None and doc is not None:
             run = _nearest_pipe_run_dir(proj, doc, at)
             if run is not None:
@@ -5138,7 +5184,7 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
             return mid
 
     elif cls == "SUPPORT":
-        at = cos[0] if cos else (eps[0] if eps else None)
+        at = _rider_edge_anchor(comp, proj) or _rider_mid(cos, eps)
         if at is not None:
             _draw_support_symbol(canvas, at, comp, proj, doc)
             return at
@@ -5409,6 +5455,81 @@ _FLANGE_WELDS: list[Vec2] = []
 _NONPIPE_PAGE_PTS: list[tuple[Vec2, int]] = []
 
 _SCHEMATIC_LEG_MM = 6.75  # 弯头/三通腿外延目标（page mm，×1.5 管线放大）
+
+# 管架链式占位链长（page mm）：示意模式两端 END-POINT 的骑管管架把两端
+# 管口沿来向各自撑开一档空档给符号落位，防压弯头/阀符号或挤进短管；
+# 比例/物理投影不经链式布局不受影响。取值与流向箭头默认占位一致。
+_SUPPORT_CHAIN_MM = 6.0
+
+# 骑管孤岛件（管架/流向箭头）链式撑长：语料实测两类件是单点 CO-ORDS
+# 孤岛——骑在管线中部（垂距 0mm）但与管线不共点（最近管端上百 mm），
+# 不进链式邻接图。改为链式布局前扫描骑管件，把所在直管的图面需求长度
+# 撑长 _RIDER_EXTRA_MM（管线连续画满撑长段，符号落在撑长边 t 比例处）：
+# 短管上符号有落位空间、不再与邻符号挤压；横跨/闭环场景由直管弹性自然
+# 吸收。仅示意模式生效（链式只在示意路径调用）；每张图链式开头重置。
+_RIDER_EXTRA_MM = 6.0
+_RIDER_EXTRA: dict[int, float] = {}   # id(pipe 组件) → 撑长量 (page mm)
+# id(骑管组件) → (管端点 s, f, 沿线比例 t)：绘制锚点 = proj.page 两端插值，
+# 键用模型骑点坐标（跨图 id 复用安全），比例模式残留键永不命中。
+_RIDER_EDGE: dict[Vec3, tuple[Vec3, Vec3, float]] = {}
+
+
+def _plan_rider_support(real: list[Component], tol: float) -> None:
+    """扫描骑管孤岛件并登记所在直管的撑长量与锚点边（模型空间匹配）。
+
+    _chain_layout 开头调用；清空后重建两张表，非链式路径（比例/物理
+    投影）不调用，残留键因模型坐标不撞而安全失效。
+    """
+    _RIDER_EXTRA.clear()
+    _RIDER_EDGE.clear()
+    riders = []
+    for comp in real:
+        cls = classify(comp.type, comp.skey)
+        if cls == "SUPPORT" or (comp.type or "").upper().replace(
+                "_", "-").startswith("FLOW-ARROW"):
+            pts = ([p.xyz for p in comp.connection_points()]
+                   or [p.xyz for p in comp.co_ords])
+            if pts:
+                riders.append((comp, pts[0]))
+    if not riders:
+        return
+    pipes = [c for c in real
+             if classify(c.type, c.skey) == "PIPE" and len(c.end_points) >= 2]
+    for comp, q in riders:
+        best = None   # (垂距, 沿线比例 t, 管组件)
+        for pc in pipes:
+            s3 = pc.end_points[0].xyz
+            f3 = pc.end_points[1].xyz
+            w = (f3[0] - s3[0], f3[1] - s3[1], f3[2] - s3[2])
+            l2 = w[0] * w[0] + w[1] * w[1] + w[2] * w[2]
+            if l2 < 1e-9:
+                continue
+            t = ((q[0] - s3[0]) * w[0] + (q[1] - s3[1]) * w[1]
+                 + (q[2] - s3[2]) * w[2]) / l2
+            if t < 0.0 or t > 1.0:
+                continue
+            foot = (s3[0] + w[0] * t, s3[1] + w[1] * t, s3[2] + w[2] * t)
+            d = geometry.dist(q, foot)
+            if d <= tol and (best is None or d < best[0]):
+                best = (d, t, pc)
+        if best is None or q in _RIDER_EDGE:
+            continue   # 不骑管：照旧画在投影点；共点骑件对只算一次撑长
+        _d, t, pc = best
+        _RIDER_EXTRA[id(pc)] = _RIDER_EXTRA.get(id(pc), 0.0) + _RIDER_EXTRA_MM
+        _RIDER_EDGE[q] = (pc.end_points[0].xyz, pc.end_points[1].xyz, t)
+
+
+def _rider_edge_anchor(comp: Component, projector: "Projector") -> Vec2 | None:
+    """骑管件锚点：所在直管两端页位按 t 插值（撑长后自然落位线中部）。"""
+    pts = ([p.xyz for p in comp.connection_points()]
+           or [p.xyz for p in comp.co_ords])
+    edge = _RIDER_EDGE.get(pts[0]) if pts else None
+    if edge is None:
+        return None
+    a = projector.page(edge[0])
+    b = projector.page(edge[1])
+    t = edge[2]
+    return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
 
 
 def _growth_room(p: Vec2, direction: Vec2, own_id: int | None = None) -> float:
