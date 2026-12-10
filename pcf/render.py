@@ -4666,6 +4666,13 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                 _FLANGE_WELDS.append(sp1)
         axis_override = None
         if cls == "REDUCER":
+            # 符号库 RE** 大端面画在 START、小端在 EXIT：端点序与孔径序不
+            # 一致时先交换端序——PSV12012 有小端在 EP0 的件，不交换会把大
+            # 端面锚在小端页位（梯形倒画、小端面悬空），且下方 bore_ratio/
+            # ecc_dir 块按 EP0=大端写死被整体跳过，平侧定向随之失效
+            if reducer_is_eccentric(comp.type, comp.skey) and len(ep3) >= 2 \
+                    and 0.0 < (ep3[0].bore or 0.0) < (ep3[1].bore or 0.0):
+                sp0, sp1 = sp1, sp0
             # 偏心大小头：管轴取主管走向（reducer_runs，两端同轴导出场合），
             # 符号 X→管轴、偏心量按符号 Y 保留——沿 p0→p1 对角线对齐会扭斜端面
             run = (reducer_runs or {}).get(id(comp))
@@ -4675,7 +4682,7 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                 ln = _v2_len(_v2_sub(b3, a3))
                 if ln > 1e-9:
                     ax = ((b3[0] - a3[0]) / ln, (b3[1] - a3[1]) / ln)
-                    diff0 = _v2_sub(eps[1], eps[0])
+                    diff0 = _v2_sub(sp1, sp0)
                     if ax[0] * diff0[0] + ax[1] * diff0[1] < 0:
                         ax = (-ax[0], -ax[1])
                     axis_override = ax
@@ -4683,12 +4690,16 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
         ecc_dir = None
         if cls == "REDUCER" and reducer_is_eccentric(comp.type, comp.skey):
             bore0, bore1 = ep3[0].bore, ep3[1].bore
-            if bore0 and bore1 and bore0 > bore1:
-                bore_ratio = bore1 / bore0
+            if bore0 and bore1 and bore0 != bore1:
+                # EP 顺序不定：按孔径取大端/小端（与 _eccentric_small_end_exit
+                # 同规则），符号出口与管线平移才落在同一点
+                big_ep, small_ep = ((ep3[0], ep3[1]) if bore0 > bore1
+                                    else (ep3[1], ep3[0]))
+                bore_ratio = small_ep.bore / big_ep.bore
                 # 模型偏心方向（顶平/底平）投影到图面，供符号定向镜像
                 run0 = (reducer_runs or {}).get(id(comp))
-                flat3 = _reducer_flat_offset(comp, ep3[0], ep3[-1], run0)
-                c3 = ep3[0].xyz
+                flat3 = _reducer_flat_offset(comp, big_ep, small_ep, run0)
+                c3 = big_ep.xyz
                 d3 = tuple(c3[i] + flat3[i] for i in range(3))
                 pa = proj.page(c3, apply_offset=False)
                 pb = proj.page(d3, apply_offset=False)
