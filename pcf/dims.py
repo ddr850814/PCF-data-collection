@@ -643,6 +643,8 @@ def infer_dimensions(doc: PcfDocument) -> list[Dimension]:
     # 端腿取决于腿合并顺序，与独立档 big→far 端点不重合、id 去不上，
     # 同一变径标两次（39003 的两个 140）。链上成对跳过，偏心一律走独立档。
     ecc_ends: set[frozenset] = set()
+    # (small, big, name_sm, name_lg)：链配对的偏心分档屏障用（见链走查）
+    ecc_pairs: list[tuple[Vec3, Vec3, str, str]] = []
     for comp in comps:
         if classify(comp.type, comp.skey) != "REDUCER" \
                 or not reducer_is_eccentric(comp.type, comp.skey):
@@ -651,6 +653,8 @@ def infer_dimensions(doc: PcfDocument) -> list[Dimension]:
         if len(ends) >= 2:
             ecc_ends.add(frozenset(
                 tuple(round(v, 3) for v in e[0]) for e in ends))
+            ecc_pairs.append(
+                (ends[1][0], ends[0][0], ends[1][1], ends[0][1]))
 
     legs = _collect_legs(comps, off_tol)
     # 连通组门：尺寸档不跨接图断口配对。两段接同一图号（同图双支线或
@@ -762,27 +766,61 @@ def infer_dimensions(doc: PcfDocument) -> list[Dimension]:
             window = [(t, lm) for t, lm in on_leg
                       if lo - off_tol <= t <= hi + off_tol]
             chain = _thin_by_rank(window, min_span)
-            for (_t1, lm1), (_t2, lm2) in zip(chain, chain[1:]):
-                if frozenset((tuple(round(v, 3) for v in lm1.point),
-                              tuple(round(v, 3) for v in lm2.point))) in ecc_ends:
-                    continue
-                g1, g2 = _group_of(lm1), _group_of(lm2)
-                if g1 != g2 and group_has_pipe.get(g1) and group_has_pipe.get(g2):
-                    continue
-                # 同轴化：端点取 leg 轴线上的垂足。偏心变径端点带横向偏心
-                # （小端中心线平移了半圈壁厚差），直接配对会让尺寸线倾斜、
-                # 渲染端多出 offset 盒——链式尺寸量的是沿线距离，端点应落在线上。
-                p1 = geometry.add(leg.origin, geometry.scale(leg.unit, _t1))
-                p2 = geometry.add(leg.origin, geometry.scale(leg.unit, _t2))
-                dim_id = _dim_id(p1, p2)
-                if dim_id in seen:
-                    continue
-                seen.add(dim_id)
-                dims.append(Dimension(
-                    id=dim_id, kind="auto",
-                    p_from=p1, p_to=p2,
-                    landmark_from=lm1.name, landmark_to=lm2.name,
-                ))
+            # 偏心分档屏障：off_tol 随文档对角线走，偏心量小于它时大小端
+            # 两腿合并成一条（origin 在哪侧取决于组件序），链会把小端直接
+            # 配到大端侧 landmark、档跨过变径本体，本体独立档两头接不上链
+            # （PSV12012：RED SM 直配 ELL CENTER 出 152 跨档，变径 76 悬
+            # 在链外）。在变径两端垂足处切开子链：跨切点的对不配；被近旁
+            # rank 顶替掉的一端（RED LG 距邻中心 76.2 < min_span 340，同
+            # WT-32054）补注入子链端部——链走到变径处分档、标注保持连续。
+            # 两腿本就分立（偏心 > off_tol）时另一端垂距超界、无切点，链
+            # 在两端面自然止档，屏障不生效。
+            cuts = []
+            for small, big, name_sm, name_lg in ecc_pairs:
+                ts, off_s = _off_line(leg, small)
+                tb, off_b = _off_line(leg, big)
+                if off_s <= off_tol and off_b <= off_tol:
+                    cuts.append((ts, tb, small, big, name_sm, name_lg))
+            subs: list[list[tuple[float, _Landmark]]] = [chain]
+            for ts, tb, small, big, name_sm, name_lg in cuts:
+                nxt: list[list[tuple[float, _Landmark]]] = []
+                for sub in subs:
+                    left = [x for x in sub if x[0] <= ts]
+                    right = [x for x in sub if x[0] >= tb]
+                    if left:
+                        if abs(left[-1][0] - ts) > off_tol:
+                            left.append(
+                                (ts, _Landmark(small, name_sm, RANK_FACE)))
+                        nxt.append(left)
+                    if right:
+                        if abs(right[0][0] - tb) > off_tol:
+                            right.insert(
+                                0, (tb, _Landmark(big, name_lg, RANK_FACE)))
+                        nxt.append(right)
+                subs = nxt
+            for sub in subs:
+                for (_t1, lm1), (_t2, lm2) in zip(sub, sub[1:]):
+                    if frozenset((tuple(round(v, 3) for v in lm1.point),
+                                  tuple(round(v, 3) for v in lm2.point))) in ecc_ends:
+                        continue
+                    g1, g2 = _group_of(lm1), _group_of(lm2)
+                    if g1 != g2 and group_has_pipe.get(g1) \
+                            and group_has_pipe.get(g2):
+                        continue
+                    # 同轴化：端点取 leg 轴线上的垂足。偏心变径端点带横向偏心
+                    # （小端中心线平移了半圈壁厚差），直接配对会让尺寸线倾斜、
+                    # 渲染端多出 offset 盒——链式尺寸量的是沿线距离，端点应落在线上。
+                    p1 = geometry.add(leg.origin, geometry.scale(leg.unit, _t1))
+                    p2 = geometry.add(leg.origin, geometry.scale(leg.unit, _t2))
+                    dim_id = _dim_id(p1, p2)
+                    if dim_id in seen:
+                        continue
+                    seen.add(dim_id)
+                    dims.append(Dimension(
+                        id=dim_id, kind="auto",
+                        p_from=p1, p_to=p2,
+                        landmark_from=lm1.name, landmark_to=lm2.name,
+                    ))
 
     dims.extend(_reducer_body_dimensions(comps, legs, dims, off_tol))
     dims.extend(_overall_dimensions(comps, landmarks, dims, off_tol, min_span))
