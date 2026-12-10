@@ -103,7 +103,14 @@ def model_tolerance(doc: PcfDocument) -> float:
     The absolute floor is just over a 1/16" weld root gap (in native units):
     real exports offset adjacent components by up to the modelled gap, and
     those joints must still register as connected.
+
+    结果挂 doc 实例缓存（全点包围盒扫描每次都全量重算）：渲染一次出
+    图各阶段要问多遍。就地修改文档坐标的调用方须删 ``_model_tol_cache``
+    （splitmerge 复制式构造新文档，天然新缓存，无需显式失效）。
     """
+    cached = getattr(doc, "_model_tol_cache", None)
+    if cached is not None:
+        return cached
     from .units import coord_to_inch_factor
 
     floor = 0.11 / coord_to_inch_factor(doc.units_coords)
@@ -114,7 +121,9 @@ def model_tolerance(doc: PcfDocument) -> float:
     if box is None:
         return floor
     diagonal = dist(box[0], box[1])
-    return max(diagonal * _REL_TOLERANCE, floor)
+    tol = max(diagonal * _REL_TOLERANCE, floor)
+    doc._model_tol_cache = tol
+    return tol
 
 
 class ConnectivityGraph:
@@ -142,12 +151,19 @@ class ConnectivityGraph:
                         for dz in (-1, 0, 1):
                             buckets[(key[0] + dx, key[1] + dy, key[2] + dz)].append(idx)
 
+        # 同一对组件在多个共享桶会重复 _touches 测试（幂等纯浪费）——
+        # seen 去重每对只测一次；adjacency 的 add 集合幂等，结果不变
+        seen_pairs: set[tuple[int, int]] = set()
         for idx, comp in enumerate(self.components):
             for pt in comp.connection_points():
                 key = self._quantize(pt.xyz)
                 for other in buckets.get(key, ()):
                     if other == idx:
                         continue
+                    pair = (idx, other) if idx < other else (other, idx)
+                    if pair in seen_pairs:
+                        continue
+                    seen_pairs.add(pair)
                     if self._touches(comp, self.components[other]):
                         self.adjacency[idx].add(other)
                         self.adjacency[other].add(idx)
@@ -158,13 +174,15 @@ class ConnectivityGraph:
 
         pipe_idxs = [i for i, c in enumerate(self.components)
                      if classify(c.type, c.skey) == "PIPE"]
-        for idx, comp in enumerate(self.components):
-            if not comp.centre_points and not comp.co_ords:
-                continue
+        # 只有带 CENTRE-POINT/CO-ORDS 的件可能当 rider——预滤免掉对无
+        # 附件组件的全管笛卡尔扫（遍历序保持原序）
+        riders = [i for i, c in enumerate(self.components)
+                  if c.centre_points or c.co_ords]
+        for idx in riders:
             for pipe_idx in pipe_idxs:
                 if pipe_idx == idx or pipe_idx in self.adjacency[idx]:
                     continue
-                if self._on_axis(self.components[pipe_idx], comp):
+                if self._on_axis(self.components[pipe_idx], self.components[idx]):
                     self.adjacency[idx].add(pipe_idx)
                     self.adjacency[pipe_idx].add(idx)
 
