@@ -22,7 +22,7 @@ from .chain_layout import (_RIDER_EDGE, _SCHEMATIC_LEG_MM,
                            _natural_run_length)
 from .continuations import Continuation
 from .dims import DEFAULT_OFFSET_MM, flange_face
-from .dimensions_draw import _axis_screen_dirs
+from .dimensions_draw import _axis_screen_dirs, _iso_text_frame
 from .draw_geom import (Vec2, Vec3, _box_edge_toward, _cap_height_mm,
                         _seg_hits_obb, _text_aabb, _v2_add, _v2_len,
                         _v2_mid, _v2_norm, _v2_perp, _v2_scale, _v2_sub)
@@ -1984,6 +1984,123 @@ def _skey_draws_nothing(skey: str | None) -> bool:
 
 
 _EMPTY_SKEY_CACHE: dict[str, bool] = {}
+
+
+# ----------------------------- 坡度标注 -----------------------------
+# 缓坡管（重力流设计坡度，如 1000-OG-17003 的 1:333.3、DWC 32165 长线
+# 的 1:542）在轴测图面上与水平管不可分辨（1:500 投影倾角 <0.1°），图面
+# 按不斜画，但管旁要注释坡度三角符号和坡度比例。检测窗口 1:10000 ≤ 陡度
+# < 1:100：上限之外是正常斜管（投影已可辨），下限之内是单位换算/浮点
+# 噪声（高差 0.0001mm 级的"假坡度"，语料里 1:10万~1:3000万那段）。
+_SLOPE_MAX = 0.01         # 陡度上限 1:100
+_SLOPE_MIN = 1e-4         # 陡度下限 1:10000
+_SLOPE_GAP_MM = 4.0       # 标注离管中线的页面法向距离
+_SLOPE_FONT = 7.0         # 比例文字字号（基准字号略小一号）
+
+
+def _slope_tag_runs(comps: list[tuple[Component, str]],
+                    ) -> list[tuple[Vec3, Vec3, float]]:
+    """坡度管段收集 + 相邻续接合并：返回 (起点, 终点, 陡度)。
+
+    默认每段直管独立标注（标在该段旁边）；仅当与上一条链端点相接
+    （1mm 容差，任一向）且陡度同级（相对差 <5%）时并入该链。不按管
+    线号整组合并——同管线不相邻的坡度段（间隔竖直管/远距离）各标各
+    的，锚点必须落在实际坡度段旁。
+    """
+    runs: list[tuple[Vec3, Vec3, float]] = []
+    for c, _ref in comps:
+        if classify(c.type, c.skey) != "PIPE" or len(c.end_points) < 2:
+            continue
+        a, b = c.end_points[0].xyz, c.end_points[1].xyz
+        run = math.hypot(b[0] - a[0], b[1] - a[1])
+        dz = abs(b[2] - a[2])
+        if run < 1e-9 or dz < 1e-9:
+            continue
+        slope = dz / run
+        if not (_SLOPE_MIN <= slope < _SLOPE_MAX):
+            continue
+        if runs:
+            pa, pb, ps = runs[-1]
+            if abs(slope - ps) / ps < 0.05:
+                if math.hypot(pb[0] - a[0], pb[1] - a[1],
+                              pb[2] - a[2]) < 1.0:
+                    runs[-1] = (pa, b, ps)
+                    continue
+                if math.hypot(pb[0] - b[0], pb[1] - b[1],
+                              pb[2] - b[2]) < 1.0:
+                    runs[-1] = (pa, a, ps)
+                    continue
+                if math.hypot(pa[0] - b[0], pa[1] - b[1],
+                              pa[2] - b[2]) < 1.0:
+                    runs[-1] = (pb, a, ps)
+                    continue
+                if math.hypot(pa[0] - a[0], pa[1] - a[1],
+                              pa[2] - a[2]) < 1.0:
+                    runs[-1] = (pb, b, ps)
+                    continue
+        runs.append((a, b, slope))
+    return runs
+
+
+def _draw_slope_tags(canvas: _Canvas, projector: Projector,
+                     comps: list[tuple[Component, str]]) -> None:
+    """缓坡管管旁注释：坡度三角（斜边沿管方向）+ "1:N" 比例文字。
+
+    三角底边 7mm、高 3.5mm，是示意图不按真实坡度画（1:500 按真实比例
+    只有 0.02mm）；比例 N 由管段两端模型坐标实测、四舍五入到整数。放管
+    中线法向 4mm 处（贴管；不避让尺寸标注）。方向语义：长边从低点指向
+    高点（按世界 z 排向，与 PCF 端点记录顺序无关），短边取世界空间
+    「管道-竖直平面内垂直于管子」的方向按等轴测投影（水平管投影成图面
+    竖直，斜管取实际夹角），尖角朝低端（斜边指示下坡）。文字用 iso_text
+    斜切到「长边-短边」平面上，字高方向随短边，与三角一致。
+    """
+    runs = _slope_tag_runs(comps)
+    if not runs:
+        return
+    with canvas.tagged("slope-tags"):
+        for a, b, slope in runs:
+            if a[2] > b[2]:                 # 底边固定从低点指向高点：
+                a, b = b, a                 # 垂直短边立高端，尖角朝低端
+            pa, pb = projector.page(a), projector.page(b)
+            mx, my = (pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2
+            dx, dy = pb[0] - pa[0], pb[1] - pa[1]
+            ln = math.hypot(dx, dy) or 1.0
+            ux, uy = dx / ln, dy / ln           # 长边：页面管方向（低→高）
+            # 短边方向 = 世界空间「管道-竖直平面内、垂直于管子」的方向 n3
+            # 在 a 点的投影方向。等轴测不保角，世界直角投影后的夹角由轴向
+            # 映射决定（沿 Y 的管与 Z 投影夹角 120°、沿 X 的 60°），因此不能
+            # 按页面法向硬画；水平管时 n3=Z 退化为图面竖直，斜管自然更平。
+            d3 = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+            l3 = math.sqrt(d3[0] ** 2 + d3[1] ** 2 + d3[2] ** 2) or 1.0
+            d3 = (d3[0] / l3, d3[1] / l3, d3[2] / l3)
+            _up_dot = d3[2]                     # up·d3，up=(0,0,1)
+            n3 = (-_up_dot * d3[0], -_up_dot * d3[1], 1.0 - _up_dot * d3[2])
+            nl = math.sqrt(n3[0] ** 2 + n3[1] ** 2 + n3[2] ** 2)
+            if nl < 1e-9:                       # 近竖直管：退回页面法向兜底
+                vx, vy = -uy, ux
+            else:
+                n3 = (n3[0] / nl, n3[1] / nl, n3[2] / nl)
+                r0 = projector.raw(a)
+                r1 = projector.raw((a[0] + n3[0], a[1] + n3[1],
+                                    a[2] + n3[2]))
+                vl = math.hypot(r1[0] - r0[0], r1[1] - r0[1]) or 1.0
+                vx, vy = (r1[0] - r0[0]) / vl, (r1[1] - r0[1]) / vl
+            nx, ny = -uy, ux                    # 页面法向（仅用于贴管偏移）
+            ox, oy = mx + nx * _SLOPE_GAP_MM, my + ny * _SLOPE_GAP_MM
+            base1 = (ox - ux * 3.5, oy - uy * 3.5)      # 低端
+            base2 = (ox + ux * 3.5, oy + uy * 3.5)      # 高端
+            apex = (base2[0] + vx * 3.5, base2[1] + vy * 3.5)
+            canvas.line(base1, base2, width=0.5)
+            canvas.line(base2, apex, width=0.5)
+            canvas.line(apex, base1, width=0.5)
+            n = round(1.0 / slope)
+            # 文字斜切到「管长边-短边」平面上（字高方向随短边，baseline 沿长边），
+            # 不用纯旋转——纯旋转字高恒竖直，与短边方向不一致。
+            along, up = _iso_text_frame((ux, uy), (vx, vy))
+            # 落位在三角升起的一侧（短边正向），沿斜边中点外移，不压管线。
+            hy_mid = ((base1[0] + apex[0]) / 2, (base1[1] + apex[1]) / 2)
+            tpos = (hy_mid[0] + vx * 3.0, hy_mid[1] + vy * 3.0)
+            canvas.iso_text(tpos, f"1:{n}", _SLOPE_FONT, along, up)
 
 
 def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,

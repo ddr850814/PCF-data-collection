@@ -62,7 +62,8 @@ from .symbols_draw import (Callout, _CALLOUT_CLEARANCE_MM, _FLANGE_BANDS,
                            _draw_bore_tag, _draw_callouts,
                            _draw_component, _draw_equipment_connections,
                            _draw_gasket_mate_blocks, _draw_instrument_tag,
-                           _draw_spool_annotations, _draw_symbol_2pt,
+                           _draw_spool_annotations, _draw_slope_tags,
+                           _draw_symbol_2pt,
                            _draw_weld_symbol, _eccentric_offset_pairs,
                            _eccentric_small_side_offsets,
                            _fitting_symbol_targets, _flange_faces,
@@ -1578,6 +1579,10 @@ def _render_document(
     if equip_recs:
         _draw_equipment_connections(canvas, projector, equip_recs, comps,
                                     draw_centre, doc, options)
+
+    # 缓坡管注释：图面按不斜画，管旁注坡度三角 + 实测比例（检测窗口
+    # 1:10000~1:100，见 symbols_draw._draw_slope_tags 顶部注释）
+    _draw_slope_tags(canvas, projector, comps)
 
     # MESSAGE 纯标注（不占位——不进组件集/分页规划/避让集合；分页由
     # splitmerge 记录件跟随最近实组件归页）：只收集，标注链最末统一
