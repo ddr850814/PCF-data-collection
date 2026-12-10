@@ -234,6 +234,21 @@ def _folder_stamp(folder: str) -> tuple:
         return ()
 
 
+def _cached_doc(path, encoding="auto"):
+    """render_set 缓存命中且指纹未变时返回该路径的文档，否则 None。
+
+    缓存表按 stem 键（同名会覆盖），按路径直取用 by_path 侧表；调用方
+    拿到的是缓存本体，只读或 deepcopy 后再改。
+    """
+    p = os.path.abspath(str(path))
+    folder = os.path.dirname(p)
+    with _SET_LOCK:
+        hit = _SET_CACHE.get((folder, encoding))
+    if hit is None or hit[0] != _folder_stamp(folder):
+        return None
+    return hit[3].get(p)
+
+
 def render_set(pcf_path, encoding="auto"):
     """返回 (neighbour_docs, cont_map)：整套图纸的文档表与续接表。
 
@@ -265,9 +280,10 @@ def render_set(pcf_path, encoding="auto"):
     except Exception:
         cont_map = {}   # 续接解析失败不阻塞预览
     docs = {p.stem: d for p, d in loaded}
+    by_path = {str(p.resolve()): d for p, d in loaded}
     stamp = _folder_stamp(folder)
     with _SET_LOCK:
-        _SET_CACHE[key] = (stamp, docs, cont_map)
+        _SET_CACHE[key] = (stamp, docs, cont_map, by_path)
         while len(_SET_CACHE) > _SET_CACHE_MAX:
             _SET_CACHE.pop(next(iter(_SET_CACHE)))
     return docs, cont_map
@@ -488,8 +504,10 @@ def _build_merged_document(entries, encoding="auto", progress_cb=None):
     """合并出图/合并预览共用：加载 → 按管线过滤 → deepcopy → merge_documents。
 
     entries: [(Path, 管线号列表或 None=整文件)]。返回 (合并文档, 文件列表,
-    MergeResult)。合并走 pcf.merge_documents（料号冲突自动重编号）；传入
-    文档先深拷贝，避免料号重编写穿 GUI 的整套文档缓存（预览/单图出图共用）。
+    MergeResult)。合并走 pcf.merge_documents（料号冲突自动重编号）；文档
+    优先取 render_set 缓存（省掉整套磁盘重解析，预览点过的目录合并出图
+    即时开画），拿到的是缓存本体——料号重编与管线过滤都必须写 deepcopy
+    副本，否则写穿缓存拖垮后续预览/单图出图。
     """
     from copy import deepcopy
 
@@ -501,14 +519,17 @@ def _build_merged_document(entries, encoding="auto", progress_cb=None):
     merged_docs = []
     for i, (path, refs) in enumerate(entries):
         report(f"解析 {path.name}", i, len(files))
-        doc = load(path, encoding=encoding)
+        src = _cached_doc(path, encoding)
+        if src is None:
+            src = load(path, encoding=encoding)
+        doc = deepcopy(src)
         if refs is not None:
             wanted = {r.upper() for r in refs}
             doc.pipelines = [pl for pl in doc.pipelines
                              if pl.reference.upper() in wanted]
             if not doc.pipelines:
                 raise ValueError(f"{path.name}: 未找到选中的管线 {sorted(wanted)}")
-        merged_docs.append(deepcopy(doc))
+        merged_docs.append(doc)
     if len(merged_docs) < 2:
         raise ValueError("合并出图至少需要两个 PCF 文件")
 
