@@ -2284,10 +2284,19 @@ def _render_document(
                         # 键不精确相等时 kf/ckf/kt/ckt 全部落空）。
                         ecc_face.setdefault(near_key, end_key(end))
         chain_dirs: dict[tuple, Vec2] = {}
-        # 链线（锚点空间的 (锚点, 轴向)）：与 chain_dirs 同键同注册，链档
-        # 端点投影归线用——warp/符号布局逐点位移让 landmark 页面点带横向
-        # 散布，不归线时链排会出现零点几度的小折角（15077 链排实测）。
-        chain_lines: dict[tuple, tuple[Vec2, Vec2]] = {}
+        # 链分组（共线档归组，见 _dim_chains）：同一 leg 的档共享端点（经
+        # 偏心别名归一）且原始投影近平行，归为一组——组内先画成功者定链
+        # 线，成员直接继承归线，不再经端点键跨档注册/查询；warp/符号布局
+        # 逐点位移让 landmark 页面点带横向散布，归线后整条链严格共线共方
+        # 向（15077 链排实测）。拐角折线链跨方向被近平行测试排除、独立
+        # 定线。绘制序不变（扁平循环逐档画，画布墨迹演化与分组前一致）。
+        ordered = _chain_reducer_groups(draw_dims)
+        dim_group: dict[int, int] = {}
+        for gi, members in enumerate(_dim_chains(ordered, projector,
+                                                 ecc_alias)):
+            for d in members:
+                dim_group[id(d)] = gi
+        group_line: dict[int, tuple[Vec2, Vec2]] = {}
 
         def canon(k: tuple) -> tuple:
             return ecc_alias.get(k, k)
@@ -2303,7 +2312,7 @@ def _render_document(
             for k in (canon(end_key(d.p_from)), canon(end_key(d.p_to))):
                 end_use[k] = end_use.get(k, 0) + 1
 
-        for dim in _chain_reducer_groups(draw_dims):
+        for dim in ordered:
             kf, kt = end_key(dim.p_from), end_key(dim.p_to)
             ckf, ckt = canon(kf), canon(kt)
             prefer = (chain_dirs.get(kf)
@@ -2312,12 +2321,7 @@ def _render_document(
                       or chain_dirs.get(ckt)
                       or chain_dirs.get(ecc_face.get(kf, kf))
                       or chain_dirs.get(ecc_face.get(kt, kt)))
-            line = (chain_lines.get(kf)
-                    or chain_lines.get(ckf)
-                    or chain_lines.get(kt)
-                    or chain_lines.get(ckt)
-                    or chain_lines.get(ecc_face.get(kf, kf))
-                    or chain_lines.get(ecc_face.get(kt, kt)))
+            line = group_line.get(dim_group.get(id(dim), -1))
             free_from = end_use.get(ckf, 0) <= 1
             free_to = end_use.get(ckt, 0) <= 1
             text_pos = ("near" if free_from
@@ -2335,9 +2339,9 @@ def _render_document(
             if direction is not None:
                 chain_dirs.setdefault(kf, direction)
                 chain_dirs.setdefault(kt, direction)
-                if dim_line is not None:
-                    chain_lines.setdefault(kf, dim_line)
-                    chain_lines.setdefault(kt, dim_line)
+                gi = dim_group.get(id(dim), -1)
+                if gi >= 0 and dim_line is not None and gi not in group_line:
+                    group_line[gi] = dim_line
 
     # ---- callouts -----------------------------------------------------------
     # 预览不出 BOM 表/切割表/球标，构建它们是纯浪费：整段短路
@@ -6745,12 +6749,12 @@ def _plan_best_dim(canvas: _Canvas, proj: Projector, p3a: Vec3, p3b: Vec3,
     上（用户定稿：变径处链条分档、标注保持连续），但压不过任何实碰撞
     （延伸线近邻 +1.0 起步）。
 
-    ``chain_line`` 是链线（锚点空间的 (锚点, 轴向)，链首档的实际线经共
-    享端点键传递）：NTS warp/符号布局逐世界点注册页面位移，同一条世界
-    直线上的 landmark 页面点带 0.1-0.3mm 横向散布，逐档沿各自两点画线
-    就出 0.6°-2.8° 小折角（15077 的 161/66/103/89 排）。链档端点投影
-    归线后整条链严格共线共方向（用户定稿：链档必须共线共方向）；延伸
-    线只挪亚毫米级、不可见。
+    ``chain_line`` 是链线（锚点空间的 (锚点, 轴向)，链首档的实际线经链
+    分组直接传递，见 _dim_chains）：NTS warp/符号布局逐世界点注册页面
+    位移，同一条世界直线上的 landmark 页面点带 0.1-0.3mm 横向散布，逐
+    档沿各自两点画线就出 0.6°-2.8° 小折角（15077 的 161/66/103/89 排）。
+    链档端点投影归线后整条链严格共线共方向（用户定稿：链档必须共线
+    共方向）；延伸线只挪亚毫米级、不可见。
 
     ``text_pos``：outside 短跨文本站位——near 站 a 端尾线外（默认）、
     far 站 b 端尾线外（a 端被接、b 端自由）、mid 站中点外侧引线（两端
@@ -6991,6 +6995,59 @@ def _chain_reducer_groups(dims: list[Dimension]) -> list[Dimension]:
             out.append(d)
             emitted.add(id(d))
     return out
+
+
+def _dim_chains(dims: list[Dimension], proj: Projector,
+                ecc_alias: dict[tuple, tuple]) -> list[list[Dimension]]:
+    """把同一 leg 链上的档归组：组内保绘制序（先画者为首），组间按首档序。
+
+    链是 dims.py 的世界性质——同一 leg 上相邻 landmark 对，世界端点严格
+    共线，原始投影（无 snap、无符号位移，含 warp）方向近平行。分组判据：
+    端点键（round-3，经偏心别名归一——变径体长档端面与腿档垂足在
+    _ECC_ALIAS_MM 圈内合一）共享 + 原始投影方向近平行（|cos|>0.99）。
+    拐角折线链（15077 的 193→820→1180）跨方向共享端点，被近平行测试排
+    除、各自独立定线。组内先画成功的档定链线、后续成员直接继承（取代
+    chain_lines 的跨档注册/查询传递）；_plan_best_dim 内的护栏继续兜底
+    个别档 snap 位移过大（偏离链线 >8°）不归线的情形。
+    """
+    axes: list[Vec2 | None] = []
+    keys: list[set[tuple]] = []
+    for d in dims:
+        ra = proj.page(d.p_from, apply_offset=False)
+        rb = proj.page(d.p_to, apply_offset=False)
+        u = _v2_norm(_v2_sub(rb, ra))
+        axes.append(u if u != (0.0, 0.0) else None)
+        ks = set()
+        for p in (d.p_from, d.p_to):
+            k = tuple(round(v, 3) for v in p)
+            ks.add(ecc_alias.get(k, k))
+        keys.append(ks)
+    parent = list(range(len(dims)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    by_key: dict[tuple, list[int]] = {}
+    for i, ks in enumerate(keys):
+        for k in ks:
+            by_key.setdefault(k, []).append(i)
+    for bucket in by_key.values():
+        for i, j in zip(bucket, bucket[1:]):
+            if axes[i] is None or axes[j] is None:
+                continue
+            if abs(axes[i][0] * axes[j][0]
+                   + axes[i][1] * axes[j][1]) > 0.99:
+                ri, rj = find(i), find(j)
+                if ri != rj:
+                    # 并查集根恒取小号：组首 = 绘制序最先的成员
+                    parent[max(ri, rj)] = min(ri, rj)
+    groups: dict[int, list[int]] = {}
+    for i in range(len(dims)):
+        groups.setdefault(find(i), []).append(i)
+    return [[dims[i] for i in idxs] for _r, idxs in sorted(groups.items())]
 
 
 def _goalpost_pieces(a: Vec2, b: Vec2,
@@ -7393,12 +7450,13 @@ def _draw_dimension(canvas: _Canvas, proj: Projector, dim: Dimension,
     was noticing the gap by eye. The caller now turns a False into a warning.
 
     返回 (是否画出, 实际选用的偏移方向, 链线)。偏移盒档无单一方向，后两者
-    返回 None。调用循环把方向和链线注册到共享端点上，相邻档继承同方向并
-    归到同一条线上——链条在图面上是连续共线的一串（用户定稿：变径处链条
-    分档、标注保持连续；链档必须共线共方向），而不是逐档各自选边。
-    ``chain_line``：继承的链线（锚点空间的 (锚点, 轴向)），传给
-    _plan_best_dim 做端点归线投影。``text_pos``：outside 短跨文本站位
-    （near/far/mid），见 _plan_best_dim。
+    返回 None。调用循环把方向注册到共享端点上（相邻档经端点键继承同侧，
+    拐角处也传递）；链线由链分组消费——组内先画成功的档定线，后续成员
+    直接继承归线（见 _dim_chains），链条在图面上是连续共线的一串（用户
+    定稿：变径处链条分档、标注保持连续；链档必须共线共方向），而不是
+    逐档各自选边。``chain_line``：继承的链线（锚点空间的 (锚点, 轴向)），
+    传给 _plan_best_dim 做端点归线投影。``text_pos``：outside 短跨文本
+    站位（near/far/mid），见 _plan_best_dim。
     """
     delta = tuple(t - f for f, t in zip(dim.p_from, dim.p_to))
     span_axes = _span_axes(proj, dim.p_from, delta,
