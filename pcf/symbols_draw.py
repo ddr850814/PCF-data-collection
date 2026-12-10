@@ -2054,7 +2054,8 @@ def _draw_slope_tags(canvas: _Canvas, projector: Projector,
     竖直，斜管取实际夹角）。**短边立低端**（用户定稿 2026-12-10：短边
     立高端时比例文字随短边落在离主管远的那一端；立低端后文字落近主管
     一侧），斜边自高端管侧落向低端外顶、指示下坡。文字用 iso_text
-    斜切到「长边-短边」平面上，字高方向随短边，与三角一致。
+    斜切到「长边-短边」平面上，字高方向随短边，与三角一致；居中于标注
+    中点、外移到三角外包络外 0.5mm（用户定稿 2026-12-10：不站两端）。
     """
     runs = _slope_tag_runs(comps)
     if not runs:
@@ -2099,24 +2100,18 @@ def _draw_slope_tags(canvas: _Canvas, projector: Projector,
             # 文字斜切到「管长边-短边」平面上（字高方向随短边，baseline 沿长边），
             # 不用纯旋转——纯旋转字高恒竖直，与短边方向不一致。
             along, up = _iso_text_frame((ux, uy), (vx, vy))
-            # 落位在短边旁：文字带中心对齐短边中点，沿「页面内垂直短边、
-            # 背离三角」的方向外移。偏移量 = 文字半宽在基线方向上的投影
-            # + 0.5mm 间隙（长文字如 1:10000 也不压边线）。此前沿 v 偏移是
-            # 平行于短边滑动，文字滑到了边末端的拐角外。
-            short_mid = ((base1[0] + apex[0]) / 2,
-                         (base1[1] + apex[1]) / 2)
-            px, py = vy, -vx                    # 页面内垂直短边
-            if px * (base2[0] - base1[0]) + py * (base2[1] - base1[1]) > 0:
-                px, py = -px, -py               # 指向体内（base2 侧）则翻向背离三角
+            # 落位在标注中点（用户定稿 2026-12-10：两端都不要，放中间）：
+            # 基线锚在底边中点、整串沿长边居中，沿页面法向外移到三角外
+            # 包络（外顶）之外 0.5mm。文字带平行长边（along⊥n̂，长边侧对
+            # 法向零贡献），带高全部来自字高方向，按 up·n̂ 折算内缘位置，
+            # 与字串长短无关（1:10000 也不压线）。
             label = f"1:{n}"
-            # 先定字号再测宽：get_string_width 按后端当前字体度量，
-            # 不 set_font 会拿到上次绘制残留字号的宽度，间隙算不准。
-            canvas.pdf.set_font("Helvetica", size=_SLOPE_FONT)
-            half = canvas.pdf.get_string_width(label) / 2.0
-            gap = half * abs(along[0] * px + along[1] * py) + 0.5
             cap = _cap_height_mm(_SLOPE_FONT)
-            tpos = (short_mid[0] + px * gap - up[0] * cap / 2,
-                    short_mid[1] + py * gap - up[1] * cap / 2)
+            un = up[0] * nx + up[1] * ny          # 字高方向在法向上的分量
+            inner = min(-0.35 * un, (cap + 0.35) * un)     # 带内缘相对基线（≤0）
+            out_tri = max(0.0, (vx * nx + vy * ny) * 3.5)  # 三角超出底边的外包络
+            lift = out_tri + 0.5 - inner
+            tpos = (ox + nx * lift, oy + ny * lift)
             canvas.iso_text(tpos, label, _SLOPE_FONT, along, up)
 
 
