@@ -29,6 +29,10 @@ except ImportError:
 # 与"调用点没传"区分开
 _UNSET = object()
 
+# 预览北向标单击循环序（_QUADRANT_INDEX 同序，每次转 90°）：
+# 临时切象限只影响预览渲染，不写 render_settings、不出现在出图
+_QUAD_CYCLE = ("NE", "NW", "SW", "SE")
+
 # 预览矢量层抗锯齿：有 Pillow 时走超采样位图（方案同管架册 dxf_canvas.py），
 # 缺 Pillow 自动回退 Tk 原生画法（边缘硬但功能不受影响）
 try:
@@ -210,6 +214,12 @@ class PcfApp:
         self._hover_weld_idx = None   # 悬停焊点的图元索引；None=未悬停
         self._hover_status = None
         self._weld_items = []          # 当前场景中的焊点图元（悬停拾取只查这些）
+        # 北向标热区（画布像素圆心）+ 预览临时象限（None=用设置值）：
+        # 单击预览左上角北向标循环切象限，仅影响预览不落设置
+        self._north_arrow_pt = None
+        self._preview_quadrant = None
+        # 合并总图预览的最近一次参数：北向标切象限后按它重渲染
+        self._merged_preview_last = None
         # 焊点编号覆盖（不落库）：{pcf 路径: {weld_key: 编号}}，允许重复号
         self._weld_overrides = {}
         # 渲染互斥锁：render.py 的法兰接带/管段缓存等是"进程同时只渲染
@@ -772,7 +782,8 @@ class PcfApp:
             try:
                 import pcf_renderer
                 scene, result = pcf_renderer.render_preview_scene(
-                    pcf_path, north_axis=s["north"], quadrant=s["quadrant"],
+                    pcf_path, north_axis=s["north"],
+                    quadrant=(self._preview_quadrant or s["quadrant"]),
                     paper=s["paper"], to_scale=s["to_scale"],
                     nts_min_mm=s["nts_min"], nts_max_mm=s["nts_max"],
                     skew_deg=s["skew"], encoding=s.get("encoding", "auto"),
@@ -822,7 +833,10 @@ class PcfApp:
         self._preview_zoom = None
         self._preview_off = (0.0, 0.0)
         self._draw_scene()
-        self.status_var.set(f"预览：{label}" if label else "预览完成")
+        qtag = f" · 象限 {self._preview_quadrant}（仅预览）" \
+            if self._preview_quadrant else ""
+        self.status_var.set(
+            (f"预览：{label}" if label else "预览完成") + qtag)
 
     def _scene_font(self, size_pt, bold, k, cjk=False):
         """pt 字号 × 缩放系数 → Tk 像素字体（负字号=像素）。返回 (Font, ascent)，
@@ -952,6 +966,8 @@ class PcfApp:
 
         它们与管线内容无几何关联：若按场景页坐标画，内容居中后小图的
         家具会跑出画布；fit 墨迹范围已在场景端剔除它们（render._ink）。
+        北向标中心记到 _north_arrow_pt：单击热区切预览象限（见
+        _hit_north_arrow / _cycle_preview_quadrant）。
         """
         north = None
         nts = False
@@ -963,6 +979,7 @@ class PcfApp:
                 north = math.atan2(y2 - y1, x2 - x1)   # 页/画布同为 y 向下
             elif item.kind == "text" and "NOT TO SCALE" in item.text:
                 nts = True
+        self._north_arrow_pt = (34.0, 48.0) if north is not None else None
         if north is not None:
             cx, cy = 34.0, 48.0
             dx, dy = math.cos(north), math.sin(north)
@@ -1179,6 +1196,36 @@ class PcfApp:
                              e.y - (e.y - oy) * nk / k)
         self._draw_scene()
 
+    def _hit_north_arrow(self, px, py) -> bool:
+        """点击/悬停是否落在预览左上角北向标热区（覆盖箭头 + N 字母）"""
+        pt = self._north_arrow_pt
+        return pt is not None and math.hypot(px - pt[0], py - pt[1]) <= 34.0
+
+    def _cycle_preview_quadrant(self):
+        """单击北向标临时切换预览象限（NE→NW→SW→SE，每次转 90°）。
+
+        只影响预览渲染（单管 + 合并总图两通道），不写 render_settings、
+        不进出图；设置弹窗改象限时清零回设置值（用户定稿 2026-12）。
+        """
+        cur = self._preview_quadrant or self.render_settings["quadrant"]
+        nxt = _QUAD_CYCLE[(_QUAD_CYCLE.index(cur) + 1) % len(_QUAD_CYCLE)]
+        self._preview_quadrant = nxt
+        self.status_var.set(f"预览象限：{cur} → {nxt}（仅预览，出图仍用设置）")
+        self._rerender_preview()
+
+    def _rerender_preview(self):
+        """按当前象限覆盖重渲染预览：单管走实时预览，合并总图重放上次参数"""
+        if getattr(self, "_preview_scene", None) is None:
+            return
+        if self._preview_path:          # 单管预览（path 与场景原子绑定）
+            self._start_live_preview(
+                self._preview_path, getattr(self, "_preview_ref", ""))
+            return
+        m = self._merged_preview_last
+        if m:
+            self._preview_token = getattr(self, "_preview_token", 0) + 1
+            self._start_merged_preview(*m, token=self._preview_token)
+
     def _on_preview_press(self, e):
         self._preview_dragged = False
         self._preview_drag = (e.x, e.y) \
@@ -1211,8 +1258,21 @@ class PcfApp:
         self._hover_status = None
 
     def _on_preview_hover(self, e):
-        """未拖动时悬停最近焊点：橙色圈 + 手型 + 编号提示，引导点击改号"""
+        """未拖动时悬停最近焊点：橙色圈 + 手型 + 编号提示，引导点击改号。
+        北向标热区优先：手型 + 象限切换提示（借用焊点悬停的状态恢复机制）"""
         if getattr(self, "_preview_scene", None) is None:
+            return
+        if self._hit_north_arrow(e.x, e.y):
+            if self._hover_weld_idx is not None:
+                self._clear_weld_hover()
+            self.preview_canvas.config(cursor="hand2")
+            cur = self._preview_quadrant or self.render_settings["quadrant"]
+            tip = f"北向标 · 当前象限 {cur} · 单击切换（仅预览）"
+            if self._hover_status != tip:
+                if self._hover_status is None:
+                    self._hover_prev_status = self.status_var.get()
+                self._hover_status = tip
+                self.status_var.set(tip)
             return
         if not getattr(self, "_preview_path", None) or not self._weld_items:
             self._clear_weld_hover()
@@ -1251,8 +1311,13 @@ class PcfApp:
                       outline="#e67e22", width=2, tags=("weldhover",))
 
     def _on_preview_release(self, e):
-        """单击（未拖动）：几何拾取最近图元，打印其语义标签（焊点/管线/元件/标注）"""
+        """单击（未拖动）：北向标热区切预览象限；否则几何拾取最近图元，
+        打印其语义标签（焊点/管线/元件/标注）"""
         if getattr(self, "_preview_dragged", False):
+            return
+        if self._hit_north_arrow(e.x, e.y):
+            self._clear_weld_hover()
+            self._cycle_preview_quadrant()
             return
         self._clear_weld_hover()
         scene = getattr(self, "_preview_scene", None)
@@ -1566,6 +1631,7 @@ class PcfApp:
 
         def on_ok():
             try:
+                old_quadrant = self.render_settings.get("quadrant")
                 s["north"] = north_var.get()
                 s["quadrant"] = quadrant_var.get()
                 s["paper"] = paper_var.get()
@@ -1588,6 +1654,9 @@ class PcfApp:
                 messagebox.showwarning("出图设置", "数值参数必须是数字", parent=dlg)
                 return
             self.render_settings.update(s)
+            # 象限在设置里显式改过：清预览临时覆盖，出图与预览回到同一起点
+            if s["quadrant"] != old_quadrant:
+                self._preview_quadrant = None
             # 编码在设置弹窗里也可改：回写顶部下拉，保持单一数据源
             self.enc_var.set(next((lb for lb, v in self.encoding_options
                                    if v == s["encoding"]), self.encoding_options[0][0]))
@@ -1891,9 +1960,15 @@ class PcfApp:
 
     def _start_merged_preview(self, paths, north, quadrant, paper, to_scale,
                               nts_min, nts_max, skew, encoding, weld_overrides, token):
-        """合并 PDF 完成后的按需预览：重新走一遍合并+场景渲染（后台）"""
+        """合并 PDF 完成后的按需预览：重新走一遍合并+场景渲染（后台）。
+
+        参数留存 _merged_preview_last：北向标单击临时切象限后按原参数
+        重渲染（象限取 _preview_quadrant 覆盖值，见 _rerender_preview）。"""
         if not self._render_lock.acquire(blocking=False):
             return
+        self._merged_preview_last = (paths, north, quadrant, paper, to_scale,
+                                     nts_min, nts_max, skew, encoding,
+                                     weld_overrides)
         self.status_var.set("正在生成合并预览…")
 
         def work():
@@ -1901,7 +1976,8 @@ class PcfApp:
                 import pcf_renderer
                 scene, result = pcf_renderer.render_merged_scene(
                     [(p, None) for p in paths], north_axis=north,
-                    quadrant=quadrant, paper=paper, to_scale=to_scale,
+                    quadrant=(self._preview_quadrant or quadrant),
+                    paper=paper, to_scale=to_scale,
                     nts_min_mm=nts_min, nts_max_mm=nts_max, skew_deg=skew,
                     encoding=encoding, weld_number_overrides=weld_overrides)
 
