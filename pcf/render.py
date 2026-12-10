@@ -2263,9 +2263,18 @@ def _render_document(
                 if d is c:
                     continue
                 for end in (d.p_from, d.p_to):
+                    # 同轴档两端面相距一个体长（轴向），同一腿端可能同时
+                    # 落进两端面的别名圈——取最近端面；末位覆盖会把小端
+                    # 腿端错归到大端面，本体档那头被当成自由端、文本错
+                    # 站已连接端（PSV12012 的 76 站 RED SM 端）。
+                    near_key, near_d = None, None
                     for face in (c.p_from, c.p_to):
-                        if _ecc_same_face(face, end):
-                            ecc_alias[end_key(end)] = end_key(face)
+                        dist = geometry.dist(face, end)
+                        if 1e-6 < dist <= _ECC_ALIAS_MM \
+                                and (near_d is None or dist < near_d):
+                            near_key, near_d = end_key(face), dist
+                    if near_key is not None:
+                        ecc_alias[end_key(end)] = near_key
         chain_dirs: dict[tuple, Vec2] = {}
 
         def canon(k: tuple) -> tuple:
