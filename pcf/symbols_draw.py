@@ -2051,7 +2051,9 @@ def _draw_slope_tags(canvas: _Canvas, projector: Projector,
     中线法向 4mm 处（贴管；不避让尺寸标注）。方向语义：长边从低点指向
     高点（按世界 z 排向，与 PCF 端点记录顺序无关），短边取世界空间
     「管道-竖直平面内垂直于管子」的方向按等轴测投影（水平管投影成图面
-    竖直，斜管取实际夹角），尖角朝低端（斜边指示下坡）。文字用 iso_text
+    竖直，斜管取实际夹角）。**短边立低端**（用户定稿 2026-12-10：短边
+    立高端时比例文字随短边落在离主管远的那一端；立低端后文字落近主管
+    一侧），斜边自高端管侧落向低端外顶、指示下坡。文字用 iso_text
     斜切到「长边-短边」平面上，字高方向随短边，与三角一致。
     """
     runs = _slope_tag_runs(comps)
@@ -2087,12 +2089,12 @@ def _draw_slope_tags(canvas: _Canvas, projector: Projector,
                 vx, vy = (r1[0] - r0[0]) / vl, (r1[1] - r0[1]) / vl
             nx, ny = -uy, ux                    # 页面法向（仅用于贴管偏移）
             ox, oy = mx + nx * _SLOPE_GAP_MM, my + ny * _SLOPE_GAP_MM
-            base1 = (ox - ux * 3.5, oy - uy * 3.5)      # 低端
-            base2 = (ox + ux * 3.5, oy + uy * 3.5)      # 高端
-            apex = (base2[0] + vx * 3.5, base2[1] + vy * 3.5)
+            base1 = (ox - ux * 3.5, oy - uy * 3.5)      # 低端：短边立这端，
+            base2 = (ox + ux * 3.5, oy + uy * 3.5)      # 高端                # 文字随短边落近主管侧
+            apex = (base1[0] + vx * 3.5, base1[1] + vy * 3.5)
             canvas.line(base1, base2, width=0.5)
-            canvas.line(base2, apex, width=0.5)
-            canvas.line(apex, base1, width=0.5)
+            canvas.line(base1, apex, width=0.5)
+            canvas.line(apex, base2, width=0.5)
             n = round(1.0 / slope)
             # 文字斜切到「管长边-短边」平面上（字高方向随短边，baseline 沿长边），
             # 不用纯旋转——纯旋转字高恒竖直，与短边方向不一致。
@@ -2101,11 +2103,11 @@ def _draw_slope_tags(canvas: _Canvas, projector: Projector,
             # 背离三角」的方向外移。偏移量 = 文字半宽在基线方向上的投影
             # + 0.5mm 间隙（长文字如 1:10000 也不压边线）。此前沿 v 偏移是
             # 平行于短边滑动，文字滑到了边末端的拐角外。
-            short_mid = ((base2[0] + apex[0]) / 2,
-                         (base2[1] + apex[1]) / 2)
+            short_mid = ((base1[0] + apex[0]) / 2,
+                         (base1[1] + apex[1]) / 2)
             px, py = vy, -vx                    # 页面内垂直短边
-            if px * (base1[0] - base2[0]) + py * (base1[1] - base2[1]) > 0:
-                px, py = -px, -py               # base1 在体内一侧，翻向背离三角
+            if px * (base2[0] - base1[0]) + py * (base2[1] - base1[1]) > 0:
+                px, py = -px, -py               # 指向体内（base2 侧）则翻向背离三角
             label = f"1:{n}"
             # 先定字号再测宽：get_string_width 按后端当前字体度量，
             # 不 set_font 会拿到上次绘制残留字号的宽度，间隙算不准。
