@@ -505,9 +505,33 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
             fork = next((p for p in chain_q if p in anchor_set(anchor)),
                         None)
 
+            def _commit_arm(pts: list[Vec3], picked: dict[int, Vec2],
+                            target: Vec2, root: Vec3) -> None:
+                """落盘臂伸缩：w(j) = target - Σ_{k<j} Δ_k 逐区间平移。
+
+                段 j 净伸缩恰为 Δ_j、root 端位移恰为 target，stop（分叉
+                点，pts[-1]）不动，臂外侧枝随挂点刚性跟随。
+                """
+                arm = set(pts[:-1])
+                moved = set(arm)
+                acc = (0.0, 0.0)
+                _chain_debug.append(
+                    "arm shift: root=" + str(root) + " picked="
+                    + "; ".join(
+                        f"{j}:{classify(real[parent[pts[j]][1]].type,
+                                        real[parent[pts[j]][1]].skey)}"
+                        f"=({picked[j][0]:.1f},{picked[j][1]:.1f})"
+                        for j in picked))
+                for j in range(len(pts) - 1):
+                    w = _v2_sub(target, acc)
+                    pos[pts[j]] = _v2_add(pos[pts[j]], w)
+                    for c in children.get(pts[j], ()):
+                        if c not in moved:
+                            _shift_subtree(c, w, moved)
+                    acc = _v2_add(acc, picked.get(j, (0.0, 0.0)))
+
             def _arm_shift(root: Vec3, target: Vec2,
-                           stop: Vec3 | None,
-                           commit_partial: bool = False) -> bool:
+                           stop: Vec3 | None) -> bool:
                 """沿 root→stop 谱系臂贪心伸缩各段吃满 target。
 
                 每段两种操作：延长（沿段轴正放）或缩短（反向收），容量
@@ -518,11 +542,7 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                 单方向吃分量会再引入正交残差、需回头续吃，一次性移除
                 操作会饿死），吃满（remain < 0.4）才落盘返回 True；吃
                 不满不落盘返回 False，交下一级兜底。落盘按
-                w(j) = target - Σ_{k<j} Δ_k 逐区间平移：段 j 净伸缩恰为
-                Δ_j、root 端位移恰为 target，stop（分叉点）不动，臂外
-                侧枝随挂点刚性跟随。commit_partial=True（组内闭环兜底
-                前的 permissive 预跑）时吃不满也落盘已合法吃到的容量：
-                以 Σpicked 为平移目标返回 True。
+                w(j) = target - Σ_{k<j} Δ_k 逐区间平移（_commit_arm）。
                 """
                 pts = _anc(root)
                 if stop is not None and stop in pts:
@@ -613,39 +633,96 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                     if best[2] <= 1e-9:
                         pool.remove(best)
                 if _v2_len(remain) >= 0.4:
-                    # 严格模式吃不满零落盘（先算后动，交下一级兜底）；
-                    # permissive 模式（组内闭环兜底前）落盘已合法吃到的
-                    # 容量：以 eff_target=Σpicked 平移——不能沿用原
-                    # target，否则吃剩的残差会整段灌进 fork 邻段把符号
-                    # 拉歪。
-                    if not (commit_partial and picked):
-                        return False
-                    eff = (0.0, 0.0)
-                    for v in picked.values():
-                        eff = _v2_add(eff, v)
-                    _chain_debug.append(
-                        f"arm partial: root={root} "
-                        f"eff=({eff[0]:.1f},{eff[1]:.1f}) "
-                        f"leftover={_v2_len(remain):.1f}")
-                    target = eff
-                arm = set(pts[:-1])
-                moved = set(arm)
-                acc = (0.0, 0.0)
-                _chain_debug.append(
-                    "arm shift: root=" + str(root) + " picked="
-                    + "; ".join(
-                        f"{j}:{classify(real[parent[pts[j]][1]].type,
-                                        real[parent[pts[j]][1]].skey)}"
-                        f"=({picked[j][0]:.1f},{picked[j][1]:.1f})"
-                        for j in picked))
-                for j in range(len(pts) - 1):
-                    w = _v2_sub(target, acc)
-                    pos[pts[j]] = _v2_add(pos[pts[j]], w)
-                    for c in children.get(pts[j], ()):
-                        if c not in moved:
-                            _shift_subtree(c, w, moved)
-                    acc = _v2_add(acc, picked.get(j, (0.0, 0.0)))
+                    # 严格模式吃不满零落盘（先算后动，交下一级兜底）。
+                    return False
+                _commit_arm(pts, picked, target, root)
                 return True
+
+            def _joint_ext_solve(q: Vec3, anchor: Vec3,
+                                 fork: Vec3 | None, gap: Vec2) -> None:
+                """组内闭环兜底：两臂"只延长"联合贪心吃 gap。
+
+                严格双臂伸缩死于方向锥死区后，单臂自己的延长方向族张
+                不出残差方向（q 臂只剩反向压缩、anchor 臂腿不可压），
+                但两臂延长向合起来通常能张满平面（等轴测两轴互成 60°，
+                单臂死区恰是另一臂的延长锥）。联合池只取延长向、符号
+                段不进池：符号恒等比，跨段伸缩必溢出/留缝（1000-PL-
+                12001 旁路 5 处符号溢出 2.2~3.5mm、管压到 7.2mm 实
+                锤）；直管/腿延长=多画管线，视觉无害——闭环按"长的一
+                条路"画，短的一边延长去接（用户定稿 2026-12）。q 侧
+                op 使 gap += d·take、anchor 侧使 gap -= d·take，统一
+                gap -= v·take（v = ±d）后共池贪心；各自 Σpicked 落盘
+                （残差不灌 fork 邻段）。吃不动即止，剩余交弦线弹性/
+                腿端豁免。
+                """
+                arms: list[tuple[Vec3, list[Vec3], float]] = []
+                for root, sign in ((q, -1.0), (anchor, 1.0)):
+                    pts = _anc(root)
+                    if fork is not None and fork in pts:
+                        pts = pts[:pts.index(fork) + 1]
+                    if len(pts) >= 2:
+                        arms.append((root, pts, sign))
+                pool: list[list] = []
+                for _root, pts, sign in arms:
+                    for i in range(len(pts) - 1):
+                        pq, pi = pts[i], pts[i + 1]
+                        if pq not in pos or pi not in pos:
+                            continue
+                        seg = _v2_sub(pos[pq], pos[pi])
+                        n = _v2_len(seg)
+                        if n < 1e-6:
+                            continue
+                        cls = classify(real[parent[pq][1]].type,
+                                       real[parent[pq][1]].skey)
+                        if cls == "PIPE":
+                            tier = 0
+                        elif cls in ("ELBOW", "TEE"):
+                            tier = 1
+                        else:
+                            continue        # 符号段不伸缩（恒等比）
+                        d = (seg[0] / n, seg[1] / n)
+                        v = (sign * d[0], sign * d[1])
+                        pool.append([pts, i, v, 400.0, tier, sign])
+                remain = gap
+                picked: dict[int, dict[int, Vec2]] = {}
+                rounds = 0
+                while _v2_len(remain) >= 0.4:
+                    rounds += 1
+                    if rounds > 400:
+                        break
+                    best, best_p, best_t = None, 0.05, 3
+                    for op in pool:
+                        proj = remain[0] * op[2][0] + remain[1] * op[2][1]
+                        if proj <= 0.05:
+                            continue
+                        if op[4] < best_t or (op[4] == best_t
+                                              and proj > best_p):
+                            best, best_p, best_t = op, proj, op[4]
+                    if best is None:
+                        break
+                    take = min(best_p, best[3])
+                    pts, i, v, sign = best[0], best[1], best[2], best[5]
+                    step = (v[0] * take, v[1] * take)
+                    # 段净伸缩 Δ = d·take = sign·step（延长向落盘）
+                    dq = (sign * step[0], sign * step[1])
+                    arm_pk = picked.setdefault(id(pts), {})
+                    arm_pk[i] = _v2_add(arm_pk.get(i, (0.0, 0.0)), dq)
+                    remain = _v2_sub(remain, step)
+                    best[3] -= take
+                    if best[3] <= 1e-9:
+                        pool.remove(best)
+                for root, pts, _sign in arms:
+                    pk = picked.get(id(pts))
+                    if not pk:
+                        continue
+                    eff = (0.0, 0.0)
+                    for vv in pk.values():
+                        eff = _v2_add(eff, vv)
+                    _chain_debug.append(
+                        f"joint ext: root={root} "
+                        f"eff=({eff[0]:.1f},{eff[1]:.1f}) "
+                        f"left={_v2_len(remain):.1f}")
+                    _commit_arm(pts, pk, eff, root)
 
             tag = "elastic-q"
             if not _arm_shift(q, err, fork):
@@ -690,22 +767,17 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                     box[2], box[3] = max(xs), max(ys)
                 else:
                     # 组内闭环（两侧包盒均未登记）：两臂严格伸缩死于方向
-                    # 锥死区，先 permissive 落盘两臂能合法吃掉的容量把残
-                    # 差压到最小（q 侧优先、仍有残差再挪 anchor 侧）；闭
-                    # 合点若为弯头/三通腿端，子树平移会把剩余残差整段灌
-                    # 进腿——6.75mm 腿横拉成 30mm+ 歪腿（77.8° QA skew，
-                    # 1000-PL-12001 "弯头折过来"实锤）——腿端保持错位交
-                    # 直管弹性横跨（直管闭环不修的同一设计行为）；非腿端
-                    # 闭合仍按原子树平移接上。
-                    _arm_shift(q, (-resid_v[0], -resid_v[1]), fork,
-                               commit_partial=True)
+                    # 锥死区后，先两臂"只延长"联合贪心吃残差（_joint_
+                    # ext_solve：符号零伸缩、管/腿只画长不画短——旁路保
+                    # 持自然长度不被挤压，短的一边延长去接）；仍闭合不
+                    # 上且闭合点为弯头/三通腿端时，子树平移会把剩余残差
+                    # 整段灌进腿——6.75mm 腿横拉成 30mm+ 歪腿（77.8°
+                    # QA skew，1000-PL-12001 "弯头折过来"实锤）——腿端
+                    # 保持错位交直管弹性横跨（直管闭环不修的同一设计行
+                    # 为）；非腿端闭合仍按原子树平移接上。
+                    _joint_ext_solve(q, anchor, fork, resid_v)
                     req = _v2_add(pos[anchor], off)
                     resid_v = _v2_sub(pos[q], req)
-                    if _v2_len(resid_v) >= 0.4:
-                        _arm_shift(anchor, resid_v, fork,
-                                   commit_partial=True)
-                        req = _v2_add(pos[anchor], off)
-                        resid_v = _v2_sub(pos[q], req)
                     hit = parent.get(q)
                     comp = real[hit[1]] if hit is not None else None
                     is_leg = comp is not None and classify(
