@@ -506,7 +506,8 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                         None)
 
             def _arm_shift(root: Vec3, target: Vec2,
-                           stop: Vec3 | None) -> bool:
+                           stop: Vec3 | None,
+                           commit_partial: bool = False) -> bool:
                 """沿 root→stop 谱系臂贪心伸缩各段吃满 target。
 
                 每段两种操作：延长（沿段轴正放）或缩短（反向收），容量
@@ -519,7 +520,9 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                 不满不落盘返回 False，交下一级兜底。落盘按
                 w(j) = target - Σ_{k<j} Δ_k 逐区间平移：段 j 净伸缩恰为
                 Δ_j、root 端位移恰为 target，stop（分叉点）不动，臂外
-                侧枝随挂点刚性跟随。
+                侧枝随挂点刚性跟随。commit_partial=True（组内闭环兜底
+                前的 permissive 预跑）时吃不满也落盘已合法吃到的容量：
+                以 Σpicked 为平移目标返回 True。
                 """
                 pts = _anc(root)
                 if stop is not None and stop in pts:
@@ -584,7 +587,7 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                     if rounds > 400:
                         _chain_debug.append(
                             f"arm fail: rounds root={root}")
-                        return False
+                        break
                     best, best_p, best_t = None, 0.05, 3
                     for op in pool:
                         if op[2] <= 1e-9:
@@ -600,7 +603,7 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                             f"arm fail: no capacity root={root} "
                             f"target=({target[0]:.1f},{target[1]:.1f}) "
                             f"arm_len={len(pts)}")
-                        return False
+                        break
                     i, u, cap = best[0], best[1], best[2]
                     take = min(best_p, cap)
                     step = (u[0] * take, u[1] * take)
@@ -609,6 +612,22 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                     best[2] = cap - take
                     if best[2] <= 1e-9:
                         pool.remove(best)
+                if _v2_len(remain) >= 0.4:
+                    # 严格模式吃不满零落盘（先算后动，交下一级兜底）；
+                    # permissive 模式（组内闭环兜底前）落盘已合法吃到的
+                    # 容量：以 eff_target=Σpicked 平移——不能沿用原
+                    # target，否则吃剩的残差会整段灌进 fork 邻段把符号
+                    # 拉歪。
+                    if not (commit_partial and picked):
+                        return False
+                    eff = (0.0, 0.0)
+                    for v in picked.values():
+                        eff = _v2_add(eff, v)
+                    _chain_debug.append(
+                        f"arm partial: root={root} "
+                        f"eff=({eff[0]:.1f},{eff[1]:.1f}) "
+                        f"leftover={_v2_len(remain):.1f}")
+                    target = eff
                 arm = set(pts[:-1])
                 moved = set(arm)
                 acc = (0.0, 0.0)
@@ -670,7 +689,32 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                     box[0], box[1] = min(xs), min(ys)
                     box[2], box[3] = max(xs), max(ys)
                 else:
-                    _shift_subtree(q, (-resid_v[0], -resid_v[1]), set())
+                    # 组内闭环（两侧包盒均未登记）：两臂严格伸缩死于方向
+                    # 锥死区，先 permissive 落盘两臂能合法吃掉的容量把残
+                    # 差压到最小（q 侧优先、仍有残差再挪 anchor 侧）；闭
+                    # 合点若为弯头/三通腿端，子树平移会把剩余残差整段灌
+                    # 进腿——6.75mm 腿横拉成 30mm+ 歪腿（77.8° QA skew，
+                    # 1000-PL-12001 "弯头折过来"实锤）——腿端保持错位交
+                    # 直管弹性横跨（直管闭环不修的同一设计行为）；非腿端
+                    # 闭合仍按原子树平移接上。
+                    _arm_shift(q, (-resid_v[0], -resid_v[1]), fork,
+                               commit_partial=True)
+                    req = _v2_add(pos[anchor], off)
+                    resid_v = _v2_sub(pos[q], req)
+                    if _v2_len(resid_v) >= 0.4:
+                        _arm_shift(anchor, resid_v, fork,
+                                   commit_partial=True)
+                        req = _v2_add(pos[anchor], off)
+                        resid_v = _v2_sub(pos[q], req)
+                    hit = parent.get(q)
+                    comp = real[hit[1]] if hit is not None else None
+                    is_leg = comp is not None and classify(
+                        comp.type, comp.skey) in ("ELBOW", "TEE") and (
+                        not comp.centre_points
+                        or all(geometry.dist(q, p.xyz) > 1e-6
+                               for p in comp.centre_points))
+                    if not is_leg:
+                        _shift_subtree(q, (-resid_v[0], -resid_v[1]), set())
             _chain_qa.append(
                 f"QA closure: anchor={anchor} far={q} "
                 f"err0={_v2_len(err):.2f} "
