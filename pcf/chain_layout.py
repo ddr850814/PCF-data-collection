@@ -345,26 +345,33 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                 _chain_debug.append(
                     f"PIPE chord: idx={idx} req={req} occ={pos[far]} "
                     f"owner={parent.get(far)}")
-                if perp > 2.0:
-                    # 横向错位超阈：两端点分属两条链、写入位置横向脱开，
-                    # 直接横跨会把本该沿 d 的直管画成斜线。登记闭环把
-                    # far 侧拉回 d 轴线；轴向差仍是直管弹性，保持横跨。
-                    closures.append((far, s, _v2_add(
-                        perp_v, _v2_sub(pos[far], pos[s]))))
-                    _chain_qa.append(
-                        f"QA chord fix: far={far} frm={s} perp={perp:.2f}")
-                elif (pos[far][0] - pos[s][0]) * d[0] \
-                        + (pos[far][1] - pos[s][1]) * d[1] < 2.0:
+                span = (pos[far][0] - pos[s][0]) * d[0] \
+                    + (pos[far][1] - pos[s][1]) * d[1]
+                if span < 2.0:
                     # 对接位过近/反向：相向两链走过头，far 的占用位落在
                     # 入口 s 的反向侧（或不足最小可画跨距）。管长恒正无
                     # 法表达负跨距，横跨画线必然反向、插进对侧符号里
-                    # （HOS-12004 旁路管 52 插进阀门实锤）。按全量 gapv
-                    # 登记闭环，补偿链把 far 侧支链拉回正向对接位；正向
-                    # 远距 gap 才是直管弹性，保持横跨不修。
+                    # （HOS-12004 旁路管 52 插进阀门、CAT1-12001 管45
+                    # 反向画 54.9mm 实锤）。按全量 gapv 登记闭环，补偿
+                    # 链把 far 侧支链拉回正向对接位（弹性两臂吃不满时
+                    # joint-ext 延长对面直管去接）；正向远距 gap 才是直
+                    # 管弹性，保持横跨不修。判定必须先于 perp 分支：
+                    # 反向脱开常伴随横向错位（perp>2），原顺序会被 perp
+                    # 分支截胡只修横向，反向大脱开留给横跨管画反向超长
+                    # 线（CAT1-12001 实锤）。
                     closures.append((far, s, _v2_sub(req, pos[s])))
                     _chain_qa.append(
                         f"QA chord overlap: far={far} frm={s} "
                         f"gap={_v2_len(gapv):.2f}")
+                elif perp > 2.0:
+                    # 横向错位超阈（正向对接）：两端点分属两条链、写入位
+                    # 置横向脱开，直接横跨会把本该沿 d 的直管画成斜线。
+                    # 登记闭环把 far 侧拉回 d 轴线；轴向差仍是直管弹性，
+                    # 保持横跨。
+                    closures.append((far, s, _v2_add(
+                        perp_v, _v2_sub(pos[far], pos[s]))))
+                    _chain_qa.append(
+                        f"QA chord fix: far={far} frm={s} perp={perp:.2f}")
                 else:
                     _chain_qa.append(
                         f"QA chord: far={far} frm={s} "
