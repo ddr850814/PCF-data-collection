@@ -1583,7 +1583,7 @@ def _render_document(
                                     draw_centre, doc, options)
 
     # 缓坡管注释：图面按不斜画，管旁注坡度三角 + 实测比例（检测窗口
-    # 1:10000~1:100，见 symbols_draw._draw_slope_tags 顶部注释）
+    # 1:1000~1:100，见 symbols_draw._draw_slope_tags 顶部注释）
     _draw_slope_tags(canvas, projector, comps)
 
     # MESSAGE 纯标注（不占位——不进组件集/分页规划/避让集合；分页由
