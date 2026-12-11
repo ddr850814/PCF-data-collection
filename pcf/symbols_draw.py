@@ -849,6 +849,7 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                     instrument_tags: list | None = None,
                     bore_tags: list | None = None,
                     gasket_block_tasks: list | None = None,
+                    swf_tasks: list | None = None,
                     ) -> Vec2 | None:
     """Draw one component: symbol dispatch (SKEY library first, hand-drawn
     fallback) plus its special-cased families (flanges, reducers, instruments).
@@ -881,6 +882,32 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
     cont_copy = comp.is_continuation_copy()
     # 链式布局整图缩放：示意腿长同乘 schematic_scale（位置表已缩放）
     leg_mm = _SCHEMATIC_LEG_MM * getattr(proj, "schematic_scale", 1.0)
+    # SW 端口承插标记任务收集：END-POINT 连接码 SW 的端口贴官方 SWF 库
+    # 符号（延后统一画，压过全部组件本体；焊点路径先画占集，此处同缝跳
+    # 过）。口朝宿主（承口件）张、杯身包住插入管：u 取宿主最近邻接点
+    # − 端口（内向轴），横向 _across_v 走同轴。管件自身 SW 端照贴
+    # （承插端口码在 PCF 里落谁头上不定），同一接缝双贴由去重集兜底。
+    if swf_tasks is not None and not cont_copy \
+            and classify(comp.type, comp.skey) != "PIPE":
+        swf_tol = geometry.model_tolerance(doc)
+        for e3 in comp.end_points:
+            if e3.connection_type != "SW":
+                continue
+            # 朝向按宿主端口内向轴定（用户定稿）：u = 宿主最近邻接点
+            # （阀对端/三通中心点）− 端口，口朝宿主（承口件）张、杯身
+            # 包住插入管；横向 _across_v 走同轴。不查缝上邻件——WELD
+            # 焊口两端同缝点、短支管参选都会把朝向带歪。
+            others = [q for q in (*comp.connection_points(),
+                                  *comp.centre_points)
+                      if geometry.dist(q.xyz, e3.xyz) > swf_tol]
+            if not others:
+                continue
+            near = min(others, key=lambda q: geometry.dist(q.xyz, e3.xyz))
+            swf_tasks.append((proj.page(e3.xyz),
+                              _v2_sub(proj.page(near.xyz), proj.page(e3.xyz)),
+                              flange_bar,
+                              (near.x - e3.x, near.y - e3.y, near.z - e3.z),
+                              e3.xyz))
     # 偏心变径也使用统一点偏移：上游变径会带动整个下游变径；
     # 符号 START 随上游平移，EXIT 仍由自身偏心量正算，避免管端与符号脱节。
     eps = [proj.page(p.xyz) for p in comp.end_points]
@@ -1662,6 +1689,52 @@ def _draw_flso_block(canvas: _Canvas, proj: Projector, at: Vec2, u_in: Vec2,
     # 方块本体：4 边描边（同 FLSO 符号 stroke 形态）
     for i in range(4):
         canvas.line(corners[i], corners[(i + 1) % 4], width=width, record=False)
+
+
+# 本图已贴 SWF 承插标记的图面点：焊点路径与端口延后任务双入口去重——
+# 同一承插接缝只贴一枚（焊点路径在组件循环后先画占集，端口任务查集跳过）。
+_SWF_MARKED: list[Vec2] = []
+
+
+def _draw_swf_block(canvas: _Canvas, proj: Projector, at: Vec2, u_in: Vec2,
+                    h: float, run3: tuple | None = None,
+                    wp: tuple | None = None) -> bool:
+    """SW 端口贴附 SWF 库符号（承插焊插座标记）。
+
+    SWF 出入口同点（收笔 X≈0），走不进 _draw_symbol_2pt 的 span 门槛
+    （span≈0 拒画）——按端口贴附专用画法：符号 X 轴映射 u_in（口朝插
+    入件张口，承插杯身留在端口件侧），整体高 h（法兰杠宽度体系），横向
+    _across_v 等轴测斜向族（同 FLSO 方块），描边 record=False（骑在管
+    线上，不扰动尺寸布点）。图面 2.5mm 内已贴过（焊点吸附位移同级）或
+    符号缺失返回 False，焊点路径借此回退手绘括号。
+    """
+    for w in _SWF_MARKED:
+        if _v2_len(_v2_sub(at, w)) < 2.5:
+            return False
+    try:
+        from .asc_symbols import find_symbol_full
+        found = find_symbol_full("SWF")
+    except Exception:
+        found = None
+    if not found or not found[0]:
+        return False
+    sym, _orient, _stop = found
+    ln = _v2_len(u_in)
+    u = _v2_scale(u_in, 1.0 / ln) if ln > 1e-9 else (1.0, 0.0)
+    across = _across_v(proj, run3, wp, u) or _v2_perp(u)
+    ys = [c for seg in sym for c in (seg[1], seg[3])]
+    perp = (max(ys) - min(ys)) if ys else 0.0
+    if perp <= 1e-9:
+        return False
+    s = h / perp
+    for x1, y1, x2, y2 in sym:
+        a = _v2_add(at, (u[0] * x1 * s + across[0] * y1 * s,
+                         u[1] * x1 * s + across[1] * y1 * s))
+        b = _v2_add(at, (u[0] * x2 * s + across[0] * y2 * s,
+                         u[1] * x2 * s + across[1] * y2 * s))
+        canvas.line(a, b, width=0.5, record=False)
+    _SWF_MARKED.append(at)
+    return True
 
 
 def _flange_bar_height(proj, doc, comp, bar_mm: float) -> float:
@@ -2828,6 +2901,14 @@ def _draw_weld_symbol(canvas: _Canvas, proj: Projector, weld: Weld,
     along = _v2_norm(_v2_sub(proj.page(weld.insert_toward), dot))
     if along == (0.0, 0.0):
         canvas.dot(dot, r=0.9)
+        return
+    # 承插缝贴官方 SWF 库符号（口朝承口件张、杯身包住插入管，与端口
+    # 路径同向；_SWF_MARKED 占集与端口延后任务去重）。库缺 SWF 回退
+    # 手绘方括号（老画法，括号仍朝插入件）。
+    if _draw_swf_block(canvas, proj, dot, _v2_scale(along, -1.0),
+                       _SW_SPINE_MM,
+                       _v2_sub(weld.xyz, weld.insert_toward),
+                       weld.insert_toward):
         return
     across = _iso_cross_dir(proj, along)
     half = _SW_SPINE_MM / 2

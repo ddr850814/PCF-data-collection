@@ -55,7 +55,7 @@ from .sheet_tables import (_bom_capacity, _bom_class, _bom_key,
                            _draw_title_block, _item_sort_key)
 from .symbols_draw import (Callout, _CALLOUT_CLEARANCE_MM, _FLANGE_BANDS,
                            _FLANGE_BAND_CACHE, _FLANGE_WELDS, _MSG_FONT,
-                           _NONPIPE_PAGE_PTS, _PIPE_RUNS_CACHE,
+                           _NONPIPE_PAGE_PTS, _PIPE_RUNS_CACHE, _SWF_MARKED,
                            _across_v, _bore_tag_text,
                            _continuation_eccentric_offsets,
                            _coordinate_lines, _coordinate_text,
@@ -63,7 +63,7 @@ from .symbols_draw import (Callout, _CALLOUT_CLEARANCE_MM, _FLANGE_BANDS,
                            _draw_component, _draw_equipment_connections,
                            _draw_gasket_mate_blocks, _draw_instrument_tag,
                            _draw_spool_annotations, _draw_slope_tags,
-                           _draw_symbol_2pt,
+                           _draw_swf_block, _draw_symbol_2pt,
                            _draw_weld_symbol, _eccentric_offset_pairs,
                            _eccentric_small_side_offsets,
                            _fitting_symbol_targets, _flange_faces,
@@ -1516,6 +1516,7 @@ def _render_document(
     # ---- symbol pass -----------------------------------------------------
     _FLANGE_BANDS.clear()      # 每张图重置接带注册表（焊点吸附用）
     _FLANGE_WELDS.clear()
+    _SWF_MARKED.clear()        # 每张图重置 SWF 承插标记去重集
     _FLANGE_BAND_CACHE.clear()  # 接带计算缓存同图失效（proj 偏移已定型）
     # 管架定向管段缓存按图重置：它以 id(proj) 为键，批量渲染时新 Projector 可能
     # 复用已释放对象的 id，命中残留缓存会把管架对到别的图的管段上。
@@ -1544,6 +1545,9 @@ def _render_document(
     # 仪表位号圈只在此收集，画在标注链最末（callouts 之后）统一放置
     instrument_tags: list[tuple[Vec2, Component]] = []
     gasket_block_tasks: list = []
+    # SW 端口 SWF 承插标记任务同链收集：组件循环只收集，延后到垫片方块
+    # 之后统一画（焊点路径先画占集，同缝端口任务在去重集上跳过）
+    swf_tasks: list = []
     # 变径「大X小」就地标签同链收集：标注链最末统一避让放置
     bore_tags: list[tuple[Vec2, Vec2, str, float]] = []
     # 接图/终点坐标盒子（tags, 锚点, 文字行, 图心）同链收集：延后到
@@ -1567,7 +1571,8 @@ def _render_document(
                                          flange_face_pts, flange_bar_mm,
                                          olet_header_pts, olet_branch_conn,
                                          reducer_runs, instrument_tags,
-                                         bore_tags, gasket_block_tasks)
+                                         bore_tags, gasket_block_tasks,
+                                         swf_tasks)
         except Exception as exc:  # defensive: a bad record must not kill the sheet
             warnings.append(f"component {idx} ({comp.type}): not drawn ({exc})")
             anchor = None
@@ -1853,6 +1858,12 @@ def _render_document(
         if not gtask_cc:
             _draw_gasket_mate_blocks(canvas, projector, doc, gtask_comp,
                                      gtask_eps, gtask_bar)
+    # SW 端口 SWF 承插标记统一延后画（组件循环只收集；焊点路径已在上面
+    # 画过并占集，同缝端口任务在 _draw_swf_block 去重集上跳过——一个承
+    # 插接缝只贴一枚）
+    for swf_at, swf_u, swf_h, swf_run3, swf_wp in swf_tasks:
+        _draw_swf_block(canvas, projector, swf_at, swf_u, swf_h,
+                        swf_run3, swf_wp)
 
     # ---- 接图/终点盒子延后统一放置（球标后、仪表圈前）------------------------
     # 时序盲区修复：同 cont 循环内盒子先 place、幻影/示意虚线后画，评分时
