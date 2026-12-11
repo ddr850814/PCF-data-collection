@@ -536,8 +536,9 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
 
                 每段两种操作：延长（沿段轴正放）或缩短（反向收），容量
                 按段类型：直管延到 400 / 缩到余 3；弯头三通腿当短管
-                ±腿长；其余符号 1/4 段长微调。段类别分优先级（直管 >
-                腿 > 刚性符号）、同档内取投影最大的操作吃 min(投影, 容
+                ±腿长；刚性符号段不进池（零挪动，见池构建注释）。段类
+                别分优先级（直管 >
+                腿）、同档内取投影最大的操作吃 min(投影, 容
                 量)，容量随吃递减、未耗尽可复用（等轴测两轴互成 60°，
                 单方向吃分量会再引入正交残差、需回头续吃，一次性移除
                 操作会饿死），吃满（remain < 0.4）才落盘返回 True；吃
@@ -552,7 +553,7 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                     return False
                 pool: list[list] = []
                 # 段优先级：0 直管（弹性件，闭差首选） / 1 弯头三通腿 /
-                # 2 其余刚性符号（0.25n 微调收尾）。同档内才比投影——纯
+                # 刚性符号段不进池（零挪动）。同档内才比投影——纯
                 # 最大投影会把 22mm 闭差整条喂给方向恰好顺的弯头腿、两
                 # 侧直管纹丝不动（15020 左上弯头腿拉到 25.8mm 实锤）；
                 # 腿兜底（无直管的 TEE↔TEE 区间）与刚性件零挪动两条既
@@ -590,8 +591,15 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                         cap_x, cap_s = 400.0, 0.0
                         tier = 1
                     else:
-                        cap_x = cap_s = 0.25 * n
-                        tier = 2
+                        # 刚性符号段不进池（与 _joint_ext_solve「符号段
+                        # 不伸缩」同一定稿：符号恒等比，占位压到本体自
+                        # 然宽以下符号必向两侧溢出盖邻件——17016 PCV
+                        # 占位压 3.47 低于 CV 本体自然宽 13.86、阀体两
+                        # 侧各伸 ~1.7mm 盖住垫片缝直打法兰杠实锤；延长
+                        # 向也弃——占位拉开会把端面接缝拉断（OLET 断口
+                        # 0.9mm 实锤）。臂上直管/腿吃不满时零落盘交②级
+                        # 锚臂，锚臂也无容量再落 joint-ext/box-shift。
+                        continue
                     pool.append([i, (d[0], d[1]), cap_x, tier])
                     pool.append([i, (-d[0], -d[1]), cap_s, tier])
                 picked: dict[int, tuple[float, float]] = {}
