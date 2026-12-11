@@ -453,8 +453,19 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
             req = _v2_add(p_in, _v2_scale(d, natural))
             if _write(idx, far, req, s):
                 if comp.centre_points:
-                    _write(idx, comp.centre_points[0].xyz,
-                           _v2_mid(p_in, pos[far]), s)
+                    cp = comp.centre_points[0].xyz
+                    # OLET 贴附中心点常与宿主管端建模尾差共点（≤tol 双键，
+                    # 1000-CWR-10006 实锤：主管端 z=.163、中心点/WELD
+                    # z=.162，尾差 1μm）。中心点经 centre_points 通道写位，
+                    # 不走 others 的 tol 过滤，中点落位会把它摆上支管方向
+                    # （世界 +Z=页面竖直）浮离主管链线——尺寸端点读这个键
+                    # 整档歪斜且两侧反向（387 档 -34.8°、2135 档 -27.7°，
+                    # 后续档两端全在链线保持 -30°，同一串链两组角度不一）。
+                    # 有共点已摆键即吸附其图面位，无才落支管方向中点。
+                    near = next((k for k in pos
+                                 if geometry.dist(k, cp) <= tol), None)
+                    _write(idx, cp, pos[near] if near is not None
+                           else _v2_mid(p_in, pos[far]), s)
                 frontier.append((far, d))
             else:
                 closures.append((far, s, _v2_sub(req, p_in)))
