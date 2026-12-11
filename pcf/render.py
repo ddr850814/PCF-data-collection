@@ -1552,9 +1552,11 @@ def _render_document(
     pcolors = options.pipeline_colors or {}
     for idx, (comp, ref) in enumerate(comps):
         # 语义标签：直管段按管线号（拆图/分图按 run 定位），其余元件按
-        # UCI（缺省退回序号）。PDF 出图后端原样忽略。
+        # UCI（缺省退回序号）。后两位带 ITEM-CODE/描述：GUI 预览悬停提示
+        # 用；PDF 出图后端原样忽略。
         tag = (("pipe", ref) if classify(comp.type, comp.skey) == "PIPE"
                else ("component", comp.uci or str(idx)))
+        tag = tag + (comp.item_code or "", comp.description or "")
         try:
             with canvas.tagged(*tag):
                 rgb = pcolors.get(ref or "")

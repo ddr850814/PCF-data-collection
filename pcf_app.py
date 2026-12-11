@@ -192,9 +192,12 @@ class PcfApp:
         left_frame = ttkb.Frame(main_paned)
         main_paned.add(left_frame, weight=3)
 
-        ttkb.Label(left_frame, text="图面预览（Ctrl+滚轮缩放 / 拖动平移 / 双击复位 / 单击焊点改号）",
-                   font=("-size", 11, "-weight", "bold"),
-                   bootstyle=INVERSE).pack(fill=X, pady=(0, 4))
+        # 黑色标题栏（定稿 2026-12-11）：取消原操作提示文案，改作元件
+        # 悬停提示——鼠标经过图面零件显示其 ITEM-CODE 与描述
+        self._hover_title_var = tk.StringVar()
+        ttkb.Label(left_frame, textvariable=self._hover_title_var,
+                   font=("-size", 10), bootstyle=INVERSE,
+                   anchor="w", padding=(6, 0)).pack(fill=X, pady=(0, 4))
 
         # 焊点编号 JSON 批量导入/导出：编号不落库，{weld_key: 编号} 平铺文件
         weld_btns = ttkb.Frame(left_frame)
@@ -234,7 +237,9 @@ class PcfApp:
         self.preview_canvas.bind("<B1-Motion>", self._on_preview_motion)
         self.preview_canvas.bind("<ButtonRelease-1>", self._on_preview_release)
         self.preview_canvas.bind("<Motion>", self._on_preview_hover)
-        self.preview_canvas.bind("<Leave>", lambda e: self._clear_weld_hover())
+        self.preview_canvas.bind(
+            "<Leave>", lambda e: (self._clear_weld_hover(),
+                                  self._hover_title_var.set("")))
         self.preview_canvas.bind("<Double-Button-1>",
                                  lambda e: self._reset_preview_view())
 
@@ -817,6 +822,8 @@ class PcfApp:
             self._preview_scene = None
             self._preview_result = None
             self._weld_items = []
+            self._comp_items = []
+            self._hover_title_var.set("")
             if path is not _UNSET:
                 self._preview_path = path
             c.create_text(cw // 2, ch // 2, text="（该管线无图面内容）",
@@ -826,6 +833,13 @@ class PcfApp:
         self._preview_result = result
         self._weld_items = [(i, it) for i, it in enumerate(scene.items)
                             if it.tags and it.tags[0] == "weld"]
+        # 元件/直管图元 + 包围盒（悬停提示按 6px 阈值几何拾取，先过 bbox
+        # 预筛降开销）；渲染端标签后两位是 ITEM-CODE/描述
+        self._comp_items = [
+            (it, bb) for it in scene.items
+            if (bb := self._scene_item_bbox(it)) and
+            it.tags and it.tags[0] in ("component", "pipe")]
+        self._hover_title_var.set("")
         self._preview_label = label
         if path is not _UNSET:
             self._preview_path = path
@@ -1293,6 +1307,49 @@ class PcfApp:
         self._hover_weld_idx = None
         self._hover_status = None
 
+    @staticmethod
+    def _scene_item_bbox(item):
+        """图元的页 mm 包围盒（悬停拾取预筛用）；无几何返回 None。"""
+        if item.kind == "line" and len(item.pts) == 2:
+            (x0, y0), (x1, y1) = item.pts
+            return (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+        if item.kind in ("rect", "ellipse") and item.box:
+            b = item.box
+            return (b[0], b[1], b[0] + b[2], b[1] + b[3])
+        if item.kind == "polygon" and item.pts:
+            xs = [p[0] for p in item.pts]
+            ys = [p[1] for p in item.pts]
+            return (min(xs), min(ys), max(xs), max(ys))
+        if item.kind == "text" and item.pts:
+            tx, ty = item.pts[0]
+            return (tx - 4.0, ty - 4.0, tx + 4.0, ty + 4.0)
+        return None
+
+    def _update_hover_title(self, e):
+        """标题栏悬停提示（定稿 2026-12-11）：鼠标附近最近的零件图元显示
+        其 ITEM-CODE 与描述（渲染端 component/pipe 标签后两位携带）。
+        6px 阈值与点击拾取一致；合并总图（无 _preview_path）同样生效。"""
+        var = self._hover_title_var
+        view = getattr(self, "_preview_view", None)
+        comps = getattr(self, "_comp_items", None)
+        if view is None or not comps:
+            var.set("")
+            return
+        k, ox, oy = view
+        x, y = (e.x - ox) / k, (e.y - oy) / k
+        best, best_d = None, 6.0 / k
+        for item, (bx0, by0, bx1, by1) in comps:
+            if not (bx0 - 1.0 <= x <= bx1 + 1.0 and by0 - 1.0 <= y <= by1 + 1.0):
+                continue
+            dist = self._scene_item_dist(item, x, y)
+            if dist < best_d:
+                best, best_d = item, dist
+        if best is None or len(best.tags) < 4:
+            var.set("")
+            return
+        code, desc = best.tags[2], best.tags[3]
+        var.set(f"{code}  {desc}" if code and desc else (code or desc or ""))
+
     def _on_preview_hover(self, e):
         """未拖动时悬停最近焊点：橙色圈 + 手型 + 编号提示，引导点击改号。
         北向标热区优先：手型 + 象限切换提示（借用焊点悬停的状态恢复机制）"""
@@ -1310,6 +1367,7 @@ class PcfApp:
                 self._hover_status = tip
                 self.status_var.set(tip)
             return
+        self._update_hover_title(e)
         if not getattr(self, "_preview_path", None) or not self._weld_items:
             self._clear_weld_hover()
             return
