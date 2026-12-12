@@ -1403,7 +1403,8 @@ class PcfApp:
         # 投影上盖实心橙椭圆，视觉即"焊点变橙"。弃圈改盖的原因：k 被
         # 滚轮钳位在 10.0 以内，固定/线性圈径公式在可用缩放区间内变化不足
         # 3px，肉眼无感；而 bbox×k 天然随缩放跟随本体。SW 括号焊点 bbox
-        # 是括号包围盒、椭圆内切盖过笔画主体；最小直径 9px 保证小图可辨。
+        # 是括号包围盒、椭圆内切盖过笔画主体；外扩 2px pad 保小图可读，
+        # 不设最小直径（用户定稿：完全跟随本体，无下限）。
         bb = self._scene_item_bbox(item)
         if bb is not None:
             ex0, ey0, ex1, ey1 = (bb[0] * k + ox, bb[1] * k + oy,
@@ -1411,9 +1412,6 @@ class PcfApp:
         else:
             px, py = self._weld_anchor_px(item, k, ox, oy)
             ex0, ey0, ex1, ey1 = px - 4.5, py - 4.5, px + 4.5, py + 4.5
-        if ex1 - ex0 < 9.0 or ey1 - ey0 < 9.0:
-            cx, cy = (ex0 + ex1) / 2, (ey0 + ey1) / 2
-            ex0, ey0, ex1, ey1 = cx - 4.5, cy - 4.5, cx + 4.5, cy + 4.5
         pad = 2.0
         c.create_oval(ex0 - pad, ey0 - pad, ex1 + pad, ey1 + pad,
                       fill="#e67e22", outline="#e67e22", width=1,
