@@ -1096,6 +1096,9 @@ def _render_pdf_nts(doc: PcfDocument, options: RenderOptions, backend, pdf,
     page_names = [_page_sheet_name(options, doc, k + 1) for k in range(total)]
     sheet_no_of = {p.cell: k + 1 for k, p in enumerate(plans)}
     proj0 = Projector(options)   # 与测量遍同参投影（raw 基准一致）
+    # 与测量遍同参 shear（同 comps 全集判定）：内部切点 delta 的 base 取
+    # proj0.raw，不带 shear 会与链内基准错位；页遍 skew 也以此为准下发。
+    _apply_view_skew(proj0, comps, options)
 
     def pos_of(w: Vec3, pipe_idx: int) -> Vec2:
         """世界点 w（在 pipe_idx 轴上）的打包图面位：直查位表，否则轴向插值。"""
@@ -1241,7 +1244,8 @@ def _render_pdf_nts(doc: PcfDocument, options: RenderOptions, backend, pdf,
         res = _render_document(subdocs[k], opt, backend, page_w, page_h,
                                pdf_path=output_path,
                                chain_preset={"deltas": page_deltas,
-                                             "offset": offset},
+                                             "offset": offset,
+                                             "skew": proj0.skew},
                                sheet_no=k + 1, sheet_total=total)
         if total > 1:
             res.warnings = [f"[SHT {k + 1}] {w}" for w in res.warnings]
@@ -1380,7 +1384,16 @@ def _render_document(
     # 45° 平面管前置视觉 shear：链式（preset/直接布局）两路都在布局前
     # 与测量遍同条件应用；非链式回退 warp 时走下方后置逻辑（含 warp 判定）。
     if options.not_to_scale:
-        _apply_view_skew(projector, comps, options)
+        if chain_preset is not None:
+            # 分页页遍：skew 基准必须与测量遍一致。45° 平面管被分到别页时，
+            # 本页子文档 comps 判定不出 shear 条件——若跳过，raw 基准与 delta
+            # 表错位，整段管线/符号/尺寸画到页外百万毫米（SL5-22221 XV-22225
+            # 立管段实锤：skew 位移 169 万 mm）。preset 直接下发测量遍系数。
+            if chain_preset.get("skew"):
+                projector.skew = chain_preset["skew"]
+                projector._axis_dirs_cache = None
+        else:
+            _apply_view_skew(projector, comps, options)
     chain = None
     floored = False
     chain_on = False
