@@ -316,6 +316,14 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
         # “同点”，否则焊端进入后配合面消失，走链还会越过中间法兰。
         point_tol = 1e-6 if cls in ("FLANGE", "GASKET") else tol
         others = [c for c in _cps(comp) if geometry.dist(c, s) > point_tol]
+        # 长跨焊缝：模型用 WELD 记录表达缺失直管段（两端相距远超容差，
+        # PHWR-22915 实锤：立管端到三通支管 500mm 只有一条 WELD 记录）。
+        # 点件折叠把 500mm 间隙无声吃掉、tee 被拉到立管端，且焊点圆取世
+        # 界中点经最近点回退被无关弯头端点抢锚（239.66<250mm）插到离图
+        # 面几何 17.5mm 的空中。按直管待遇摆出真实档位跨度：两端各有图
+        # 面位，焊点圆由两端插值落回线上；跨距容差内的常规焊缝不受影响。
+        if cls == "WELD" and others:
+            cls = "PIPE"
         if cls == "PIPE" and not others:
             # 短管拯救：两端距在 tol 内的短管也要占住图面档位长度，否则远端被吸回
             # 近端画成零长度；只写占位不延伸 frontier——短管不做走链通道（防闭合差连锁）。
@@ -402,8 +410,13 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                 f"leg1={_v2_len(_v2_sub(pos[far], pos[c3])):.2f} "
                 f"far_owner={parent.get(far)}")
         elif cls == "TEE":
-            centre = _v2_add(p_in, _v2_scale(din, _SCHEMATIC_LEG_MM))
             c3 = (comp.centre_points[0].xyz if comp.centre_points else s)
+            # 中心点沿入口点→中心的世界方向落位：从支管侧进入时 din 是
+            # 来向管轴而非支管轴（PHWR-22915 实锤：长跨焊缝摆直后 tee
+            # 从支管端进入，din=横管向、支管真实朝下）；从主管侧进入时
+            # s→c3 沿主管轴，与旧 din 等价且始终贴几何。
+            centre = _v2_add(p_in, _v2_scale(_pdir(s, c3) or din,
+                                             _SCHEMATIC_LEG_MM))
             if comp.centre_points:
                 _write(idx, c3, centre, s)
             for c in others:

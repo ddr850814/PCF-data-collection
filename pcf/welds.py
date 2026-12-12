@@ -63,6 +63,11 @@ class Weld:
     # both spools at an inter-spool joint ("SP-1 / SP-2" + "Field Weld" in notes).
     spool: str = ""
     notes: str = ""
+    # 显式 WELD/活接头焊的自身两端点（世界坐标）：长跨焊缝（两端相距远
+    # 超容差的缺失直管段，PHWR-22915 实锤）圆心须按两端图面位插值，世界
+    # 中点走最近点回退会被无关近邻抢锚落到空中。
+    end0: tuple[float, float, float] | None = None
+    end1: tuple[float, float, float] | None = None
 
     @property
     def xyz(self) -> tuple[float, float, float]:
@@ -203,11 +208,14 @@ def derive_welds(
                 pos = geometry.midpoint(eps[0].xyz, eps[-1].xyz) if len(eps) > 1 else eps[0].xyz
                 gap = eps[0].distance_to(eps[-1]) if len(eps) > 1 else 0.0
                 bore = eps[0].bore
+                ends = ((eps[0].xyz, eps[-1].xyz) if len(eps) > 1
+                        else (pos, pos))
             else:
                 cos = comp.co_ords
                 if not cos:
                     continue
                 pos, gap, bore = cos[0].xyz, None, cos[0].bore
+                ends = (pos, pos)
             joint = joint_from_skey(skey) or joint_from_skey(last_skey)
             if joint not in WELD_JOINT_TYPES:
                 joint = "BW"
@@ -218,6 +226,7 @@ def derive_welds(
                 pipeline=pipeline_of[idx], description=comp.description, uci=comp.uci,
                 neighbors=_neighbor_names(comps, graph, idx),
                 insert_toward=_insert_toward(comps, graph, idx, comp),
+                end0=ends[0], end1=ends[1],
             )))
             continue
 
@@ -240,6 +249,7 @@ def derive_welds(
                 pipeline=pipeline_of[idx], description=comp.description, uci=comp.uci,
                 neighbors=_neighbor_names(comps, graph, idx),
                 insert_toward=_insert_toward(comps, graph, idx, comp),
+                end0=eps[0].xyz, end1=eps[1].xyz,
             )))
             continue
 
