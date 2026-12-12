@@ -40,6 +40,12 @@ _SUPPORT_CHAIN_MM = 6.0
 # 短管上符号有落位空间、不再与邻符号挤压；横跨/闭环场景由直管弹性自然
 # 吸收。仅示意模式生效（链式只在示意路径调用）；每张图链式开头重置。
 _RIDER_EXTRA_MM = 6.0
+
+# 点件（WELD/BOLT/MESSAGE）端距分档阈值（世界 mm）：>阈值=跨管线接缝
+# 坐标错位（500mm 系，断口如实就位）；≤阈值=正常焊缝几何（承插入深
+# 9~16、坡口 gap、联管节 ≤146），折叠回入口位不产生位错。全语料
+# 412 图实测分布：105~146 与 500 之间中空，阈值取 300。
+_WELD_GAP_BREAK_MM = 300.0
 _RIDER_EXTRA: dict[int, float] = {}   # id(pipe 组件) → 撑长量 (page mm)
 # id(骑管组件) → (管端点 s, f, 沿线比例 t)：绘制锚点 = proj.page 两端插值，
 # 键用模型骑点坐标（跨图 id 复用安全），比例模式残留键永不命中。
@@ -450,17 +456,26 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                     closures.append((c, s, (0.0, 0.0)))
         elif cls in ("WELD", "BOLT", "MESSAGE"):
             # 点件：直通。进 others 的接点必是拉开端（重合端已被 point_tol
-            # 过滤、经共享点 BFS 续链）——按真实位移就位，不再吸附同一位置：
-            # 吸附是把真实管端拉齐，而只有幻影件允许平移（2026-12 用户定稿：
-            # 不重合就拉必歪曲几何）。PHWS-22915 实锤：立管底被旧「吸附同位」
-            # 压到横管端页面点、顶未同步平移 → 立管画成 105° 斜线。改按
-            # 「入口图面位 + 真实位移方向 × 链比例档长」就位，断口距离如实
-            # 画出；焊点标记仍取第一端点（render.py 焊点阶段口径不变），
-            # 中间不补线（两点间只有 WELD 记录、没有管段，画线=发明几何）。
+            # 过滤、经共享点 BFS 续链）。按端距分两档（全语料 412 图实测
+            # 双峰：≤300 全是正常焊缝几何——承插入深 9~16mm、联管节 gap
+            # 105~146mm；>300 全是 500mm 系跨管线接缝坐标错位，中空区
+            # 300~500 无样本，阈值取 300）：
+            # · gap > 阈值 = 坐标错位标记：按「入口图面位 + 真实位移方向 ×
+            #   链比例档长」就位、断口距离如实呈现（PHWS-22915 实锤：500mm
+            #   错位被旧「吸附同位」压到横管端页面点、立管画成 105° 斜线；
+            #   只有幻影件允许平移拉齐——2026-12 用户定稿）。
+            # · gap ≤ 阈值 = 正常焊缝几何（承插/坡口/联管节）：折叠回入口位。
+            #   若也按真实位移摆，承插焊（WELD 两端=插入深度，方向指向管内）
+            #   会把对侧件反向拉回焊缝内叠画——SL5-22221 变径与 100mm 管
+            #   完全重叠实锤（WS 9.07mm 把变径小端拖回管内 12mm 档位）。
             for c in others:
-                d = _pdir(s, c) or din
-                req = _v2_add(p_in, _v2_scale(
-                    d, _chain_pipe_len(geometry.dist(c, s), pipe_scale)))
+                gap = geometry.dist(c, s)
+                if gap > _WELD_GAP_BREAK_MM:
+                    d = _pdir(s, c) or din
+                    req = _v2_add(p_in, _v2_scale(
+                        d, _chain_pipe_len(gap, pipe_scale)))
+                else:
+                    req = p_in
                 if not _write(idx, c, req, s):
                     closures.append((c, s, _v2_sub(req, p_in)))
             if others:
