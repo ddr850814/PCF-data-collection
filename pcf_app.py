@@ -1400,7 +1400,9 @@ class PcfApp:
         c.delete("weldhover")
         c.config(cursor="hand2")
         px, py = self._weld_anchor_px(item, k, ox, oy)
-        r = 9.0
+        # 高亮圈随缩放跟焊点走：焊点本体 0.9mm（像素=0.9k），深放大时
+        # 固定 9px 会比焊点还小、包不住；取 max 保证小图仍有可读圈径。
+        r = max(9.0, 0.9 * k + 3.0)
         c.create_oval(px - r, py - r, px + r, py + r,
                       outline="#e67e22", width=2, tags=("weldhover",))
 
