@@ -218,6 +218,12 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
 
     def _across_gasket(a: Vec3, b: Vec3) -> bool:
         for ga, gb in gasket_ends:
+            # 零长垫片（ga≈gb）没有"两侧"可跨：拒边会把垫片自身邻边也
+            # 全部拒掉（垫片两端同点，任何经过该点的对都匹配），链式
+            # 在此断组——TV/XV 各成一带、法兰两端分落两带画出跨页巨线
+            # （SL5-22221 TV-22221↔XV-22225 实锤）。放行，BFS 正常穿垫片。
+            if geometry.dist(ga, gb) <= 1e-6:
+                continue
             if (geometry.dist(a, ga) <= 1e-6
                     and geometry.dist(b, gb) <= 1e-6) or (
                     geometry.dist(a, gb) <= 1e-6
