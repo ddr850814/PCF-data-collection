@@ -141,6 +141,24 @@ _chain_debug: list[str] = []   # 链式布局调试日志（临时，验证后�
 _chain_qa: list[str] = []      # 闭环 QA：事件世界坐标/残差 + 歪管扫描（补偿基线用）
 
 
+def _centre_off_line(comp: Component) -> float:
+    """组件 CENTRE-POINT 到两 END-POINT 连线的距离（mm）——真拐点判定，
+    与 symbols_draw._centre_off_line 同口径（本地实现避免循环 import）。"""
+    eps = comp.end_points[:2]
+    if len(eps) < 2 or not comp.centre_points:
+        return 0.0
+    a, b, p = eps[0].xyz, eps[1].xyz, comp.centre_points[0].xyz
+    ab = [b[i] - a[i] for i in range(3)]
+    ap = [p[i] - a[i] for i in range(3)]
+    cr = (ap[1] * ab[2] - ap[2] * ab[1],
+          ap[2] * ab[0] - ap[0] * ab[2],
+          ap[0] * ab[1] - ap[1] * ab[0])
+    n = (ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2) ** 0.5
+    if n < 1e-9:
+        return 0.0
+    return (cr[0] ** 2 + cr[1] ** 2 + cr[2] ** 2) ** 0.5 / n
+
+
 def _chain_layout(proj: "Projector", doc: PcfDocument,
                   comps: list[tuple[Component, str | None]],
                   draw_region: tuple,
@@ -395,10 +413,13 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                     _chain_qa.append(
                         f"QA chord: far={far} frm={s} "
                         f"gap={_v2_len(gapv):.2f}")
-        elif cls == "INSTRUMENT" and "ANGLE" in comp.type.upper() \
-                and comp.centre_points:
-            # 角式仪表（INSTRUMENT-ANGLE，拐点件）：按拐点摆位（同 ELBOW
-            # corner 口径）——若按双端对角线摆位，绘制端折返画法的拐点几
+        elif cls == "INSTRUMENT" and comp.centre_points \
+                and len(comp.end_points) >= 2 \
+                and _centre_off_line(comp) > 1.0:
+            # 角式仪表（真拐点件，中心离 EP 连线 >1mm——与绘制端折返画法
+            # 同一几何判定；INSTRUMENT-ANGLE 是语料现有形态，未来 RA**/
+            # C3**/H3** 类拐点件同覆盖）：按拐点摆位（同 ELBOW corner 口
+            # 径）——若按双端对角线摆位，绘制端折返画法的拐点几
             # 何与链式系形状不同：不 POP 则腿向错、POP 则下游管失位，两轮
             # 返工（PL-22241 CA** 立管画水平/符号脱开实锤）。拐点摆位让
             # 符号两腿与上下游管同在链式系，绘制直接用链式位。
