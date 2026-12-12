@@ -131,8 +131,13 @@ def _collect_landmarks(doc: PcfDocument) -> list[_Landmark]:
         for existing in landmarks:
             if geometry.dist(existing.point, point) <= tol * 4:
                 if rank < existing.rank:
+                    # 名字/级别/锚点一起换：名与点必须一致（INSTR 端 rank0
+                    # 压过近旁 FLG FACE 时，点不换会得到"名字是 INSTR、位
+                    # 置在法兰面"的杂交 landmark——链配出的档跨错区间
+                    # （2105-PA-32314 的 182 含垫片大档压住 178 本体档）。
                     existing.name = name
                     existing.rank = rank
+                    existing.point = point
                 return
         landmarks.append(_Landmark(point=point, name=name, rank=rank))
 
@@ -287,18 +292,20 @@ def _own_landmarks(comp: Component, comps: list[Component],
         return _reducer_ends(comp)
     if cls == "INSTRUMENT":
         # 长仪表件（XV/TV 等直通组件）本体跨度进标注链（用户定稿
-        # 2026-12-12）：双端 landmark 让链在仪表两端分档、标出零件长度
-        # （2105-PA-32314 XV-32020G 178mm 实锤原无档——目录长哲学只对
-        # 法兰/阀 face-to-face 这类纯标件，现场组装的仪表组件跨度是
-        # 布局值）。角式拐点件（中心离 EP 连线>1mm）两端不同轴、弦不是
-        # 图画的线，不进链（同 ELBOW 不建弦口径）；短件由链配对的
-        # min_span 阈值自然弃档。
+        # 2026-12-12）：双端 landmark 让链在仪表两端分档、相邻配出零件
+        # 长度档（2105-PA-32314 XV-32020G 178mm 实锤原无档）。rank 取
+        # RANK_CENTRE 压过法兰面：仪表端与对侧 FLG FACE 常隔一片 4.5mm
+        # 垫片，face rank 先到先得会把仪表端吞掉、链直配跨过本体的端接
+        # 大档（182 与本体档叠画冲突实锤）；centre rank 让仪表端存活，
+        # 端接只剩垫片 4.5 短档（渲染端弃画）。角式拐点件（中心离 EP
+        # 连线>1mm）两端不同轴、弦不是图画的线，不进链（同 ELBOW 口径）。
         eps = comp.end_points[:2]
         if len(eps) >= 2 and eps[0].xyz != eps[1].xyz:
             a, b, p = eps[0].xyz, eps[1].xyz, (
                 comp.centre_points[0].xyz if comp.centre_points else None)
             if p is None:
-                return [(a, "INSTR", RANK_FACE), (b, "INSTR", RANK_FACE)]
+                return [(a, "INSTR", RANK_CENTRE),
+                        (b, "INSTR", RANK_CENTRE)]
             ab = [b[i] - a[i] for i in range(3)]
             ap = [p[i] - a[i] for i in range(3)]
             cr = (ap[1] * ab[2] - ap[2] * ab[1],
@@ -308,7 +315,8 @@ def _own_landmarks(comp: Component, comps: list[Component],
             off = (cr[0] ** 2 + cr[1] ** 2 + cr[2] ** 2) ** 0.5 / n \
                 if n > 1e-9 else 0.0
             if off <= 1.0:
-                return [(a, "INSTR", RANK_FACE), (b, "INSTR", RANK_FACE)]
+                return [(a, "INSTR", RANK_CENTRE),
+                        (b, "INSTR", RANK_CENTRE)]
         return []
     return []
 
@@ -857,7 +865,6 @@ def infer_dimensions(doc: PcfDocument) -> list[Dimension]:
                     ))
 
     dims.extend(_reducer_body_dimensions(comps, legs, dims, off_tol))
-    dims.extend(_instrument_body_dimensions(comps, legs, dims, off_tol))
     dims.extend(_overall_dimensions(comps, landmarks, dims, off_tol, min_span))
     return dims
 
@@ -922,55 +929,6 @@ def _reducer_body_dimensions(comps: list[Component], legs: list[_Leg],
             id=dim_id, kind="auto", p_from=small, p_to=far,
             landmark_from="RED SM", landmark_to="RED LG",
             coaxial=True,
-        ))
-    return out
-
-
-def _instrument_body_dimensions(comps: list[Component], legs: list[_Leg],
-                                dims: list[Dimension],
-                                off_tol: float) -> list[Dimension]:
-    """直通仪表件的本体长度档（用户定稿 2026-12-12：长零件进标注链）。
-
-    链走查对同件双端 landmark 不配本体（同变径 shared-owner 口径），端
-    接档（INSTR->邻件 landmark）由链正常配出；本体跨度（2105-PA-32314
-    XV-32020G 178mm 实锤原无档）由本函数兜底，直通双端（中心在 EP 连线
-    ≤1mm 或无中心）沿邻接管轴轴向标注——同 _reducer_body_dimensions 的
-    min_span 豁免：仪表短于可读阈值时渲染端自然弃画。
-    """
-    out: list[Dimension] = []
-    seen = {d.id for d in dims}
-    for comp in comps:
-        if classify(comp.type, comp.skey) != "INSTRUMENT":
-            continue
-        if comp.material_excluded() or getattr(comp, "cont_copy", False):
-            continue
-        eps = comp.end_points[:2]
-        if len(eps) < 2 or eps[0].xyz == eps[1].xyz:
-            continue
-        a, b = eps[0].xyz, eps[1].xyz
-        delta = geometry.sub(b, a)
-        if geometry.length(delta) <= off_tol:
-            continue
-        p = comp.centre_points[0].xyz if comp.centre_points else None
-        if p is not None:
-            ab = delta
-            ap = geometry.sub(p, a)
-            n = geometry.length(ab)
-            if n > 1e-9:
-                cr = (ap[1] * ab[2] - ap[2] * ab[1],
-                      ap[2] * ab[0] - ap[0] * ab[2],
-                      ap[0] * ab[1] - ap[1] * ab[0])
-                off = (cr[0] ** 2 + cr[1] ** 2
-                       + cr[2] ** 2) ** 0.5 / n
-                if off > 1.0:      # 角式拐点件：弦不是图画的线，不标
-                    continue
-        dim_id = _dim_id(a, b)
-        if dim_id in seen:
-            continue
-        seen.add(dim_id)
-        out.append(Dimension(
-            id=dim_id, kind="auto", p_from=a, p_to=b,
-            landmark_from="INSTR", landmark_to="INSTR",
         ))
     return out
 

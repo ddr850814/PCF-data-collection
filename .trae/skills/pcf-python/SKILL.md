@@ -99,7 +99,7 @@ py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 
 ### 尺寸
 - outside 短跨文本站位按链上实际自由端（用户定稿 2026-12）：预扫描端点共享（经偏心别名归一），被 ≥2 档共享的端与邻档连接、不再是本档"起点/末端"；a 端自由站 a 端（near），a 端被接且 b 端自由站 b 端（far），两端都被接站中点外侧引线（mid，不占任何一端——连续链中间档惯例）；只影响 outside 形式，inline/leader 文本本就嵌线中点不站端；硬碰撞由 _chain_text_alt 换位（near/far 互换、mid 先试 far 再 near）；文本位置不进偏移侧评分（会级联翻链）
-- **长仪表件本体长度进标注链（用户定稿 2026-12-12，2105-PA-32314 XV-32020G 178mm 原无档实锤）**：直通仪表（XV/TV 等 INSTRUMENT 组件）两头双 landmark（"INSTR"）+ `_instrument_body_dimensions` 独立本体档——链走查对同件双端不配本体（同变径 shared-owner 口径），端接档（INSTR↔邻件 landmark）由链正常配出（182 含垫片）、本体档由兜底函数出（178 INSTR→INSTR）。角式拐点件（中心离 EP 连线 >1mm）两端不同轴、弦不是图画的线不标（同 ELBOW 不建弦）；短件由渲染端 min_span 弃画自然滤；cont_copy/EXCLUDE 副本不标。老设计「不标零件目录长」哲学（法兰 3.5"、阀 face-to-face）仍对纯标件成立——现场组装的仪表组件跨度是布局值该标。回归：PTFE 366 图 547 页不变、2230PP 零变化、2220/2210PP 飞线 0
+- **长仪表件本体长度进标注链（用户定稿 2026-12-12，2105-PA-32314 XV-32020G 178mm 原无档实锤；同日二修叠画冲突）**：直通仪表（XV/TV 等 INSTRUMENT 组件）两头双 landmark（"INSTR"，rank 用 **RANK_CENTRE**）由**链相邻配对**出本体档（178 INSTR→INSTR）——不用独立兜底档：初版 `_instrument_body_dimensions` 独立档 178 与链配端接档 182（INSTR→FLG FACE，含 4.5mm 垫片段）区间重叠叠画（用户实锤「单独标注和原有连续标注冲突了」），函数已删。**rank 必须压过法兰面**：北 INSTR landmark(4642.5) 距北 FLG FACE(4647) 仅 4.5 < add() 去重容差 tol×4=11.2，原 RANK_FACE 同级不替换被吞，链直配出跨本体 182 大档；RANK_CENTRE 压过后链自然配出 178 本体档+端接 357 正常档，4.5 端接短档由渲染端 min_span 弃画自然滤。**add() rank 替换连 point 一起换**（名与点必须一致——不换点会得到"名字 INSTR、位置法兰面"的杂交 landmark，链配出的档跨错区间）。角式拐点件（中心离 EP 连线 >1mm）两端不同轴、弦不是图画的线不标（同 ELBOW 不建弦）；cont_copy/EXCLUDE 副本不标。老设计「不标零件目录长」哲学（法兰 3.5"、阀 face-to-face）仍对纯标件成立——现场组装的仪表组件跨度是布局值该标。回归：PTFE 366 图 547 页不变、2230PP 零变化、2220/2210PP 飞线 0
 - 尺寸线沿投影世界轴；≥4 箭头长才双箭头内置；offset leg 的 spanned 按页空间判定（模型对角线判定使 3" roll 在 40' 线中 offset 盒消失）
 - 兜底尺寸按连通组独立跑（旧版整页无尺寸才触发+多组拒绝）；垫片只存于法兰连接侧，此结构证据优先 rank 表判焊端
 
