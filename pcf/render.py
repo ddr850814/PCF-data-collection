@@ -953,6 +953,15 @@ def render_pdf(
 _NTS_WINDOW_MARGIN = 0.82   # 与 fit()/链式打包同一标注带余量
 _COMP_BOX_MARGIN_MM = 4.5   # 非 PIPE 件图面盒外扩（手轮/球标/法兰杠出头）
 
+# TESO 支管挂点吸附阈值：正常建模挂点偏距全语料 <100mm（8 处实测双峰
+# 分布），超过即拉长焊缝断口（spool 交接坐标系错位，PHWS-22915 实锤
+# 500.9mm）——不吸。吸附会把 BRANCH1 共享世界键上的真实管端（立管底）
+# 拖到主管挂点，立管顶未跟 → 画成 15° 斜线；幻影支管件本不绘制，断口
+# 距离由链布局按真实位移就位如实画出（2026-12 用户定稿：只有幻影件
+# 允许平移，且真实断距不压合）。阈值与 projector._NEAREST_SNAP_MM
+# 同口径（DN≤350 半径量级），500 系断口 500+mm 安全隔离。
+_TESO_SNAP_MM = 200.0
+
 
 def _drawable_comps(doc: PcfDocument) -> list[tuple[Component, str]]:
     """Flat (component, pipeline-reference) list across every pipeline."""
@@ -1506,6 +1515,10 @@ def _render_document(
         stub_pts.extend(b.xyz for b in comp.branch1_points)
         target = projector.page(comp.centre_points[0].xyz)
         for b in comp.branch1_points:
+            # 挂点偏距超阈=拉长焊缝断口（_TESO_SNAP_MM 双峰依据），不吸：
+            # BRANCH1 与真实管端共享世界键，吸附会连坐拖走真实端点。
+            if geometry.dist(b.xyz, comp.centre_points[0].xyz) > _TESO_SNAP_MM:
+                continue
             dv = _v2_sub(target, projector.page(b.xyz))
             if _v2_len(dv) <= 1e-6:
                 continue

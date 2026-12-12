@@ -443,13 +443,23 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                         _v2_len(_v2_sub(pos[c], p_in)) > 0.4:
                     closures.append((c, s, (0.0, 0.0)))
         elif cls in ("WELD", "BOLT", "MESSAGE"):
-            # 点件：直通，其余接点吸附在同一位置
+            # 点件：直通。进 others 的接点必是拉开端（重合端已被 point_tol
+            # 过滤、经共享点 BFS 续链）——按真实位移就位，不再吸附同一位置：
+            # 吸附是把真实管端拉齐，而只有幻影件允许平移（2026-12 用户定稿：
+            # 不重合就拉必歪曲几何）。PHWS-22915 实锤：立管底被旧「吸附同位」
+            # 压到横管端页面点、顶未同步平移 → 立管画成 105° 斜线。改按
+            # 「入口图面位 + 真实位移方向 × 链比例档长」就位，断口距离如实
+            # 画出；焊点标记仍取第一端点（render.py 焊点阶段口径不变），
+            # 中间不补线（两点间只有 WELD 记录、没有管段，画线=发明几何）。
             for c in others:
-                if not _write(idx, c, p_in, s) and \
-                        _v2_len(_v2_sub(pos[c], p_in)) > 0.4:
-                    closures.append((c, s, (0.0, 0.0)))
+                d = _pdir(s, c) or din
+                req = _v2_add(p_in, _v2_scale(
+                    d, _chain_pipe_len(geometry.dist(c, s), pipe_scale)))
+                if not _write(idx, c, req, s):
+                    closures.append((c, s, _v2_sub(req, p_in)))
             if others:
-                frontier.append((others[0], din))
+                c0 = others[0]
+                frontier.append((c0, _pdir(s, c0) or din))
         elif cls == "CAP":
             for c in others:
                 _write(idx, c, p_in, s)
