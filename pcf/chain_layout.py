@@ -316,14 +316,17 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
         # “同点”，否则焊端进入后配合面消失，走链还会越过中间法兰。
         point_tol = 1e-6 if cls in ("FLANGE", "GASKET") else tol
         others = [c for c in _cps(comp) if geometry.dist(c, s) > point_tol]
+        weld_run = False
         # 长跨焊缝：模型用 WELD 记录表达缺失直管段（两端相距远超容差，
         # PHWR-22915 实锤：立管端到三通支管 500mm 只有一条 WELD 记录）。
-        # 点件折叠把 500mm 间隙无声吃掉、tee 被拉到立管端，且焊点圆取世
-        # 界中点经最近点回退被无关弯头端点抢锚（239.66<250mm）插到离图
-        # 面几何 17.5mm 的空中。按直管待遇摆出真实档位跨度：两端各有图
-        # 面位，焊点圆由两端插值落回线上；跨距容差内的常规焊缝不受影响。
+        # 点件折叠把 500mm 间隙无声吃掉、tee 被拉到立管端；但按焊缝弦线
+        # 摆直又会在立管底折出无弯头记录的拐角——立管与三通支管本就平
+        # 行竖直，弦线水平只是跨度假象。用户定稿 2026-12：缺失直管顺来
+        # 向直撑（不发明拐弯），焊点坐标在立管端接头（WELD 第一端点=
+        # master 侧），不取跨档中点。跨距容差内的常规焊缝不受影响。
         if cls == "WELD" and others:
             cls = "PIPE"
+            weld_run = True
         if cls == "PIPE" and not others:
             # 短管拯救：两端距在 tol 内的短管也要占住图面档位长度，否则远端被吸回
             # 近端画成零长度；只写占位不延伸 frontier——短管不做走链通道（防闭合差连锁）。
@@ -339,7 +342,7 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
             return
         if cls == "PIPE" and others:
             far = max(others, key=lambda c: geometry.dist(s, c))
-            d = _pdir(s, far) or din
+            d = (din if weld_run else _pdir(s, far)) or din
             req = _v2_add(p_in, _v2_scale(
                 d, _chain_pipe_len(geometry.dist(s, far), pipe_scale)
                 + _RIDER_EXTRA.get(id(comp), 0.0)))
