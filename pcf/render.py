@@ -42,7 +42,8 @@ from .welds import (GAP_COUPLING_MAX_INCHES, Weld, apply_number_overrides,
 
 from .dimensions_draw import (_ECC_ALIAS_MM, _axis_screen_dirs,
                               _chain_reducer_groups, _dim_chains,
-                              _draw_arrowhead, _draw_dimension)
+                              _draw_arrowhead, _draw_dimension,
+                              _draw_offset_box, _span_axes)
 from .chain_layout import (_RIDER_EDGE, _RIDER_EXTRA,
                            _SCHEMATIC_LEG_MM, _chain_layout,
                            _natural_run_length)
@@ -1807,10 +1808,23 @@ def _render_document(
         # 定线。绘制序不变（扁平循环逐档画，画布墨迹演化与分组前一致）。
         ordered = _chain_reducer_groups(draw_dims)
         dim_group: dict[int, int] = {}
+        # 斜管段模式（用户定稿 2026-12-12）：共线 off-axis 档组（≥2 档，
+        # 2105-DWH-31052 实锤 8 档 45° 斜管每档一个分解盒堆满图面）改为
+        # 整段画一个正投影盒（段端点分量），组内档位照常沿线连续标注
+        # （链机制对斜向同样生效：共线组、prefer 同侧、链线归线）。单档
+        # 斜管不是"段"——维持逐档分解盒现状，避免同跨度双重标注。
+        skew_members: dict[int, list[Dimension]] = {}
+        inch_f = coord_to_inch_factor(doc.units_coords)
         for gi, members in enumerate(_dim_chains(ordered, projector,
                                                  ecc_alias)):
             for d in members:
                 dim_group[id(d)] = gi
+            if len(members) >= 2:
+                d0 = members[0]
+                delta0 = tuple(t - f for f, t in zip(d0.p_from, d0.p_to))
+                if len(_span_axes(projector, d0.p_from, delta0,
+                                  inch_f)) >= 2:
+                    skew_members[gi] = members
         group_line: dict[int, tuple[Vec2, Vec2]] = {}
 
         def canon(k: tuple) -> tuple:
@@ -1844,7 +1858,8 @@ def _render_document(
             ok, direction, dim_line = _draw_dimension(
                 canvas, projector, dim,
                 doc.units_coords, draw_centre,
-                prefer=prefer, chain_line=line, text_pos=text_pos)
+                prefer=prefer, chain_line=line, text_pos=text_pos,
+                box=dim_group.get(id(dim), -1) not in skew_members)
             if not ok:
                 warnings.append(
                     f"dimension {dim.landmark_from} -> {dim.landmark_to} "
@@ -1857,6 +1872,36 @@ def _render_document(
                 gi = dim_group.get(id(dim), -1)
                 if gi >= 0 and dim_line is not None and gi not in group_line:
                     group_line[gi] = dim_line
+
+        # 斜管段整段正投影盒：段端点 = 组首档起点 → 组末档终点（世界端
+        # 点严格共线、各档同向叠加，段跨必然仍 off-axis）。档位先画完，
+        # 盒腿评分看得见档位线/文本，避开它们；盒腿文本 = 段总分量。
+        # 端点不取 members[0]/[-1]：_chain_reducer_groups 把变径档重排到
+        # 组首，首档未必是链几何端点（DWH-31052 段盒从 RED LG 起步、丢
+        # 掉 BRANCH CL→RED LG 的 52mm）——组内世界端点投影到链方向取
+        # 两端极值，才是整段的真实边界。
+        for members in skew_members.values():
+            d0 = members[0]
+            u = tuple(t - f for f, t in zip(d0.p_from, d0.p_to))
+            ul = (u[0] ** 2 + u[1] ** 2 + u[2] ** 2) ** 0.5
+            if ul < 1e-9:
+                continue
+            u = tuple(v / ul for v in u)
+            pts = [p for d in members for p in (d.p_from, d.p_to)]
+            ts = [sum((p[i] - pts[0][i]) * u[i] for i in range(3))
+                  for p in pts]
+            p_from = pts[ts.index(min(ts))]
+            p_to = pts[ts.index(max(ts))]
+            delta = tuple(t - f for f, t in zip(p_from, p_to))
+            axes = _span_axes(projector, p_from, delta, inch_f)
+            if len(axes) < 2:
+                continue
+            seg = Dimension(id="", kind="auto", p_from=p_from, p_to=p_to,
+                            landmark_from=members[0].landmark_from,
+                            landmark_to=members[-1].landmark_to)
+            _draw_offset_box(canvas, projector, seg, delta, axes,
+                             doc.units_coords, draw_centre,
+                             DEFAULT_OFFSET_MM)
 
     # ---- callouts -----------------------------------------------------------
     # 预览不出 BOM 表/切割表/球标，构建它们是纯浪费：整段短路

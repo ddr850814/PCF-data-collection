@@ -687,14 +687,19 @@ def _draw_dimension(canvas: _Canvas, proj: Projector, dim: Dimension,
                     units_coords: str, draw_centre: Vec2, *,
                     prefer: Vec2 | None = None,
                     chain_line: tuple[Vec2, Vec2] | None = None,
-                    text_pos: str = "near") -> tuple[bool, Vec2 | None,
-                                                     tuple[Vec2, Vec2] | None]:
+                    text_pos: str = "near",
+                    box: bool = True) -> tuple[bool, Vec2 | None,
+                                               tuple[Vec2, Vec2] | None]:
     """Draw one dimension. False when it was inferred but could not be drawn.
 
     A dropped dimension used to be a bare `return`. It still went into
     `RenderResult.dimensions` and still got written to the sidecar with a
     real value, so the only evidence that a number was missing from the sheet
     was noticing the gap by eye. The caller now turns a False into a warning.
+
+    ``box=False``：斜管段模式（用户定稿 2026-12-12）——共线 off-axis 档
+    组的成员不再逐档画正投影分解盒，改走 _plan_best_dim 沿线连续标注；
+    整段端点的分解盒由调用方在档位画完后统一画一次（整段一个盒）。
 
     返回 (是否画出, 实际选用的偏移方向, 链线)。偏移盒档无单一方向，后两者
     返回 None。调用循环把方向注册到共享端点上（相邻档经端点键继承同侧，
@@ -713,7 +718,7 @@ def _draw_dimension(canvas: _Canvas, proj: Projector, dim: Dimension,
     # Magnitude only: the side is chosen by collision scoring, and an
     # explicit sidecar offset_mm of 0 (flush on the run) is honoured.
     offset_mm = abs(dim.offset_mm)
-    if len(span_axes) >= 2 and not dim.text:
+    if len(span_axes) >= 2 and not dim.text and box:
         _draw_offset_box(canvas, proj, dim, delta, span_axes,
                          units_coords, draw_centre, offset_mm)
         return True, None, None
@@ -743,14 +748,6 @@ def _offset_box_corners(p_from: Vec3, delta: Vec3,
             pt[ax] += delta[ax]
         corners[applied] = tuple(pt)
     return corners
-
-
-def _offset_box_edges(corners: dict[frozenset, Vec3]) -> list[tuple[Vec3, Vec3]]:
-    """Box edges connect corners whose applied-axis sets differ by one axis."""
-    keys = list(corners)
-    return [(corners[ka], corners[kb])
-            for i, ka in enumerate(keys) for kb in keys[i + 1:]
-            if len(ka ^ kb) == 1]
 
 
 def _gauss_solve(m: list[list[float]], v: list[float]) -> list[float]:
@@ -820,23 +817,19 @@ def _register_offset_box_pages(proj: Projector, p_from: Vec3, delta: Vec3,
 def _draw_offset_box(canvas: _Canvas, proj: Projector, dim: Dimension,
                      delta: Vec3, axes: list[int], units_coords: str,
                      draw_centre: Vec2, offset_mm: float) -> None:
-    """Skew dimension: dashed offset rectangle (2 axes) or cuboid (3 axes),
-    dimensioning each axis-aligned leg of the least-collision corner path.
+    """Skew dimension: dashed corner path along the least-collision axis
+    order, dimensioning each axis-aligned leg of that path.
 
-    The box is the whole point of the callout -- it is what tells a fitter
-    the run rolls -- so it is drawn before anything can fail, and every leg
-    of the winning corner path is dimensioned even if one of them ends up
+    Only the edges the legs travel (2 of the rectangle, 3 of the cuboid) are
+    dashed -- the rest of the full box is noise, the dimensioned path already
+    tells the whole story (用户定稿 2026-12-12：多余虚线不画). Every leg of
+    the winning corner path is dimensioned even if one of them ends up
     crowded. ``axes`` has already been vetted for page-visible length, so
     no edge here is a hairline.
     """
     corners = _offset_box_corners(dim.p_from, delta, axes)
     saved = _register_offset_box_pages(proj, dim.p_from, delta, axes, corners)
     try:
-        for e3a, e3b in _offset_box_edges(corners):
-            a, b = proj.page(e3a), proj.page(e3b)
-            if _v2_len(_v2_sub(b, a)) > 0.4:
-                canvas.dashed(a, b, width=0.22, dash=1.4, record=True)
-
         def leg_text(ax: int) -> str:
             return format_length(abs(delta[ax]), units_coords)
 
@@ -854,10 +847,17 @@ def _draw_offset_box(canvas: _Canvas, proj: Projector, dim: Dimension,
                 best_order, best_cost = order, cost
 
         # Draw the winning path leg by leg, re-picking each leg's side so a leg
-        # also avoids the legs already drawn before it.
+        # also avoids the legs already drawn before it. Only the path edges are
+        # dashed (2/3 of the box): the rest of the full rectangle/cuboid is
+        # noise the dimensioned path already tells the whole story of
+        # (用户定稿 2026-12-12：多余虚线不画). Each edge is drawn before its
+        # leg so the leg's placement scoring can see it.
         applied, prev = frozenset(), dim.p_from
         for ax in best_order or ():
             nxt = corners[applied | {ax}]
+            a, b = proj.page(prev), proj.page(nxt)
+            if _v2_len(_v2_sub(b, a)) > 0.4:
+                canvas.dashed(a, b, width=0.22, dash=1.4, record=True)
             geom, _ = _plan_best_dim(canvas, proj, prev, nxt, leg_text(ax),
                                      offset_mm, [ax], draw_centre)
             if geom is not None:
