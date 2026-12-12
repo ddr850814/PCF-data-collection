@@ -1135,19 +1135,13 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
             if (_mir is None or _mir == 3) \
                     and _centre_off_line(corner3, ep3[0].xyz, ep3[1].xyz) > 1.0 \
                     and _fsf(comp.skey or ""):
-                # 折返画法随腿伸缩（pin_exit），不需要旧 2pt 符号的端面消化
-                # ——清掉布局按对角线符号算出的 EP/拐点端面偏移：全部回原始
-                # 投影。管线/法兰/焊点同键同步回位，三角底边中点正好接管线、
-                # 锥顶精确顶在拐点；每条腿随各自管向（水平腿三角斜置、竖直
-                # 腿三角正置——两个三角不共面，只在拐点相连）。
-                # 仅在端面偏移真叠加过（非链式路径，render._face_offsets_on）
-                # 时才 POP：链式路径不叠端面偏移、point_offsets 里只有链式
-                # 布局 delta——POP 会把下游管/焊的位一起清掉，失位走最近点
-                # 回退乱画（PL-22241 CA** 角式仪表实锤：下游纯 Z 立管被
-                # nearest 回退画成水平、与设备管口一起歪）。
-                if getattr(proj, "_face_offsets_on", False):
-                    for w in (*comp.centre_points, *comp.end_points):
-                        proj.point_offsets.pop(w.xyz, None)
+                # 折返画法随腿伸缩（pin_exit），腿端/拐点直接取链式位——
+                # 角式仪表在链式按拐点摆位（chain_layout INSTR-ANGLE 分支，
+                # 同 ELBOW corner 口径），两腿与上下游管同系，无需回退近似。
+                # 历史：这里曾用 point_offsets.pop 回退位画腿——POP 清的是
+                # 整个键（链式 delta 同 dict），下游管/焊失位走最近点回退
+                # 乱画（PL-22241 CA** 立管被画成水平实锤）；链式拐点摆位
+                # 落地后腿向/位置均取自链式系，POP 整段废除。
                 corner = proj.page(corner3)
                 op = op_kw.get("operator")
                 drawn = False

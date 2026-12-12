@@ -395,6 +395,32 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                     _chain_qa.append(
                         f"QA chord: far={far} frm={s} "
                         f"gap={_v2_len(gapv):.2f}")
+        elif cls == "INSTRUMENT" and "ANGLE" in comp.type.upper() \
+                and comp.centre_points:
+            # 角式仪表（INSTRUMENT-ANGLE，拐点件）：按拐点摆位（同 ELBOW
+            # corner 口径）——若按双端对角线摆位，绘制端折返画法的拐点几
+            # 何与链式系形状不同：不 POP 则腿向错、POP 则下游管失位，两轮
+            # 返工（PL-22241 CA** 立管画水平/符号脱开实锤）。拐点摆位让
+            # 符号两腿与上下游管同在链式系，绘制直接用链式位。
+            c3 = comp.centre_points[0].xyz
+            corner = _v2_add(p_in, _v2_scale(din, _SCHEMATIC_LEG_MM))
+            if not _write(idx, c3, corner, s):
+                _chain_debug.append(
+                    f"INSTR-ANGLE centre occupied: idx={idx} "
+                    f"existing={pos[c3]} corner={corner}")
+            far = max((c for c in others if c != c3),
+                      key=lambda c: geometry.dist(c3, c), default=None)
+            if far is not None:
+                d = _pdir(c3, far) or _pdir(s, far) or din
+                req = _v2_add(corner, _v2_scale(d, _SCHEMATIC_LEG_MM))
+                if _write(idx, far, req, c3):
+                    frontier.append((far, d))
+                else:
+                    closures.append((far, c3, _v2_sub(req, pos[c3])))
+            for c in others:
+                if c not in (c3, far) and not _write(idx, c, corner, s) \
+                        and _v2_len(_v2_sub(pos[c], corner)) > 0.4:
+                    closures.append((c, s, (0.0, 0.0)))
         elif cls == "ELBOW" and others:
             corner = _v2_add(p_in, _v2_scale(din, _SCHEMATIC_LEG_MM))
             far = others[0]
