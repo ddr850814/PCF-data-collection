@@ -1622,12 +1622,12 @@ def _render_document(
     weld_dots: list[Vec2] = []
     weld_tol = geometry.model_tolerance(doc)
     for weld in welds:
-        # 长跨焊缝（两端相距远超容差的缺失直管段，PHWR-22915 实锤）圆心
-        # 取第一端点——master 侧接头，焊点坐标本来就在立管上，不取跨档
-        # 中点（中点把焊点挪进 500 跨度，用户定稿 2026-12 纠正）；世界
+        # 长跨焊缝（两端相距远超容差，PHWR-22915 实锤 500mm）圆心取第
+        # 一端点——master 侧接头，焊点坐标本来就在立管上（用户定稿
+        # 2026-12：焊点下面直接连三通，跨距是坐标错位不是直管）；世界
         # 中点走最近点回退会被无关近邻抢锚（弯头端点 239.66mm < 焊缝两
-        # 端 250mm）插到离图面几何 17.5mm 的空中。链式布局让缺失段顺来
-        # 向直撑，端点图面位恰在线上。常规焊缝两端共点，退化为原行为。
+        # 端 250mm）插到离图面几何 17.5mm 的空中。链式折叠后第一端点恰
+        # 在立管底。常规焊缝两端共点，退化为原行为。
         if (weld.end0 is not None and weld.end1 is not None
                 and geometry.dist(weld.end0, weld.end1) > weld_tol):
             dot = projector.page(weld.end0)

@@ -1568,17 +1568,11 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
 
     elif cls == "WELD":
         # 焊点符号由焊点阶段画；此处再描本体线会在每个焊点下多一条线，
-        # socket weld 变成"点上有线"。长跨焊缝除外：两端相距远超容差的
-        # WELD 记录表达的是缺失直管段（PHWR-22915 实锤：立管端到三通支
-        # 管 500mm 只有一条 WELD 记录），链式布局已按直管档位摆出跨度，
-        # 本体线必须补上否则跨档成为缺口、焊点圆悬在无线的空中。
+        # socket weld 变成"点上有线"。长跨焊缝（两端相距远超容差，PHWR
+        # -22915 实锤 500mm）也不描：跨距是坐标错位不是缺失直管（用户
+        # 定稿 2026-12-12：焊点下面直接连三通），链式折叠回接头点后两
+        # 端页面重合，画线即无中生有。
         if len(eps) >= 2:
-            if geometry.dist(comp.end_points[0].xyz,
-                             comp.end_points[-1].xyz) > geometry.model_tolerance(doc):
-                if cont_copy:
-                    canvas.dashed(eps[0], eps[1], width=0.35)
-                else:
-                    canvas.line(eps[0], eps[1], width=0.55)
             return _v2_mid(eps[0], eps[1])
         return eps[0] if eps else (cos[0] if cos else None)
 
