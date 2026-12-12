@@ -1140,8 +1140,14 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                 # 投影。管线/法兰/焊点同键同步回位，三角底边中点正好接管线、
                 # 锥顶精确顶在拐点；每条腿随各自管向（水平腿三角斜置、竖直
                 # 腿三角正置——两个三角不共面，只在拐点相连）。
-                for w in (*comp.centre_points, *comp.end_points):
-                    proj.point_offsets.pop(w.xyz, None)
+                # 仅在端面偏移真叠加过（非链式路径，render._face_offsets_on）
+                # 时才 POP：链式路径不叠端面偏移、point_offsets 里只有链式
+                # 布局 delta——POP 会把下游管/焊的位一起清掉，失位走最近点
+                # 回退乱画（PL-22241 CA** 角式仪表实锤：下游纯 Z 立管被
+                # nearest 回退画成水平、与设备管口一起歪）。
+                if getattr(proj, "_face_offsets_on", False):
+                    for w in (*comp.centre_points, *comp.end_points):
+                        proj.point_offsets.pop(w.xyz, None)
                 corner = proj.page(corner3)
                 op = op_kw.get("operator")
                 drawn = False

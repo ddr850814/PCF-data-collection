@@ -1511,6 +1511,10 @@ def _render_document(
         # 本就铺满端点无需平移；链式布局已产出全点位置表，二者取一。
         projector.point_offsets.update(_symbol_face_offsets(
             projector, doc, comps, reducer_runs, flange_face_pts))
+        # 标记端面偏移已叠加：角式仪表折返画法据此判断能否 POP 端点键
+        # （链式路径不叠加，POP 只会清掉链式布局 delta——PL-22241 CA**
+        # 实锤：下游立管失位走 nearest 回退被画成水平）。
+        projector._face_offsets_on = True
     # 空 skey 支管挂点（TESO）：件不画，但支管端 BRANCH1-POINT 停在建模挂点
     # 偏距处（页面上约一个示意腿长）会悬空——把 BRANCH1 吸附到主管挂点
     # CENTRE-POINT 的图面位置：支管直接长到主管中心线，其上的焊点随同
