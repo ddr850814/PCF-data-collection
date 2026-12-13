@@ -18,6 +18,7 @@ from tkinter import filedialog, messagebox, simpledialog
 
 import ttkbootstrap as ttkb
 from ttkbootstrap.constants import *
+from pcf.i18n import current_lang, detect_lang, set_lang, tr
 
 try:
     from openpyxl import Workbook
@@ -105,8 +106,11 @@ class PcfApp:
     def __init__(self, root):
         """Initialize the main window: settings, UI, preview state, UI pump."""
         self.root = root
-        self.root.title("PCF收集")
         self._settings = _load_settings()
+        # 语言先于界面构建：settings 里存过有效值就用它，否则跟随系统
+        lang = self._settings.get("lang")
+        set_lang(lang if lang in ("zh", "en") else detect_lang())
+        self.root.title(tr("PCF收集"))
         geom = self._settings.get("geometry")
         # 只接受形如 WxH+X+Y 的历史值，且窗口仍与屏幕有交集才恢复
         geom_ok = False
@@ -153,15 +157,27 @@ class PcfApp:
         """关窗确认：渲染进行中弹窗二次确认；记住窗口几何与出图设置"""
         if self._render_lock.locked() or self._exporting or self._scanning:
             if not messagebox.askokcancel(
-                    "退出", "渲染/导出/扫描进行中，退出可能留下不完整的输出文件。\n确定退出？",
+                    tr("退出"), tr("渲染/导出/扫描进行中，退出可能留下不完整的输出文件。\n确定退出？"),
                     parent=self.root):
                 return
+        self._persist_settings()
+        self.root.destroy()
+
+    def _switch_lang(self, lang):
+        """切换语言：置全局语言并持久化，销毁窗口由 main 循环重建整个界面
+        （逐控件刷新要维护的文案点太多，重建便宜且天然全量生效）"""
+        if lang == current_lang():
+            return
+        set_lang(lang)
+        # root.destroy() 不走 WM_DELETE_WINDOW 协议回调，设置必须在这里落盘
+        self._restart_after_close = True
         self._persist_settings()
         self.root.destroy()
 
     def _persist_settings(self):
         """保存窗口几何 + 出图设置 + 顶部编码（不含焊点编号：编号不落库）"""
         data = dict(self._settings or {})
+        data["lang"] = current_lang()
         try:
             data["geometry"] = self.root.geometry()
         except tk.TclError:
@@ -202,10 +218,10 @@ class PcfApp:
         # 焊点编号 JSON 批量导入/导出：编号不落库，{weld_key: 编号} 平铺文件
         weld_btns = ttkb.Frame(left_frame)
         weld_btns.pack(fill=X, pady=(0, 4))
-        ttkb.Button(weld_btns, text="导出编号 JSON", width=14,
+        ttkb.Button(weld_btns, text=tr("导出编号 JSON"), width=14,
                     command=self._on_export_weld_numbers,
                     bootstyle=(INFO, OUTLINE)).pack(side=LEFT)
-        ttkb.Button(weld_btns, text="导入编号 JSON", width=14,
+        ttkb.Button(weld_btns, text=tr("导入编号 JSON"), width=14,
                     command=self._on_import_weld_numbers,
                     bootstyle=(INFO, OUTLINE)).pack(side=LEFT, padx=(6, 0))
 
@@ -250,15 +266,15 @@ class PcfApp:
         self.root.after(50, lambda: self._main_paned.sashpos(0, 600))
 
         # 按钮行
-        btn_frame = ttkb.Labelframe(right_frame, text="操作", padding=8)
+        btn_frame = ttkb.Labelframe(right_frame, text=tr("操作"), padding=8)
         btn_frame.pack(fill=X, padx=4, pady=4)
 
-        self.btn_new = ttkb.Button(btn_frame, text="打开PCF文件夹", command=self._on_open_pcf_folder,
+        self.btn_new = ttkb.Button(btn_frame, text=tr("打开PCF文件夹"), command=self._on_open_pcf_folder,
                                    bootstyle=(SUCCESS, OUTLINE))
         self.btn_new.pack(side=LEFT, padx=4)
 
         # 编码选择（紧跟在打开 PCF 文件夹按钮右侧）
-        ttkb.Label(btn_frame, text="编码:", bootstyle=PRIMARY).pack(side=LEFT, padx=(8, 4))
+        ttkb.Label(btn_frame, text=tr("编码:"), bootstyle=PRIMARY).pack(side=LEFT, padx=(8, 4))
         self.encoding_options = [
             ("自动（UTF-8 优先）", "auto"),
             ("GBK", "gbk"),
@@ -266,10 +282,10 @@ class PcfApp:
             ("UTF-8-SIG", "utf-8-sig"),
             ("GB18030", "gb18030"),
         ]
-        self.enc_var = tk.StringVar(value="自动（UTF-8 优先）")
+        self.enc_var = tk.StringVar(value=tr("自动（UTF-8 优先）"))
         self.combo_encoding = ttkb.Combobox(
             btn_frame, state="readonly", width=16,
-            values=[label for label, _ in self.encoding_options],
+            values=[tr(label) for label, _ in self.encoding_options],
             textvariable=self.enc_var, bootstyle=PRIMARY)
         # 顶部编码与出图设置统一：读取/预览/出图/导出共用一个值
         saved_enc = self._settings.get("excel_encoding", "auto")
@@ -279,20 +295,20 @@ class PcfApp:
         self.enc_var.trace_add("write", lambda *_: self._on_encoding_changed())
 
         # 导出表格：独立按钮（原数据表右键导出）
-        self.btn_export = ttkb.Button(btn_frame, text="导出表格", command=self._on_export,
+        self.btn_export = ttkb.Button(btn_frame, text=tr("导出表格"), command=self._on_export,
                                       bootstyle=(DANGER, OUTLINE))
         self.btn_export.pack(side=LEFT, padx=4)
 
         # 绘图面板：PCF -> 轴测图 PDF（基于 pcf2iso）
-        render_frame = ttkb.Labelframe(right_frame, text="绘图", padding=8)
+        render_frame = ttkb.Labelframe(right_frame, text=tr("绘图"), padding=8)
         render_frame.pack(fill=X, padx=4, pady=4)
 
-        self.btn_render = ttkb.Button(render_frame, text="生成轴测图", command=self._on_render_iso,
+        self.btn_render = ttkb.Button(render_frame, text=tr("生成轴测图"), command=self._on_render_iso,
                                       bootstyle=(WARNING, OUTLINE))
         self.btn_render.pack(side=LEFT, padx=4)
 
         # 合并出图：勾选的多张 PCF 按厂区坐标合成一张综合轴测图（只出 PDF）
-        self.btn_merge = ttkb.Button(render_frame, text="合并出图", command=self._on_render_merged,
+        self.btn_merge = ttkb.Button(render_frame, text=tr("合并出图"), command=self._on_render_merged,
                                      bootstyle=(WARNING, OUTLINE))
         self.btn_merge.pack(side=LEFT, padx=4)
 
@@ -345,10 +361,10 @@ class PcfApp:
             except (TypeError, ValueError):
                 pass
         # 顶部编码与恢复后的出图编码对齐（顶部是唯一编码源）
-        self.enc_var.set(next((lb for lb, v in self.encoding_options
+        self.enc_var.set(next((tr(lb) for lb, v in self.encoding_options
                                if v == self.render_settings["encoding"]),
-                              self.encoding_options[0][0]))
-        self.btn_render_settings = ttkb.Button(render_frame, text="出图设置...",
+                              tr(self.encoding_options[0][0])))
+        self.btn_render_settings = ttkb.Button(render_frame, text=tr("出图设置..."),
                                                command=self._open_render_settings,
                                                bootstyle=(PRIMARY, OUTLINE))
         self.btn_render_settings.pack(side=LEFT, padx=4)
@@ -357,31 +373,32 @@ class PcfApp:
         self._update_render_summary()
 
         # ========== 管线清单（原类型下拉+属性详情位置） ==========
-        list_frame = ttkb.Labelframe(right_frame, text="管线清单", padding=4)
+        list_frame = ttkb.Labelframe(right_frame, text=tr("管线清单"), padding=4)
         list_frame.pack(fill=BOTH, expand=YES, padx=4, pady=4)
 
         list_btns = ttkb.Frame(list_frame)
         list_btns.pack(fill=X, pady=(0, 3))
-        ttkb.Button(list_btns, text="全选", command=lambda: self._select_all(True),
+        ttkb.Button(list_btns, text=tr("全选"), command=lambda: self._select_all(True),
                     bootstyle=(INFO, OUTLINE), width=6).pack(side=LEFT, padx=2)
-        ttkb.Button(list_btns, text="清空", command=lambda: self._select_all(False),
+        ttkb.Button(list_btns, text=tr("清空"), command=lambda: self._select_all(False),
                     bootstyle=(SECONDARY, OUTLINE), width=6).pack(side=LEFT, padx=2)
-        ttkb.Label(list_btns, text="筛选:", bootstyle=SECONDARY).pack(side=LEFT, padx=(8, 2))
+        ttkb.Label(list_btns, text=tr("筛选:"), bootstyle=SECONDARY).pack(side=LEFT, padx=(8, 2))
         ttkb.Entry(list_btns, textvariable=self._filter_var, width=12).pack(side=LEFT)
-        ttkb.Label(list_btns, text="（双击开 PDF）", bootstyle=SECONDARY).pack(side=LEFT, padx=6)
+        ttkb.Label(list_btns, text=tr("（双击开 PDF）"), bootstyle=SECONDARY).pack(side=LEFT, padx=6)
 
         list_container = ttkb.Frame(list_frame)
         list_container.pack(fill=BOTH, expand=YES)
         self.pipe_tree = ttkb.Treeview(list_container, columns=("chk", "ref", "name", "has"),
                                        show="headings", bootstyle=PRIMARY)
-        self.pipe_tree.heading("chk", text="选", command=lambda: self._sort_by("chk"))
-        self.pipe_tree.heading("ref", text="管线号", command=lambda: self._sort_by("ref"))
-        self.pipe_tree.heading("name", text="文件", command=lambda: self._sort_by("name"))
-        self.pipe_tree.heading("has", text="图", command=lambda: self._sort_by("has"))
+        self.pipe_tree.heading("chk", text=tr("选"), command=lambda: self._sort_by("chk"))
+        self.pipe_tree.heading("ref", text=tr("管线号"), command=lambda: self._sort_by("ref"))
+        self.pipe_tree.heading("name", text=tr("文件"), command=lambda: self._sort_by("name"))
+        self.pipe_tree.heading("has", text=tr("图"), command=lambda: self._sort_by("has"))
         self.pipe_tree.column("chk", width=34, anchor=CENTER, stretch=False)
         self.pipe_tree.column("ref", width=130, stretch=True)
         self.pipe_tree.column("name", width=130, stretch=True)
-        self.pipe_tree.column("has", width=44, anchor=CENTER, stretch=False)
+        # "图"列存 PDF 状态（✓/Missing/Stale）：宽度按英文 "Missing" 撑够
+        self.pipe_tree.column("has", width=64, anchor=CENTER, stretch=False)
         list_scroll = ttkb.Scrollbar(list_container, orient=VERTICAL,
                                      command=self.pipe_tree.yview, bootstyle=ROUND)
         self.pipe_tree.configure(yscrollcommand=list_scroll.set)
@@ -405,17 +422,29 @@ class PcfApp:
                                               variable=self.progress_var,
                                               bootstyle=(SUCCESS, STRIPED))
         self.progress_bar.pack(side=LEFT, fill=X, expand=YES)
-        self.btn_cancel = ttkb.Button(progress_frame, text="取消", width=6,
+        self.btn_cancel = ttkb.Button(progress_frame, text=tr("取消"), width=6,
                                       command=self._on_cancel_batch,
                                       bootstyle=(DANGER, OUTLINE))
         # 默认不 pack；_set_batch_progress 按需显示
 
         # 状态栏
         self.status_var = tk.StringVar()
-        self.status_var.set("就绪")
+        self.status_var.set(tr("就绪"))
         status_bar = ttkb.Label(self.root, textvariable=self.status_var, bootstyle=(INVERSE, SECONDARY),
                                 anchor=W, padding=(8, 4))
         status_bar.pack(fill=X, side=BOTTOM)
+
+        # 菜单栏：语言切换 = 销毁重建窗口（main 循环里重建整个界面），
+        # 两个选项各用母语书写（中文/English）天然双语，当前语言打勾
+        menubar = tk.Menu(self.root)
+        lang_menu = tk.Menu(menubar, tearoff=0)
+        self._lang_var = tk.StringVar(value=current_lang())
+        lang_menu.add_radiobutton(label="中文", value="zh", variable=self._lang_var,
+                                  command=lambda: self._switch_lang("zh"))
+        lang_menu.add_radiobutton(label="English", value="en", variable=self._lang_var,
+                                  command=lambda: self._switch_lang("en"))
+        menubar.add_cascade(label=tr("语言"), menu=lang_menu)
+        self.root.config(menu=menubar)
 
     # ==================== 跨线程 UI 泵 ====================
 
@@ -446,13 +475,13 @@ class PcfApp:
     def _on_open_pcf_folder(self):
         """打开 PCF 文件夹：不建数据库，直接列管线清单；出图/预览/导出均读 PCF"""
         if self._render_lock.locked() or self._exporting:
-            messagebox.showinfo("打开PCF文件夹",
-                                "请等当前渲染/导出任务完成后再切换文件夹",
+            messagebox.showinfo(tr("打开PCF文件夹"),
+                                tr("请等当前渲染/导出任务完成后再切换文件夹"),
                                 parent=self.root)
             return
         last = self._settings.get("last_folder")
         folder = filedialog.askdirectory(
-            title="选择包含 PCF 文件的文件夹",
+            title=tr("选择包含 PCF 文件的文件夹"),
             initialdir=last if isinstance(last, str) and os.path.isdir(last) else None)
         if not folder:
             return
@@ -463,15 +492,15 @@ class PcfApp:
         self.btn_new.config(state=tk.DISABLED)
         self.btn_render.state(["disabled"])
         self.btn_merge.state(["disabled"])
-        self.status_var.set("正在扫描 PCF 文件...")
+        self.status_var.set(tr("正在扫描 PCF 文件..."))
         thread = threading.Thread(target=self._scan_pcf_folder,
                                   args=(folder, gen, encoding), daemon=True)
         thread.start()
 
     def _encoding_value(self):
-        """顶部编码下拉的实际值（auto/gbk/...）"""
+        """顶部编码下拉的实际值（auto/gbk/...）；下拉显示经 tr 翻译，按显示值匹配"""
         label = self.enc_var.get()
-        return next((v for lb, v in self.encoding_options if lb == label), "auto")
+        return next((v for lb, v in self.encoding_options if tr(lb) == label), "auto")
 
     def _on_encoding_changed(self):
         """顶部编码 = 全局唯一编码源：同步出图设置；已打开的清单重读管线号"""
@@ -518,7 +547,7 @@ class PcfApp:
                            for r, _, fs in os.walk(folder)
                            for f in fs if f.lower().endswith(".pcf"))
             if not files:
-                raise FileNotFoundError("文件夹中没有 .pcf 文件")
+                raise FileNotFoundError(tr("文件夹中没有 .pcf 文件"))
             rows = []
             for i, f in enumerate(files):
                 ref = ""
@@ -528,7 +557,7 @@ class PcfApp:
                     pass
                 rows.append((f, ref))
                 self._post(lambda c=i + 1, t=len(files): self.status_var.set(
-                    f"扫描管线 {c}/{t}"))
+                    tr("扫描管线 {c}/{t}").format(c=c, t=t)))
 
             def done():
                 if gen != self._gen:
@@ -560,16 +589,19 @@ class PcfApp:
                 self._redraw_list()
                 dupes = {k: v for k, v in seen_stems.items() if len(v) > 1}
                 if dupes:
-                    sample = "、".join(sorted(dupes)[:5])
+                    sample = tr("、").join(sorted(dupes)[:5])
                     more = "..." if len(dupes) > 5 else ""
                     messagebox.showwarning(
-                        "发现同名 PCF",
-                        f"{len(dupes)} 组同名文件分布在不同子目录：{sample}{more}\n\n"
-                        "同名图纸号会使续接表和 PDF/CSV 输出冲突，整批出图会被拒绝。\n"
-                        "已默认只勾选每组第一个；其余项可选中后单独出图，"
-                        "或先改名/分目录处理。",
+                        tr("发现同名 PCF"),
+                        tr("{n} 组同名文件分布在不同子目录：{sample}{more}\n\n"
+                           "同名图纸号会使续接表和 PDF/CSV 输出冲突，整批出图会被拒绝。\n"
+                           "已默认只勾选每组第一个；其余项可选中后单独出图，"
+                           "或先改名/分目录处理。").format(
+                               n=len(dupes), sample=sample, more=more),
                         parent=self.root)
-                self.status_var.set(f"管线清单：{len(rows)} 条（来源 {folder}）")
+                self.status_var.set(
+                    tr("管线清单：{n} 条（来源 {folder}）").format(
+                        n=len(rows), folder=folder))
                 # 扫描期间用户改了编码：用新编码重读一次，避免旧编码结果残留
                 if encoding != self._encoding_value():
                     self._on_encoding_changed()
@@ -584,8 +616,8 @@ class PcfApp:
                 self.btn_new.config(state=tk.NORMAL)
                 self.btn_render.state(["!disabled"])
                 self.btn_merge.state(["!disabled"])
-                self.status_var.set("打开文件夹失败")
-                messagebox.showerror("打开PCF文件夹失败", err[-1500:])
+                self.status_var.set(tr("打开文件夹失败"))
+                messagebox.showerror(tr("打开PCF文件夹失败"), err[-1500:])
             self._post(fail)
 
     @staticmethod
@@ -627,8 +659,8 @@ class PcfApp:
         self.pipe_tree.delete(*self.pipe_tree.get_children())
         self._row_iids = {}
         for i, r in self._visible_rows():
-            has = "缺" if r.get("missing") else (
-                "更新" if r.get("pdf_stale") else ("✓" if r["pdf"] else ""))
+            has = tr("缺") if r.get("missing") else (
+                tr("更新") if r.get("pdf_stale") else ("✓" if r["pdf"] else ""))
             iid = str(i)
             self._row_iids[iid] = i
             self.pipe_tree.insert("", tk.END, iid=iid,
@@ -706,7 +738,7 @@ class PcfApp:
             try:
                 os.startfile(pdf)
             except OSError as exc:
-                messagebox.showerror("打开 PDF 失败", str(exc), parent=self.root)
+                messagebox.showerror(tr("打开 PDF 失败"), str(exc), parent=self.root)
         else:
             self._start_live_preview(r["path"], r["ref"])
 
@@ -719,19 +751,19 @@ class PcfApp:
         menu = tk.Menu(self.root, tearoff=0)
         pdf = r.get("pdf")
         pdf_ok = bool(pdf and os.path.isfile(pdf))
-        menu.add_command(label="打开 PDF", state=tk.NORMAL if pdf_ok else tk.DISABLED,
+        menu.add_command(label=tr("打开 PDF"), state=tk.NORMAL if pdf_ok else tk.DISABLED,
                          command=lambda: self._open_path(pdf))
         folder = r.get("folder") or os.path.dirname(r["path"])
         drawings = os.path.join(folder, "drawings")
-        menu.add_command(label="打开输出目录",
+        menu.add_command(label=tr("打开输出目录"),
                          state=tk.NORMAL if os.path.isdir(drawings) else tk.DISABLED,
                          command=lambda: self._open_path(drawings))
         pcf_ok = os.path.isfile(r["path"])
-        menu.add_command(label="在资源管理器中选中 PCF",
+        menu.add_command(label=tr("在资源管理器中选中 PCF"),
                          state=tk.NORMAL if pcf_ok else tk.DISABLED,
                          command=lambda: self._reveal_file(r["path"]))
         menu.add_separator()
-        menu.add_command(label="重新预览", state=tk.NORMAL if pcf_ok else tk.DISABLED,
+        menu.add_command(label=tr("重新预览"), state=tk.NORMAL if pcf_ok else tk.DISABLED,
                          command=lambda: self._start_live_preview(r["path"], r["ref"]))
         try:
             menu.tk_popup(event.x_root, event.y_root)
@@ -764,12 +796,12 @@ class PcfApp:
     def _start_live_preview(self, pcf_path, ref=""):
         """后台实时渲染该管线的纯图面（不出文件、无图框/材料表）"""
         if not pcf_path or not os.path.isfile(pcf_path):
-            self.status_var.set("原始 PCF 文件缺失，无法预览，请重新打开 PCF 文件夹")
+            self.status_var.set(tr("原始 PCF 文件缺失，无法预览，请重新打开 PCF 文件夹"))
             return
         if not self._render_lock.acquire(blocking=False):
             # 锁被占说明预览/出图/合并正在渲染：不动 token（旧预览的
             # UI 回帖别打断），提示后直接放弃本次请求
-            self.status_var.set("已有渲染任务进行中，请等它完成后再预览")
+            self.status_var.set(tr("已有渲染任务进行中，请等它完成后再预览"))
             return
         self._preview_token = getattr(self, "_preview_token", 0) + 1
         token = self._preview_token
@@ -778,7 +810,7 @@ class PcfApp:
         # 点焊点把 A 的覆盖写进 B 的键（静默数据污染）
         self._preview_ref = ref
         s = self.render_settings
-        self.status_var.set(f"预览渲染中：{ref or pcf_path} ...")
+        self.status_var.set(tr("预览渲染中：{name} ...").format(name=ref or pcf_path))
         # 焊点覆盖快照：渲染期间用户在别的文件上改号不会动这份拷贝，
         # 也杜绝主线程改字典与后台遍历并发触发的 RuntimeError
         weld_snapshot = dict(self._weld_overrides.get(pcf_path) or {})
@@ -802,7 +834,7 @@ class PcfApp:
                 err = str(exc)
 
                 def fail():
-                    self.status_var.set(f"预览失败：{err[:120]}")
+                    self.status_var.set(tr("预览失败：{err}").format(err=err[:120]))
                 if token == self._preview_token:
                     self._post(fail)
             finally:
@@ -826,7 +858,7 @@ class PcfApp:
             self._hover_title_var.set("")
             if path is not _UNSET:
                 self._preview_path = path
-            c.create_text(cw // 2, ch // 2, text="（该管线无图面内容）",
+            c.create_text(cw // 2, ch // 2, text=tr("（该管线无图面内容）"),
                           fill="#c0c0c0")
             return
         self._preview_scene = scene
@@ -847,10 +879,10 @@ class PcfApp:
         self._preview_zoom = None
         self._preview_off = (0.0, 0.0)
         self._draw_scene()
-        qtag = f" · 象限 {self._preview_quadrant}（仅预览）" \
+        qtag = tr(" · 象限 {q}（仅预览）").format(q=self._preview_quadrant) \
             if self._preview_quadrant else ""
         self.status_var.set(
-            (f"预览：{label}" if label else "预览完成") + qtag)
+            (tr("预览：{label}").format(label=label) if label else tr("预览完成")) + qtag)
 
     def _scene_font(self, size_pt, bold, k, cjk=False):
         """pt 字号 × 缩放系数 → Tk 像素字体（负字号=像素）。返回 (Font, ascent)，
@@ -1260,7 +1292,8 @@ class PcfApp:
         cur = self._preview_quadrant or self.render_settings["quadrant"]
         nxt = _QUAD_CYCLE[(_QUAD_CYCLE.index(cur) + 1) % len(_QUAD_CYCLE)]
         self._preview_quadrant = nxt
-        self.status_var.set(f"预览象限：{cur} → {nxt}（仅预览，出图仍用设置）")
+        self.status_var.set(
+            tr("预览象限：{cur} → {nxt}（仅预览，出图仍用设置）").format(cur=cur, nxt=nxt))
         self._rerender_preview()
 
     def _rerender_preview(self):
@@ -1360,7 +1393,7 @@ class PcfApp:
                 self._clear_weld_hover()
             self.preview_canvas.config(cursor="hand2")
             cur = self._preview_quadrant or self.render_settings["quadrant"]
-            tip = f"北向标 · 当前象限 {cur} · 单击切换（仅预览）"
+            tip = tr("北向标 · 当前象限 {cur} · 单击切换（仅预览）").format(cur=cur)
             if self._hover_status != tip:
                 if self._hover_status is None:
                     self._hover_prev_status = self.status_var.get()
@@ -1392,9 +1425,10 @@ class PcfApp:
         self._hover_weld_idx = idx
         number, key = item.tags[1], item.tags[2]
         changed = key in (self._weld_overrides.get(self._preview_path) or {})
-        self._hover_status = (f"焊点 {number}"
-                              + ("（已手动改号）" if changed else "")
-                              + " · 单击修改编号")
+        if changed:
+            self._hover_status = tr("焊点 {n}（已手动改号） · 单击修改编号").format(n=number)
+        else:
+            self._hover_status = tr("焊点 {n} · 单击修改编号").format(n=number)
         self.status_var.set(self._hover_status)
         c = self.preview_canvas
         c.delete("weldhover")
@@ -1436,7 +1470,7 @@ class PcfApp:
             self._edit_weld_number(item.tags)      # 单击焊点：改号对话框
             return
         if item.tags:
-            self.status_var.set(f"选中：{item.tags[0]} {item.tags[1]}")
+            self.status_var.set(tr("选中：{a} {b}").format(a=item.tags[0], b=item.tags[1]))
 
     def _on_preview_resize(self):
         """窗口/分栏变化：防抖后全量重放矢量（场景已缓存，无需重新渲染）"""
@@ -1460,23 +1494,22 @@ class PcfApp:
             return
         cur = self._weld_overrides.setdefault(path, {})
         value = simpledialog.askstring(
-            "焊点编号",
-            f"焊点当前编号 {number}\n"
-            f"输入新编号（允许重复）；留空恢复自动编号：",
+            tr("焊点编号"),
+            tr("焊点当前编号 {n}\n输入新编号（允许重复）；留空恢复自动编号：").format(n=number),
             initialvalue=number, parent=self.root)
         if value is None:                       # 取消：不动
             return
         value = value.strip()
         if not value:
             cur.pop(key, None)
-            self.status_var.set(f"焊点 {number} 已恢复自动编号")
+            self.status_var.set(tr("焊点 {n} 已恢复自动编号").format(n=number))
         else:
             try:
                 cur[key] = int(value)
             except ValueError:
-                self.status_var.set(f"编号 {value!r} 不是整数，已忽略")
+                self.status_var.set(tr("编号 {v} 不是整数，已忽略").format(v=repr(value)))
                 return
-            self.status_var.set(f"焊点 {number} → {value}")
+            self.status_var.set(tr("焊点 {n} → {v}").format(n=number, v=value))
         self._refresh_weld_tags()
 
     def _refresh_weld_tags(self):
@@ -1508,14 +1541,14 @@ class PcfApp:
         """当前预览图的编号覆盖表导出 JSON（只含改过的点，不含自动编号）"""
         path = getattr(self, "_preview_path", None)
         if not path:
-            messagebox.showinfo("导出编号", "请先在管线清单点选一条管线出预览",
+            messagebox.showinfo(tr("导出编号"), tr("请先在管线清单点选一条管线出预览"),
                                 parent=self.root)
             return
         cur = self._weld_overrides.get(path, {})
         stem = os.path.splitext(os.path.basename(path))[0]
         target = filedialog.asksaveasfilename(
-            title="导出焊点编号", defaultextension=".json",
-            initialfile=f"{stem}-焊点编号.json",
+            title=tr("导出焊点编号"), defaultextension=".json",
+            initialfile=tr("{stem}-焊点编号.json").format(stem=stem),
             filetypes=[("JSON", "*.json")], parent=self.root)
         if not target:
             return
@@ -1523,20 +1556,22 @@ class PcfApp:
             with open(target, "w", encoding="utf-8") as f:
                 json.dump(cur, f, ensure_ascii=False, indent=1, sort_keys=True)
         except OSError as exc:
-            messagebox.showerror("导出编号", f"写入失败：{exc}", parent=self.root)
+            messagebox.showerror(tr("导出编号"), tr("写入失败：{err}").format(err=exc),
+                                 parent=self.root)
             return
         self.status_var.set(
-            f"导出 {len(cur)} 条焊点编号 → {os.path.basename(target)}")
+            tr("导出 {n} 条焊点编号 → {name}").format(
+                n=len(cur), name=os.path.basename(target)))
 
     def _on_import_weld_numbers(self):
         """导入编号覆盖 JSON 作用于当前预览图并即时重渲染"""
         path = getattr(self, "_preview_path", None)
         if not path:
-            messagebox.showinfo("导入编号", "请先在管线清单点选一条管线出预览",
+            messagebox.showinfo(tr("导入编号"), tr("请先在管线清单点选一条管线出预览"),
                                 parent=self.root)
             return
         source = filedialog.askopenfilename(
-            title="导入焊点编号", filetypes=[("JSON", "*.json")],
+            title=tr("导入焊点编号"), filetypes=[("JSON", "*.json")],
             parent=self.root)
         if not source:
             return
@@ -1545,11 +1580,11 @@ class PcfApp:
                 data = json.load(f)
             overrides = {str(k): int(v) for k, v in data.items()}
         except Exception as exc:
-            messagebox.showerror("导入编号", f"JSON 无效：{exc}",
+            messagebox.showerror(tr("导入编号"), tr("JSON 无效：{err}").format(err=exc),
                                  parent=self.root)
             return
         self._weld_overrides[path] = overrides
-        self.status_var.set(f"导入 {len(overrides)} 条焊点编号")
+        self.status_var.set(tr("导入 {n} 条焊点编号").format(n=len(overrides)))
         self._refresh_weld_tags()
 
     # ==================== 轴测图渲染 ====================
@@ -1557,17 +1592,22 @@ class PcfApp:
     def _update_render_summary(self):
         """绘图面板上的当前出图设置摘要"""
         s = self.render_settings
-        nts = "按比例" if s["to_scale"] else f"NTS {s['nts_min']:g}-{s['nts_max']:g}mm"
+        nts = tr("按比例") if s["to_scale"] else f"NTS {s['nts_min']:g}-{s['nts_max']:g}mm"
         spool = s["spool"] or "-"
-        enc_label = next((lb for lb, v in self.encoding_options
-                          if v == s.get("encoding", "auto")), "自动（UTF-8 优先）")
+        enc_label = next((tr(lb) for lb, v in self.encoding_options
+                          if v == s.get("encoding", "auto")),
+                         tr("自动（UTF-8 优先）"))
         self.render_summary.configure(
-            text=f"{s['north']}/{s['quadrant']} · {s['paper']} · {nts} · 斜倾{s['skew']:g}° · 分段:{spool} · 编码:{enc_label.split('（')[0]}")
+            text=tr("{north}/{quadrant} · {paper} · {nts} · 斜倾{skew:g}° · "
+                    "分段:{spool} · 编码:{enc}").format(
+                        north=s["north"], quadrant=s["quadrant"], paper=s["paper"],
+                        nts=nts, skew=s["skew"], spool=spool,
+                        enc=re.split(r"（| \(", enc_label)[0]))
 
     def _open_render_settings(self):
         """出图设置弹窗：全部渲染参数集中于此"""
         dlg = ttkb.Toplevel(self.root)
-        dlg.title("出图设置")
+        dlg.title(tr("出图设置"))
         dlg.transient(self.root)
         dlg.resizable(False, False)
         dlg.grab_set()
@@ -1579,68 +1619,69 @@ class PcfApp:
             return f
 
         # --- 视角与图纸 ---
-        g1 = ttkb.Labelframe(dlg, text="视角与图纸", padding=10)
+        g1 = ttkb.Labelframe(dlg, text=tr("视角与图纸"), padding=10)
         g1.pack(fill=X, padx=10, pady=6)
         f = row(g1)
-        ttkb.Label(f, text="北向轴:", bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 2))
+        ttkb.Label(f, text=tr("北向轴:"), bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 2))
         north_var = tk.StringVar(value=s["north"])
         ttkb.Combobox(f, state="readonly", width=12, values=["Y", "X", "Y-decreasing", "X-decreasing"],
                       textvariable=north_var, bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 12))
-        ttkb.Label(f, text="象限:", bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 2))
+        ttkb.Label(f, text=tr("象限:"), bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 2))
         quadrant_var = tk.StringVar(value=s["quadrant"])
         ttkb.Combobox(f, state="readonly", width=5, values=["NE", "NW", "SW", "SE"],
                       textvariable=quadrant_var, bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 12))
-        ttkb.Label(f, text="图纸:", bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 2))
+        ttkb.Label(f, text=tr("图纸:"), bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 2))
         paper_var = tk.StringVar(value=s["paper"])
         paper_cb = ttkb.Combobox(f, state="readonly", width=8, values=["tabloid", "a3", "letter", "a4"],
                                  textvariable=paper_var, bootstyle=PRIMARY)
         paper_cb.pack(side=LEFT)
         # 编码：与收集一致的选项；影响 PCF 读入与 CSV 导出（auto → CSV utf-8-sig）
-        enc_labels = [label for label, _ in self.encoding_options]
+        enc_labels = [tr(label) for label, _ in self.encoding_options]
         enc_value = next((v for lb, v in self.encoding_options
                           if v == s.get("encoding", "auto")), "auto")
-        ttkb.Label(f, text="编码:", bootstyle=PRIMARY).pack(side=LEFT, padx=(12, 2))
-        enc_var = tk.StringVar(value=next(lb for lb, v in self.encoding_options if v == enc_value))
+        ttkb.Label(f, text=tr("编码:"), bootstyle=PRIMARY).pack(side=LEFT, padx=(12, 2))
+        enc_var = tk.StringVar(value=next(tr(lb) for lb, v in self.encoding_options
+                                          if v == enc_value))
         ttkb.Combobox(f, state="readonly", width=14, values=enc_labels,
                       textvariable=enc_var, bootstyle=PRIMARY).pack(side=LEFT)
 
         def enc_selected():
             label = enc_var.get()
-            return next((v for lb, v in self.encoding_options if lb == label), "auto")
+            return next((v for lb, v in self.encoding_options if tr(lb) == label), "auto")
 
         # --- 非比例伸缩 ---
-        g2 = ttkb.Labelframe(dlg, text="非比例伸缩 (NOT TO SCALE)", padding=10)
+        g2 = ttkb.Labelframe(dlg, text=tr("非比例伸缩 (NOT TO SCALE)"), padding=10)
         g2.pack(fill=X, padx=10, pady=6)
         f = row(g2)
         to_scale_var = tk.BooleanVar(value=s["to_scale"])
-        ttkb.Checkbutton(f, text="按真实比例出图（关闭 NTS）", variable=to_scale_var,
+        ttkb.Checkbutton(f, text=tr("按真实比例出图（关闭 NTS）"), variable=to_scale_var,
                          bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 12))
         f = row(g2)
-        ttkb.Label(f, text="最短管段(mm):", bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 2))
+        ttkb.Label(f, text=tr("最短管段(mm):"), bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 2))
         nts_min_var = tk.StringVar(value=str(s["nts_min"]))
         ttkb.Entry(f, textvariable=nts_min_var, width=6).pack(side=LEFT, padx=(0, 12))
-        ttkb.Label(f, text="最长管段(mm):", bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 2))
+        ttkb.Label(f, text=tr("最长管段(mm):"), bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 2))
         nts_max_var = tk.StringVar(value=str(s["nts_max"]))
         ttkb.Entry(f, textvariable=nts_max_var, width=6).pack(side=LEFT, padx=(0, 12))
-        ttkb.Label(f, text="斜管倾斜(°):", bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 2))
+        ttkb.Label(f, text=tr("斜管倾斜(°):"), bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 2))
         skew_var = tk.StringVar(value=str(s["skew"]))
         ttkb.Entry(f, textvariable=skew_var, width=6).pack(side=LEFT)
 
         # --- 分段与焊缝 ---
-        g3 = ttkb.Labelframe(dlg, text="分段与焊缝", padding=10)
+        g3 = ttkb.Labelframe(dlg, text=tr("分段与焊缝"), padding=10)
         g3.pack(fill=X, padx=10, pady=6)
         f = row(g3)
-        ttkb.Label(f, text="分段属性(如SPOOL-IDENTIFIER):", bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 2))
+        ttkb.Label(f, text=tr("分段属性(如SPOOL-IDENTIFIER):"), bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 2))
         spool_var = tk.StringVar(value=s["spool"])
         ttkb.Entry(f, textvariable=spool_var, width=20).pack(side=LEFT, padx=(0, 12))
         ffw_var = tk.BooleanVar(value=s["ffw"])
-        ttkb.Checkbutton(f, text="检测现场调整焊", variable=ffw_var,
+        ttkb.Checkbutton(f, text=tr("检测现场调整焊"), variable=ffw_var,
                          bootstyle=PRIMARY).pack(side=LEFT)
 
         # --- 表格列宽（分区条拖拽分配，同硬盘分区交互） ---
         # 存列宽比例（各列占比、和=1，None=默认布局）——面板宽随纸型变化，
         # 比例制跨纸型稳定且天然满足"总和不超过总宽"；UI 显示当前纸型等效 mm。
-        g4 = ttkb.Labelframe(dlg, text="表格列宽（拖动分隔条调整，相邻列此消彼长）", padding=10)
+        g4 = ttkb.Labelframe(dlg, text=tr("表格列宽（拖动分隔条调整，相邻列此消彼长）"), padding=10)
         g4.pack(fill=X, padx=10, pady=6)
         paper_w = {"tabloid": 431.8, "a3": 420.0, "letter": 279.4, "a4": 297.0}
         refreshers = []
@@ -1721,15 +1762,15 @@ class PcfApp:
             cv.bind("<B1-Motion>", drag)
             cv.bind("<ButtonRelease-1>", lambda e: (st.__setitem__("drag", None), hover(e)))
             cv.bind("<Motion>", hover)
-            ttkb.Button(box, text="重置", width=4, bootstyle=(SECONDARY, OUTLINE),
+            ttkb.Button(box, text=tr("重置"), width=4, bootstyle=(SECONDARY, OUTLINE),
                         command=lambda: (st.__setitem__("ratios", None), redraw())
                         ).pack(side=LEFT, padx=4)
             redraw()
             refreshers.append(redraw)
             return st
 
-        st_bom = make_ratio_bar("材料表", ["PC", "描述", "NPS", "数量"], 4)
-        st_cut = make_ratio_bar("切管表", ["CUT", "NPS", "长度"], 3)
+        st_bom = make_ratio_bar(tr("材料表"), ["PC", tr("描述"), "NPS", tr("数量")], 4)
+        st_cut = make_ratio_bar(tr("切管表"), ["CUT", "NPS", tr("长度")], 3)
         # 纸型变化时面板宽与默认比例随之变，刷新两栏的 mm 等效显示
         paper_cb.bind("<<ComboboxSelected>>", lambda e: [fn() for fn in refreshers])
 
@@ -1755,7 +1796,7 @@ class PcfApp:
                     else:
                         s[key] = None
             except ValueError:
-                messagebox.showwarning("出图设置", "数值参数必须是数字", parent=dlg)
+                messagebox.showwarning(tr("出图设置"), tr("数值参数必须是数字"), parent=dlg)
                 return
             self.render_settings.update(s)
             # 象限在设置里显式改过：清预览临时覆盖，出图与预览回到同一起点
@@ -1770,18 +1811,18 @@ class PcfApp:
 
         btns = ttkb.Frame(dlg)
         btns.pack(fill=X, padx=10, pady=(2, 10))
-        ttkb.Button(btns, text="确定", command=on_ok, bootstyle=SUCCESS).pack(side=RIGHT, padx=4)
-        ttkb.Button(btns, text="取消", command=dlg.destroy, bootstyle=(SECONDARY, OUTLINE)).pack(side=RIGHT)
+        ttkb.Button(btns, text=tr("确定"), command=on_ok, bootstyle=SUCCESS).pack(side=RIGHT, padx=4)
+        ttkb.Button(btns, text=tr("取消"), command=dlg.destroy, bootstyle=(SECONDARY, OUTLINE)).pack(side=RIGHT)
         dlg.wait_window()
 
     def _on_render_iso(self):
         """生成轴测图：按管线清单勾选项出图；无清单时提示先打开 PCF 文件夹"""
         if self._scanning:
-            messagebox.showinfo("生成轴测图", "PCF 清单仍在扫描，请稍候",
+            messagebox.showinfo(tr("生成轴测图"), tr("PCF 清单仍在扫描，请稍候"),
                                 parent=self.root)
             return
         if self._exporting:
-            messagebox.showinfo("生成轴测图", "表格导出进行中，请等待完成",
+            messagebox.showinfo(tr("生成轴测图"), tr("表格导出进行中，请等待完成"),
                                 parent=self.root)
             return
         folder = None
@@ -1790,14 +1831,16 @@ class PcfApp:
         missing = [r["name"] for r in self._revalidate_rows(checked)]
         if missing:
             messagebox.showwarning(
-                "生成轴测图", "以下管线的原始 PCF 文件已缺失，请先重新打开 PCF 文件夹：\n"
+                tr("生成轴测图"),
+                tr("以下管线的原始 PCF 文件已缺失，请先重新打开 PCF 文件夹：\n")
                 + "\n".join(missing[:10]), parent=self.root)
             return
         if checked:
             folder = checked[0].get("folder") or os.path.dirname(checked[0]["path"])
             pcf_files = [r["path"] for r in checked]
         else:
-            messagebox.showinfo("生成轴测图", "请先打开 PCF 文件夹并勾选管线", parent=self.root)
+            messagebox.showinfo(tr("生成轴测图"), tr("请先打开 PCF 文件夹并勾选管线"),
+                                parent=self.root)
             return
 
         # 与 render_pcf_files 的同名 stem 硬校验保持一致：在 GUI 先拦截，
@@ -1811,22 +1854,23 @@ class PcfApp:
                 f"{k}:\n  " + "\n  ".join(v[:3])
                 for k, v in list(clashes.items())[:3])
             messagebox.showwarning(
-                "存在同名 PCF",
-                "勾选清单中有同名图纸号，整批出图会被拒绝：\n\n"
-                f"{detail}\n\n请每组只保留一个勾选项（其余取消勾选），"
-                "或先重命名/分目录处理。", parent=self.root)
+                tr("存在同名 PCF"),
+                tr("勾选清单中有同名图纸号，整批出图会被拒绝：\n\n{detail}\n\n"
+                   "请每组只保留一个勾选项（其余取消勾选），"
+                   "或先重命名/分目录处理。").format(detail=detail),
+                parent=self.root)
             return
 
         s = self.render_settings
 
         if not self._render_lock.acquire(blocking=False):
-            messagebox.showinfo("生成轴测图", "已有渲染任务进行中，请等待完成",
+            messagebox.showinfo(tr("生成轴测图"), tr("已有渲染任务进行中，请等待完成"),
                                 parent=self.root)
             return
         self.btn_render.state(["disabled"])
         self.btn_merge.state(["disabled"])
         self.btn_new.state(["disabled"])
-        self.status_var.set(f"正在生成轴测图（来源: {folder}）...")
+        self.status_var.set(tr("正在生成轴测图（来源: {folder}）...").format(folder=folder))
         self._set_batch_progress(0, cancellable=True)
         cancel_event = threading.Event()
         self._cancel_event = cancel_event
@@ -1860,7 +1904,7 @@ class PcfApp:
         if self._cancel_event is not None:
             self._cancel_event.set()
             self.btn_cancel.state(["disabled"])
-            self.status_var.set("正在取消：当前文件完成后停止…")
+            self.status_var.set(tr("正在取消：当前文件完成后停止…"))
 
     def _batch_buttons_done(self):
         """Re-enable batch buttons and clear the progress bar/cancel state."""
@@ -1906,32 +1950,35 @@ class PcfApp:
                 total_w = sum(s["welds"] for s in summaries)
                 warn_lines = [f"{os.path.basename(s['pcf'])}: {w}"
                               for s in summaries for w in s["warnings"]]
-                head = "已取消" if cancelled else "轴测图完成"
+                head = tr("已取消") if cancelled else tr("轴测图完成")
                 n_failed = 0 if cancelled else len(failures)
-                self.status_var.set(f"{head}: 成功 {n_pdf} 张, 失败 {n_failed} 个, "
-                                    f"焊缝 {total_w} 个"
-                                    + (f", 警告 {len(warn_lines)} 条" if warn_lines else ""))
+                self.status_var.set(
+                    tr("{head}: 成功 {n_pdf} 张, 失败 {n_failed} 个, "
+                       "焊缝 {total_w} 个").format(
+                           head=head, n_pdf=n_pdf, n_failed=n_failed, total_w=total_w)
+                    + (tr(", 警告 {n} 条").format(n=len(warn_lines)) if warn_lines else ""))
                 if summaries or failures or cancelled:
                     if cancelled:
-                        msg = (f"批次已取消：已完成 {n_pdf} 张并保留输出。\n"
-                               f"正在渲染的当前文件可能已完成；尚未处理的文件未生成。\n\n")
+                        msg = tr("批次已取消：已完成 {n_pdf} 张并保留输出。\n"
+                                 "正在渲染的当前文件可能已完成；尚未处理的文件未生成。\n\n"
+                                 ).format(n_pdf=n_pdf)
                     else:
-                        msg = (f"已生成 {n_pdf} 张轴测图:\n" +
+                        msg = (tr("已生成 {n_pdf} 张轴测图:\n").format(n_pdf=n_pdf) +
                                "\n".join(os.path.basename(s['pdf']) for s in summaries[:10]) +
                                ("\n..." if n_pdf > 10 else "") + "\n\n")
-                    msg += f"输出目录:\n{out_dir}"
+                    msg += tr("输出目录:\n{dir}").format(dir=out_dir)
                     if failures:
-                        msg += ("\n\n失败文件:\n" +
+                        msg += (tr("\n\n失败文件:\n") +
                                 "\n".join(f"{n}: {e[:160]}" for n, e in failures[:10]) +
                                 ("\n..." if len(failures) > 10 else ""))
                     if warn_lines:
-                        msg += ("\n\n警告:\n" + "\n".join(warn_lines[:8]) +
+                        msg += (tr("\n\n警告:\n") + "\n".join(warn_lines[:8]) +
                                 ("\n..." if len(warn_lines) > 8 else ""))
                     if failures and not cancelled:
-                        messagebox.showwarning("生成轴测图（部分失败）", msg,
+                        messagebox.showwarning(tr("生成轴测图（部分失败）"), msg,
                                                parent=self.root)
                     else:
-                        messagebox.showinfo("生成轴测图", msg, parent=self.root)
+                        messagebox.showinfo(tr("生成轴测图"), msg, parent=self.root)
                     if summaries and not cancelled:
                         os.startfile(out_dir)
                 # 出图后刷新清单"图"列；令牌未变才自动预览第一条管线
@@ -1945,8 +1992,8 @@ class PcfApp:
 
             def fail():
                 self._batch_buttons_done()
-                self.status_var.set("轴测图生成失败")
-                messagebox.showerror("生成轴测图失败", err[-1500:], parent=self.root)
+                self.status_var.set(tr("轴测图生成失败"))
+                messagebox.showerror(tr("生成轴测图失败"), err[-1500:], parent=self.root)
             self._post(fail)
         finally:
             self._render_lock.release()
@@ -1954,18 +2001,19 @@ class PcfApp:
     def _on_render_merged(self):
         """合并出图：勾选的 PCF 按厂区坐标合成一张综合轴测图（只出 PDF）"""
         if self._scanning:
-            messagebox.showinfo("合并出图", "PCF 清单仍在扫描，请稍候",
+            messagebox.showinfo(tr("合并出图"), tr("PCF 清单仍在扫描，请稍候"),
                                 parent=self.root)
             return
         if self._exporting:
-            messagebox.showinfo("合并出图", "表格导出进行中，请等待完成",
+            messagebox.showinfo(tr("合并出图"), tr("表格导出进行中，请等待完成"),
                                 parent=self.root)
             return
         checked = [r for r in self.pipeline_rows if r["checked"]]
         missing = [r["name"] for r in self._revalidate_rows(checked)]
         if missing:
             messagebox.showwarning(
-                "合并出图", "以下管线的原始 PCF 文件已缺失，请先重新打开 PCF 文件夹：\n"
+                tr("合并出图"),
+                tr("以下管线的原始 PCF 文件已缺失，请先重新打开 PCF 文件夹：\n")
                 + "\n".join(missing[:10]), parent=self.root)
             return
         # 去重（一文件一勾选行，但保险起见按路径去重并保持勾选顺序）
@@ -1976,12 +2024,12 @@ class PcfApp:
                 seen.add(p)
                 entries.append(p)
         if len(entries) < 2:
-            messagebox.showinfo("合并出图", "请先勾选至少两个 PCF 管线再合并出图",
+            messagebox.showinfo(tr("合并出图"), tr("请先勾选至少两个 PCF 管线再合并出图"),
                                 parent=self.root)
             return
 
         if not self._render_lock.acquire(blocking=False):
-            messagebox.showinfo("合并出图", "已有渲染任务进行中，请等待完成",
+            messagebox.showinfo(tr("合并出图"), tr("已有渲染任务进行中，请等待完成"),
                                 parent=self.root)
             return
         s = self.render_settings
@@ -1989,7 +2037,7 @@ class PcfApp:
         self.btn_merge.state(["disabled"])
         self.btn_render.state(["disabled"])
         self.btn_new.state(["disabled"])
-        self.status_var.set(f"正在合并出图（{len(entries)} 张）...")
+        self.status_var.set(tr("正在合并出图（{n} 张）...").format(n=len(entries)))
         self._set_batch_progress(0, cancellable=False)
         # 焊点覆盖快照：合并渲染期间用户改号不影响本次编号
         weld_snapshot = {k: dict(v) for k, v in self._weld_overrides.items()}
@@ -2031,21 +2079,23 @@ class PcfApp:
                 self._batch_buttons_done()
                 warns = summary["warnings"]
                 self.status_var.set(
-                    f"合并出图完成: {os.path.basename(summary['pdf'])}"
-                    f", 焊缝 {summary['welds']} 个"
-                    + (f", 警告 {len(warns)} 条" if warns else ""))
-                msg = (f"已生成合并轴测图:\n{summary['pdf']}"
-                       f"\n\n管线 {len(paths)} 张, 焊缝 {summary['welds']} 个, "
-                       f"BOM {summary['bom']} 行")
+                    tr("合并出图完成: {pdf}, 焊缝 {n} 个").format(
+                        pdf=os.path.basename(summary['pdf']), n=summary['welds'])
+                    + (tr(", 警告 {n} 条").format(n=len(warns)) if warns else ""))
+                msg = tr("已生成合并轴测图:\n{pdf}\n\n管线 {n} 张, 焊缝 {w} 个, "
+                         "BOM {b} 行").format(
+                             pdf=summary['pdf'], n=len(paths),
+                             w=summary['welds'], b=summary['bom'])
                 if warns:
-                    msg += ("\n\n警告:\n" + "\n".join(warns[:8])
+                    msg += (tr("\n\n警告:\n") + "\n".join(warns[:8])
                             + ("\n..." if len(warns) > 8 else ""))
-                messagebox.showinfo("合并出图", msg, parent=self.root)
+                messagebox.showinfo(tr("合并出图"), msg, parent=self.root)
                 os.startfile(out_dir)
                 # 预览按需：用户确认后才渲染第二遍；令牌相等才切画布，
                 # 避免顶掉用户刚点开的单管预览。合并图 path=None 禁改号。
                 if token == getattr(self, "_preview_token", 0) and messagebox.askyesno(
-                        "合并预览", "是否在左侧查看合并总图？\n（需要再渲染一次，稍候）",
+                        tr("合并预览"),
+                        tr("是否在左侧查看合并总图？\n（需要再渲染一次，稍候）"),
                         parent=self.root):
                     self._start_merged_preview(paths, north, quadrant, to_scale,
                                                nts_min, nts_max, skew, encoding,
@@ -2056,8 +2106,8 @@ class PcfApp:
 
             def fail():
                 self._batch_buttons_done()
-                self.status_var.set("合并出图失败")
-                messagebox.showerror("合并出图失败", err[-1500:], parent=self.root)
+                self.status_var.set(tr("合并出图失败"))
+                messagebox.showerror(tr("合并出图失败"), err[-1500:], parent=self.root)
             self._post(fail)
         finally:
             self._render_lock.release()
@@ -2073,7 +2123,7 @@ class PcfApp:
         self._merged_preview_last = (paths, north, quadrant, to_scale,
                                      nts_min, nts_max, skew, encoding,
                                      weld_overrides)
-        self.status_var.set("正在生成合并预览…")
+        self.status_var.set(tr("正在生成合并预览…"))
 
         def work():
             try:
@@ -2088,13 +2138,14 @@ class PcfApp:
                 def show():
                     if token == getattr(self, "_preview_token", 0):
                         self._show_scene(scene, result,
-                                         f"合并图（{len(paths)} 张）", None)
+                                         tr("合并图（{n} 张）").format(n=len(paths)),
+                                         None)
                 self._post(show)
             except Exception as exc:
                 err = str(exc)
 
                 def fail():
-                    self.status_var.set(f"合并预览失败：{err[:120]}")
+                    self.status_var.set(tr("合并预览失败：{err}").format(err=err[:120]))
                 self._post(fail)
             finally:
                 self._render_lock.release()
@@ -2106,28 +2157,29 @@ class PcfApp:
     def _on_export(self):
         """导出数据到 Excel：直接解析 PCF 文件，不依赖数据库"""
         if not HAS_OPENPYXL:
-            messagebox.showerror("错误", "缺少 openpyxl 库，请运行: pip install openpyxl")
+            messagebox.showerror(tr("错误"), tr("缺少 openpyxl 库，请运行: pip install openpyxl"))
             return
         if not self.pipeline_rows:
-            messagebox.showwarning("提示", "请先打开 PCF 文件夹")
+            messagebox.showwarning(tr("提示"), tr("请先打开 PCF 文件夹"))
             return
         if getattr(self, "_exporting", False):
             return
         if self._render_lock.locked():
-            messagebox.showinfo("导出表格", "渲染任务进行中，请等待完成",
+            messagebox.showinfo(tr("导出表格"), tr("渲染任务进行中，请等待完成"),
                                 parent=self.root)
             return
         if self._scanning:
-            messagebox.showinfo("导出表格", "PCF 清单仍在扫描，请稍候",
+            messagebox.showinfo(tr("导出表格"), tr("PCF 清单仍在扫描，请稍候"),
                                 parent=self.root)
             return
         # 范围：勾选项优先，也可导出全部（含未勾选）
         checked = [r for r in self.pipeline_rows if r["checked"]]
         if checked:
             scope = messagebox.askyesnocancel(
-                "导出范围",
-                f"只导出勾选的 {len(checked)} 条管线？\n\n"
-                f"「是」=仅勾选，「否」=全部 {len(self.pipeline_rows)} 条，「取消」=返回",
+                tr("导出范围"),
+                tr("只导出勾选的 {n} 条管线？\n\n"
+                   "「是」=仅勾选，「否」=全部 {t} 条，「取消」=返回").format(
+                       n=len(checked), t=len(self.pipeline_rows)),
                 parent=self.root)
             if scope is None:
                 return
@@ -2137,7 +2189,7 @@ class PcfApp:
         missing = self._revalidate_rows(candidates)
         if missing:
             messagebox.showwarning(
-                "导出表格", "以下 PCF 已缺失，无法导出：\n"
+                tr("导出表格"), tr("以下 PCF 已缺失，无法导出：\n")
                 + "\n".join(r["name"] for r in missing[:10]), parent=self.root)
             return
         rows = [r for r in candidates if not r.get("missing")]
@@ -2146,7 +2198,7 @@ class PcfApp:
         folder = rows[0].get("folder") or os.path.dirname(rows[0]["path"])
         default_file = os.path.basename(folder.rstrip("\\/")) + ".xlsx"
         output_path = filedialog.asksaveasfilename(
-            title="导出到 Excel",
+            title=tr("导出到 Excel"),
             defaultextension=".xlsx",
             filetypes=[("Excel", "*.xlsx")],
             initialfile=default_file)
@@ -2212,7 +2264,7 @@ class PcfApp:
                             data["keys"].append(k)
                     data["rows"].append((ref, fields, points))
                 self._post(lambda c=i + 1, t=len(rows): (
-                    self.status_var.set(f"导出解析 {c}/{t}"),
+                    self.status_var.set(tr("导出解析 {c}/{t}").format(c=c, t=t)),
                     self._set_batch_progress(100.0 * c / max(t, 1), False)))
 
             if pipe_rows:
@@ -2251,10 +2303,11 @@ class PcfApp:
                 self._exporting = False
                 self.btn_new.state(["!disabled"])
                 self._set_batch_progress(None)
-                self.status_var.set(f"导出完成：{output_path}")
+                self.status_var.set(tr("导出完成：{path}").format(path=output_path))
                 if messagebox.askyesno(
-                        "导出完成", f"已导出 {len(rows)} 条管线：\n{output_path}\n\n"
-                        "是否打开所在文件夹？", parent=self.root):
+                        tr("导出完成"),
+                        tr("已导出 {n} 条管线：\n{path}\n\n是否打开所在文件夹？").format(
+                            n=len(rows), path=output_path), parent=self.root):
                     self._reveal_file(output_path)
             self._post(done)
         except Exception:
@@ -2264,8 +2317,8 @@ class PcfApp:
                 self._exporting = False
                 self.btn_new.state(["!disabled"])
                 self._set_batch_progress(None)
-                self.status_var.set("导出失败")
-                messagebox.showerror("错误", err[-1500:], parent=self.root)
+                self.status_var.set(tr("导出失败"))
+                messagebox.showerror(tr("错误"), err[-1500:], parent=self.root)
             self._post(fail)
 
     # ==================== 辅助方法 ====================
@@ -2293,21 +2346,26 @@ def main():
     log.flush()
     faulthandler.enable(log)
 
-    root = ttkb.Window(themename="cosmo")
+    # 语言切换 = 销毁重建：while 循环每轮建一个窗口；_switch_lang 置
+    # _restart_after_close 后 destroy 结束 mainloop，回到这里重建整个界面
+    while True:
+        root = ttkb.Window(themename="cosmo")
 
-    def _log_exc(exc, val, tb):
-        # Tkinter 回调约定三参（异常类, 实例, 栈）：曾把首参当实例传给
-        # 单参 print_exception，处理器自身 TypeError，界面异常全静默
-        log.write(f"[回调异常 {time.strftime('%H:%M:%S')}]\n")
-        traceback.print_exception(exc, val, tb, file=log)
-        log.flush()
-        messagebox.showerror("界面异常（已记录日志）", "".join(
-            traceback.format_exception(exc, val, tb))[-1500:], parent=root)
+        def _log_exc(exc, val, tb):
+            # Tkinter 回调约定三参（异常类, 实例, 栈）：曾把首参当实例传给
+            # 单参 print_exception，处理器自身 TypeError，界面异常全静默
+            log.write(f"[回调异常 {time.strftime('%H:%M:%S')}]\n")
+            traceback.print_exception(exc, val, tb, file=log)
+            log.flush()
+            messagebox.showerror(tr("界面异常（已记录日志）"), "".join(
+                traceback.format_exception(exc, val, tb))[-1500:], parent=root)
 
-    root.report_callback_exception = _log_exc
-    app = PcfApp(root)
-    app._crash_log = log          # UI 泵异常也落日志（原 print_exc 无窗口时不可见）
-    root.mainloop()
+        root.report_callback_exception = _log_exc
+        app = PcfApp(root)
+        app._crash_log = log          # UI 泵异常也落日志（原 print_exc 无窗口时不可见）
+        root.mainloop()
+        if not getattr(app, "_restart_after_close", False):
+            break
 
 
 if __name__ == "__main__":
