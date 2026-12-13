@@ -426,8 +426,10 @@ class PcfApp:
         # 两个选项各用母语书写（中文/English）天然双语，当前语言打勾
         menubar = tk.Menu(self.root)
         # 「文件」菜单：编码 radiobutton 与 enc_var 共享（trace 直接触发
-        # 重读回调），值用当前语言显示文本，勾选状态自动同步
-        file_menu = tk.Menu(menubar, tearoff=0)
+        # 重读回调），值用当前语言显示文本，勾选状态自动同步；
+        # postcommand 在每次展开前刷新灰化（导出需勾选管线里有改号）
+        file_menu = tk.Menu(menubar, tearoff=0, postcommand=self._sync_file_menu)
+        self._file_menu = file_menu
         enc_menu = tk.Menu(file_menu, tearoff=0)
         for lb, _v in self.encoding_options:
             enc_menu.add_radiobutton(label=tr(lb), value=tr(lb),
@@ -1538,6 +1540,16 @@ class PcfApp:
         view = getattr(self, "_preview_view", None)
         if view:
             self._draw_weld_marks(c, *view)
+
+    def _sync_file_menu(self):
+        """「文件」菜单每次展开前刷新：勾选管线里没有改号时灰掉导出项
+        （导入新格式不需要前置条件，保持常亮）"""
+        has_nums = any(
+            self._weld_overrides.get(r["path"])
+            for r in self.pipeline_rows if r["checked"])
+        self._file_menu.entryconfigure(
+            tr("导出编号 JSON"),
+            state="normal" if has_nums else "disabled")
 
     def _on_export_weld_numbers(self):
         """勾选管线的编号覆盖表导出为一个 JSON（{管线名: {weld_key: 编号}}），
