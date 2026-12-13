@@ -850,6 +850,7 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                     bore_tags: list | None = None,
                     gasket_block_tasks: list | None = None,
                     swf_tasks: list | None = None,
+                    task_rgb: tuple | None = None,
                     ) -> Vec2 | None:
     """Draw one component: symbol dispatch (SKEY library first, hand-drawn
     fallback) plus its special-cased families (flanges, reducers, instruments).
@@ -907,7 +908,8 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                               _v2_sub(proj.page(near.xyz), proj.page(e3.xyz)),
                               flange_bar,
                               (near.x - e3.x, near.y - e3.y, near.z - e3.z),
-                              e3.xyz))
+                              e3.xyz,
+                              task_rgb))
     # 偏心变径也使用统一点偏移：上游变径会带动整个下游变径；
     # 符号 START 随上游平移，EXIT 仍由自身偏心量正算，避免管端与符号脱节。
     eps = [proj.page(p.xyz) for p in comp.end_points]
@@ -1488,7 +1490,8 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                     _draw_gasket_mate_blocks(canvas, proj, doc, comp, eps,
                                              flange_bar)
             else:
-                gasket_block_tasks.append((comp, eps, flange_bar, cont_copy))
+                gasket_block_tasks.append((comp, eps, flange_bar, cont_copy,
+                                           task_rgb))
             return None
 
     elif cls == "CAP":

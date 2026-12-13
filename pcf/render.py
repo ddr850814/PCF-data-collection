@@ -1632,7 +1632,7 @@ def _render_document(
                                          olet_header_pts, olet_branch_conn,
                                          reducer_runs, instrument_tags,
                                          bore_tags, gasket_block_tasks,
-                                         swf_tasks)
+                                         swf_tasks, task_rgb=rgb)
         except Exception as exc:  # defensive: a bad record must not kill the sheet
             warnings.append(f"component {idx} ({comp.type}): not drawn ({exc})")
             anchor = None
@@ -1996,16 +1996,24 @@ def _render_document(
     # 垫片接点 FLSO 方块统一延后画（白 wipe 退线必须压过全部组件本体）：
     # 文档序垫片先画时，后画的弯头/三通本体会把白 wipe 重绘盖掉，管线
     # 退到方块根部的间隙消失。
-    for gtask_comp, gtask_eps, gtask_bar, gtask_cc in gasket_block_tasks:
+    for gtask_comp, gtask_eps, gtask_bar, gtask_cc, grgb in gasket_block_tasks:
+        # 延后画在恢复黑色之后，按收集时的管线色重上色（否则端口方块
+        # 在合并总图配色下恒黑，与本线断色）
+        if pcolors:
+            canvas.pdf.set_draw_color(*(grgb or (0, 0, 0)))
         if not gtask_cc:
             _draw_gasket_mate_blocks(canvas, projector, doc, gtask_comp,
                                      gtask_eps, gtask_bar)
     # SW 端口 SWF 承插标记统一延后画（组件循环只收集；焊点路径已在上面
     # 画过并占集，同缝端口任务在 _draw_swf_block 去重集上跳过——一个承
     # 插接缝只贴一枚）
-    for swf_at, swf_u, swf_h, swf_run3, swf_wp in swf_tasks:
+    for swf_at, swf_u, swf_h, swf_run3, swf_wp, srgb in swf_tasks:
+        if pcolors:
+            canvas.pdf.set_draw_color(*(srgb or (0, 0, 0)))
         _draw_swf_block(canvas, projector, swf_at, swf_u, swf_h,
                         swf_run3, swf_wp)
+    if pcolors:
+        canvas.pdf.set_draw_color(0, 0, 0)
 
     # ---- 接图/终点盒子延后统一放置（球标后、仪表圈前）------------------------
     # 时序盲区修复：同 cont 循环内盒子先 place、幻影/示意虚线后画，评分时
