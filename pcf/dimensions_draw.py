@@ -51,6 +51,10 @@ _OUTSIDE_TAIL_MM = 3.6
 # spools; page-space also accounts for the warp, which stretches those legs.
 _MIN_LEG_MM = 1.5
 _MIN_LEG_INCH = 0.25
+# 引导边扎进所连管件腿方向的罚分权重（用户定稿 2026-12-13）：腿碰撞
+# 代价量级 0~20（_score_dim_geometry 单类 1~10），×1000 让"弯头外"几乎
+# 绝对胜出；端点没贴管件（avoid 为空）罚分为 0，退回纯碰撞选边。
+_AVOID_PENALTY = 1000.0
 
 
 def _axis_screen_dirs(proj: Projector) -> tuple[Vec2, Vec2, Vec2]:
@@ -688,6 +692,8 @@ def _draw_dimension(canvas: _Canvas, proj: Projector, dim: Dimension,
                     prefer: Vec2 | None = None,
                     chain_line: tuple[Vec2, Vec2] | None = None,
                     text_pos: str = "near",
+                    avoid_from: list[Vec3] | None = None,
+                    avoid_to: list[Vec3] | None = None,
                     box: bool = True) -> tuple[bool, Vec2 | None,
                                                tuple[Vec2, Vec2] | None]:
     """Draw one dimension. False when it was inferred but could not be drawn.
@@ -700,6 +706,10 @@ def _draw_dimension(canvas: _Canvas, proj: Projector, dim: Dimension,
     ``box=False``：斜管段模式（用户定稿 2026-12-12）——共线 off-axis 档
     组的成员不再逐档画正投影分解盒，改走 _plan_best_dim 沿线连续标注；
     整段端点的分解盒由调用方在档位画完后统一画一次（整段一个盒）。
+
+    ``avoid_from/avoid_to``：两端所连管件离开端点的腿方向（世界单位向
+    量表，render._fitting_avoid_dirs）——正投影盒的虚线引导边固定画在
+    弯头外那侧（用户定稿 2026-12-13），空表回退纯碰撞选边。
 
     返回 (是否画出, 实际选用的偏移方向, 链线)。偏移盒档无单一方向，后两者
     返回 None。调用循环把方向注册到共享端点上（相邻档经端点键继承同侧，
@@ -720,7 +730,8 @@ def _draw_dimension(canvas: _Canvas, proj: Projector, dim: Dimension,
     offset_mm = abs(dim.offset_mm)
     if len(span_axes) >= 2 and not dim.text and box:
         _draw_offset_box(canvas, proj, dim, delta, span_axes,
-                         units_coords, draw_centre, offset_mm)
+                         units_coords, draw_centre, offset_mm,
+                         avoid_from=avoid_from, avoid_to=avoid_to)
         return True, None, None
     # Axis-aligned (or overridden-text) segment: one dimension.
     geom, _ = _plan_best_dim(canvas, proj, dim.p_from, dim.p_to,
@@ -814,9 +825,27 @@ def _register_offset_box_pages(proj: Projector, p_from: Vec3, delta: Vec3,
     return saved
 
 
+def _wedge_penalty(g: Vec2, a: Vec2, b: Vec2) -> float:
+    """1.0 when page direction ``g`` points into the sector a..b (+10 deg).
+
+    The smaller angle between a and b is the sector; at exactly 180 deg both
+    sides count as inside (the guide edge has nowhere to go).
+    """
+    if g == (0.0, 0.0) or a == (0.0, 0.0) or b == (0.0, 0.0):
+        return 0.0
+    ga = math.degrees(math.atan2(a[1], a[0]))
+    span = (math.degrees(math.atan2(b[1], b[0])) - ga) % 360.0
+    off = (math.degrees(math.atan2(g[1], g[0])) - ga) % 360.0
+    if span > 180.0:
+        span, off = 360.0 - span, (off - span) % 360.0
+    return 1.0 if off <= span + 10.0 or off >= 350.0 else 0.0
+
+
 def _draw_offset_box(canvas: _Canvas, proj: Projector, dim: Dimension,
                      delta: Vec3, axes: list[int], units_coords: str,
-                     draw_centre: Vec2, offset_mm: float) -> None:
+                     draw_centre: Vec2, offset_mm: float,
+                     avoid_from: list[Vec3] | None = None,
+                     avoid_to: list[Vec3] | None = None) -> None:
     """Skew dimension: dashed corner path along the least-collision axis
     order, dimensioning each axis-aligned leg of that path.
 
@@ -826,6 +855,11 @@ def _draw_offset_box(canvas: _Canvas, proj: Projector, dim: Dimension,
     the winning corner path is dimensioned even if one of them ends up
     crowded. ``axes`` has already been vetted for page-visible length, so
     no edge here is a hairline.
+
+    ``avoid_from/avoid_to``: world unit directions of other legs leaving
+    fittings at each end -- the end guide edges are pinned to the side away
+    from them (弯头外，用户定稿 2026-12-13); empty lists fall back to pure
+    collision scoring.
     """
     corners = _offset_box_corners(dim.p_from, delta, axes)
     saved = _register_offset_box_pages(proj, dim.p_from, delta, axes, corners)
@@ -833,8 +867,41 @@ def _draw_offset_box(canvas: _Canvas, proj: Projector, dim: Dimension,
         def leg_text(ax: int) -> str:
             return format_length(abs(delta[ax]), units_coords)
 
+        # 弯头外固定侧（用户定稿 2026-12-13）：轴序此前由纯碰撞代价挑，
+        # 2 轴序互为镜像两侧、与弯头无关，引导边常扎进所连弯头/支管的
+        # 腿里。把两端 avoid 腿方向探到页面空间（raw 同向），按"扇形
+        # 楔"罚分：弯头本体画在拐点两腿之间的扇形里，从盒端点（=腿端
+        # 切点）看恰是 -管腿方向（指向拐点）到 avoid 腿方向（EP2-端点
+        # 对角线，90° 弯头弧上各点从端点看都落在这条方向上）的小夹角
+        # 扇形。引导边离开方向落进该扇形（±10° 裕量）即按大权重罚——
+        # 起初用点积对齐度量，2105-DWH-31052 实锤漏罚：p_to 端引导边与
+        # avoid 腿点积为负、却落在两腿夹角扇形内，虚线仍穿弯头本体。
+        # avoid 为空（端点不贴管件、直管延续）罚 0，退回旧行为。罚分只
+        # 挑轴序（虚线走向），各腿尺寸线照旧在画时按碰撞自行选边。
+        span = max((abs(delta[i]) for i in axes), default=1.0) or 1.0
+
+        def page_avoid(p3: Vec3, dirs: list[Vec3] | None) -> list[Vec2]:
+            out: list[Vec2] = []
+            if not dirs:
+                return out
+            base = proj.raw(p3)
+            for w in dirs:
+                d = _v2_sub(proj.raw(tuple(p3[i] + w[i] * span
+                                           for i in range(3))), base)
+                n = _v2_len(d)
+                if n > 1e-9:
+                    out.append(_v2_scale(d, 1.0 / n))
+            return out
+
+        avoid_a = page_avoid(dim.p_from, avoid_from)
+        avoid_b = page_avoid(dim.p_to, avoid_to)
+        full = frozenset(axes)
         best_order: tuple[int, ...] | None = None
         best_cost = 0.0
+        u_back = (None if not (avoid_a or avoid_b)
+                  else _v2_scale(
+                      _v2_norm(_v2_sub(proj.page(dim.p_to),
+                                       proj.page(dim.p_from))), -1.0))
         for order in permutations(axes):
             cost, applied, prev = 0.0, frozenset(), dim.p_from
             for ax in order:
@@ -843,6 +910,20 @@ def _draw_offset_box(canvas: _Canvas, proj: Projector, dim: Dimension,
                                               offset_mm, [ax], draw_centre)
                 cost += leg_score
                 applied, prev = applied | {ax}, nxt
+            if avoid_a:
+                g = _v2_norm(_v2_sub(proj.page(corners[frozenset({order[0]})]),
+                                     proj.page(dim.p_from)))
+                if g != (0.0, 0.0):
+                    cost += _AVOID_PENALTY * max(
+                        _wedge_penalty(g, u_back, w) for w in avoid_a)
+            if avoid_b:
+                s = _v2_norm(_v2_sub(proj.page(dim.p_to),
+                                     proj.page(corners[full - {order[-1]}])))
+                if s != (0.0, 0.0):
+                    # p_to 端虚线边从角点指向端点，离开方向取其反向。
+                    g = _v2_scale(s, -1.0)
+                    cost += _AVOID_PENALTY * max(
+                        _wedge_penalty(g, u_back, w) for w in avoid_b)
             if best_order is None or cost < best_cost:
                 best_order, best_cost = order, cost
 

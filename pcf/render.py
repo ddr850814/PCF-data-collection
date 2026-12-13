@@ -973,6 +973,39 @@ def _drawable_comps(doc: PcfDocument) -> list[tuple[Component, str]]:
     return comps
 
 
+def _fitting_avoid_dirs(comps: list[tuple[Component, str]],
+                        p: tuple[float, float, float],
+                        u: tuple[float, float, float],
+                        tol: float) -> list[tuple[float, float, float]]:
+    """World unit directions of the other legs leaving fittings at ``p``.
+
+    斜管分解盒虚线引导边固定画在弯头外（用户定稿 2026-12-13）的方向
+    来源：扫描贴着 ``p`` 的组件（容差 ``tol``），收集它离开 p 的腿方向
+    （归一化），排除与管轴 ``u`` 共线的腿本体（|cos|>0.9——直管延续和
+    管自身），近平行去重。端点不贴任何带另一腿的组件（如法兰隔开的
+    弯头、直管延续）返回空表——调用端回退纯碰撞选边，旧行为保留。
+    """
+    out: list[tuple[float, float, float]] = []
+    for comp, _ref in comps:
+        pts = comp.all_points()
+        for pt in pts:
+            if math.dist(pt.xyz, p) > tol:
+                continue
+            for q in pts:
+                v = (q.x - pt.x, q.y - pt.y, q.z - pt.z)
+                n = math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2)
+                if n <= tol:
+                    continue
+                v = (v[0] / n, v[1] / n, v[2] / n)
+                if abs(v[0] * u[0] + v[1] * u[1] + v[2] * u[2]) > 0.9:
+                    continue
+                if any(abs(v[0] * w[0] + v[1] * w[1] + v[2] * w[2]) > 0.99
+                       for w in out):
+                    continue
+                out.append(v)
+    return out
+
+
 def _usable_window(draw_region: tuple) -> tuple:
     """Draw region shrunk to the 0.82 margin actually usable for content."""
     rx, ry, rw, rh = draw_region
@@ -1815,6 +1848,9 @@ def _render_document(
         # 斜管不是"段"——维持逐档分解盒现状，避免同跨度双重标注。
         skew_members: dict[int, list[Dimension]] = {}
         inch_f = coord_to_inch_factor(doc.units_coords)
+        # 弯头外引导边（用户定稿 2026-12-13）：腿端与管件端点精确共享，
+        # 匹配容差 = 模型容差 ×2，只兜浮点/别名圈。
+        fit_tol = geometry.model_tolerance(doc) * 2.0
         for gi, members in enumerate(_dim_chains(ordered, projector,
                                                  ecc_alias)):
             for d in members:
@@ -1855,11 +1891,29 @@ def _render_document(
             free_to = end_use.get(ckt, 0) <= 1
             text_pos = ("near" if free_from
                         else ("far" if free_to else "mid"))
+            # 只有将走 _draw_offset_box 的档才算弯头外方向（用户定稿
+            # 2026-12-13）：轴对齐档不进盒分支，不花全组件扫描。
+            box = dim_group.get(id(dim), -1) not in skew_members
+            d_delta = tuple(t - f for f, t in zip(dim.p_from, dim.p_to))
+            avoid_from = avoid_to = None
+            if (box and not dim.text
+                    and len(_span_axes(projector, dim.p_from, d_delta,
+                                       inch_f)) >= 2):
+                ul = (d_delta[0] ** 2 + d_delta[1] ** 2
+                      + d_delta[2] ** 2) ** 0.5
+                if ul > 1e-9:
+                    uf = tuple((dim.p_to[i] - dim.p_from[i]) / ul
+                               for i in range(3))
+                    avoid_from = _fitting_avoid_dirs(comps, dim.p_from, uf,
+                                                     fit_tol)
+                    avoid_to = _fitting_avoid_dirs(comps, dim.p_to,
+                                                   tuple(-c for c in uf),
+                                                   fit_tol)
             ok, direction, dim_line = _draw_dimension(
                 canvas, projector, dim,
                 doc.units_coords, draw_centre,
                 prefer=prefer, chain_line=line, text_pos=text_pos,
-                box=dim_group.get(id(dim), -1) not in skew_members)
+                box=box, avoid_from=avoid_from, avoid_to=avoid_to)
             if not ok:
                 warnings.append(
                     f"dimension {dim.landmark_from} -> {dim.landmark_to} "
@@ -1899,9 +1953,15 @@ def _render_document(
             seg = Dimension(id="", kind="auto", p_from=p_from, p_to=p_to,
                             landmark_from=members[0].landmark_from,
                             landmark_to=members[-1].landmark_to)
+            # 段端点 = 腿端（与所连弯头/管件精确共点）：两端虚线引导边
+            # 固定画在弯头外那侧（用户定稿 2026-12-13）。
+            avoid_from = _fitting_avoid_dirs(comps, p_from, u, fit_tol)
+            avoid_to = _fitting_avoid_dirs(comps, p_to,
+                                           tuple(-c for c in u), fit_tol)
             _draw_offset_box(canvas, projector, seg, delta, axes,
                              doc.units_coords, draw_centre,
-                             DEFAULT_OFFSET_MM)
+                             DEFAULT_OFFSET_MM,
+                             avoid_from=avoid_from, avoid_to=avoid_to)
 
     # ---- callouts -----------------------------------------------------------
     # 预览不出 BOM 表/切割表/球标，构建它们是纯浪费：整段短路
