@@ -10,6 +10,8 @@ _EN = {
     # ---- 标题 / 菜单 / 主面板 ----
     "PCF收集": "PCF Collector",
     "语言": "Language",
+    "文件": "File",
+    "编码": "Encoding",
     "操作": "Actions",
     "打开PCF文件夹": "Open Folder",
     "编码:": "Encoding:",

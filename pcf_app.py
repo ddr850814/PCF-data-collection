@@ -215,15 +215,8 @@ class PcfApp:
                    font=("-size", 10), bootstyle=INVERSE,
                    anchor="w", padding=(6, 0)).pack(fill=X, pady=(0, 4))
 
-        # 焊点编号 JSON 批量导入/导出：编号不落库，{weld_key: 编号} 平铺文件
-        weld_btns = ttkb.Frame(left_frame)
-        weld_btns.pack(fill=X, pady=(0, 4))
-        ttkb.Button(weld_btns, text=tr("导出编号 JSON"), width=14,
-                    command=self._on_export_weld_numbers,
-                    bootstyle=(INFO, OUTLINE)).pack(side=LEFT)
-        ttkb.Button(weld_btns, text=tr("导入编号 JSON"), width=14,
-                    command=self._on_import_weld_numbers,
-                    bootstyle=(INFO, OUTLINE)).pack(side=LEFT, padx=(6, 0))
+        # 焊点编号 JSON 导入/导出已挪进「文件」菜单（低频动作收进菜单，
+        # 预览上方不再占一排按钮）
 
         self.preview_canvas = tk.Canvas(left_frame, bg="white", highlightthickness=0)
         self.preview_canvas.pack(fill=BOTH, expand=YES)
@@ -273,8 +266,8 @@ class PcfApp:
                                    bootstyle=(SUCCESS, OUTLINE))
         self.btn_new.pack(side=LEFT, padx=4)
 
-        # 编码选择（紧跟在打开 PCF 文件夹按钮右侧）
-        ttkb.Label(btn_frame, text=tr("编码:"), bootstyle=PRIMARY).pack(side=LEFT, padx=(8, 4))
+        # 编码选择已挪进「文件▸编码」菜单；enc_var 仍是全局唯一编码源
+        # （读取/预览/出图/导出共用，渲染设置弹窗里改了也回写这里）
         self.encoding_options = [
             ("自动（UTF-8 优先）", "auto"),
             ("GBK", "gbk"),
@@ -282,16 +275,11 @@ class PcfApp:
             ("UTF-8-SIG", "utf-8-sig"),
             ("GB18030", "gb18030"),
         ]
-        self.enc_var = tk.StringVar(value=tr("自动（UTF-8 优先）"))
-        self.combo_encoding = ttkb.Combobox(
-            btn_frame, state="readonly", width=16,
-            values=[tr(label) for label, _ in self.encoding_options],
-            textvariable=self.enc_var, bootstyle=PRIMARY)
-        # 顶部编码与出图设置统一：读取/预览/出图/导出共用一个值
+        # 恢复上次编码：存的是原始值（auto/gbk/...），按值找当前语言的显示文本
         saved_enc = self._settings.get("excel_encoding", "auto")
-        self.combo_encoding.current(
-            next((i for i, (_, v) in enumerate(self.encoding_options) if v == saved_enc), 0))
-        self.combo_encoding.pack(side=LEFT, fill=X, expand=YES)
+        self.enc_var = tk.StringVar(value=tr(next(
+            (lb for lb, v in self.encoding_options if v == saved_enc),
+            self.encoding_options[0][0])))
         self.enc_var.trace_add("write", lambda *_: self._on_encoding_changed())
 
         # 导出表格：独立按钮（原数据表右键导出）
@@ -437,6 +425,20 @@ class PcfApp:
         # 菜单栏：语言切换 = 销毁重建窗口（main 循环里重建整个界面），
         # 两个选项各用母语书写（中文/English）天然双语，当前语言打勾
         menubar = tk.Menu(self.root)
+        # 「文件」菜单：编码 radiobutton 与 enc_var 共享（trace 直接触发
+        # 重读回调），值用当前语言显示文本，勾选状态自动同步
+        file_menu = tk.Menu(menubar, tearoff=0)
+        enc_menu = tk.Menu(file_menu, tearoff=0)
+        for lb, _v in self.encoding_options:
+            enc_menu.add_radiobutton(label=tr(lb), value=tr(lb),
+                                     variable=self.enc_var)
+        file_menu.add_cascade(label=tr("编码"), menu=enc_menu)
+        file_menu.add_separator()
+        file_menu.add_command(label=tr("导出编号 JSON"),
+                              command=self._on_export_weld_numbers)
+        file_menu.add_command(label=tr("导入编号 JSON"),
+                              command=self._on_import_weld_numbers)
+        menubar.add_cascade(label=tr("文件"), menu=file_menu)
         lang_menu = tk.Menu(menubar, tearoff=0)
         self._lang_var = tk.StringVar(value=current_lang())
         lang_menu.add_radiobutton(label="中文", value="zh", variable=self._lang_var,
