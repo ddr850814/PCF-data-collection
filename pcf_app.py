@@ -1540,38 +1540,43 @@ class PcfApp:
             self._draw_weld_marks(c, *view)
 
     def _on_export_weld_numbers(self):
-        """当前预览图的编号覆盖表导出 JSON（只含改过的点，不含自动编号）"""
-        path = getattr(self, "_preview_path", None)
-        if not path:
-            messagebox.showinfo(tr("导出编号"), tr("请先在管线清单点选一条管线出预览"),
+        """勾选管线的编号覆盖表导出为一个 JSON（{管线名: {weld_key: 编号}}），
+        只含改过的点不含自动编号；与勾选出图共用同一工作集"""
+        checked = [r for r in self.pipeline_rows if r["checked"]]
+        if not checked:
+            messagebox.showinfo(tr("导出编号"), tr("请先在管线清单勾选要导出的管线"),
                                 parent=self.root)
             return
-        cur = self._weld_overrides.get(path, {})
-        stem = os.path.splitext(os.path.basename(path))[0]
+        bundle = {}
+        for r in checked:
+            cur = self._weld_overrides.get(r["path"]) or {}
+            if cur:
+                bundle[r["name"]] = dict(cur)
+        if not bundle:
+            messagebox.showinfo(tr("导出编号"), tr("勾选的管线里没有改过的焊点编号"),
+                                parent=self.root)
+            return
         target = filedialog.asksaveasfilename(
             title=tr("导出焊点编号"), defaultextension=".json",
-            initialfile=tr("{stem}-焊点编号.json").format(stem=stem),
+            initialfile=tr("焊点编号.json"),
             filetypes=[("JSON", "*.json")], parent=self.root)
         if not target:
             return
         try:
             with open(target, "w", encoding="utf-8") as f:
-                json.dump(cur, f, ensure_ascii=False, indent=1, sort_keys=True)
+                json.dump(bundle, f, ensure_ascii=False, indent=1, sort_keys=True)
         except OSError as exc:
             messagebox.showerror(tr("导出编号"), tr("写入失败：{err}").format(err=exc),
                                  parent=self.root)
             return
+        total = sum(len(v) for v in bundle.values())
         self.status_var.set(
-            tr("导出 {n} 条焊点编号 → {name}").format(
-                n=len(cur), name=os.path.basename(target)))
+            tr("导出 {n} 条焊点编号（{m} 条管线）→ {name}").format(
+                n=total, m=len(bundle), name=os.path.basename(target)))
 
     def _on_import_weld_numbers(self):
-        """导入编号覆盖 JSON 作用于当前预览图并即时重渲染"""
-        path = getattr(self, "_preview_path", None)
-        if not path:
-            messagebox.showinfo(tr("导入编号"), tr("请先在管线清单点选一条管线出预览"),
-                                parent=self.root)
-            return
+        """导入编号 JSON 并即时刷新：嵌套格式（顶层值为 dict）按管线名分发，
+        平铺旧格式（顶层值为编号）作用于当前预览管线——兼容旧导出文件"""
         source = filedialog.askopenfilename(
             title=tr("导入焊点编号"), filetypes=[("JSON", "*.json")],
             parent=self.root)
@@ -1580,13 +1585,47 @@ class PcfApp:
         try:
             with open(source, encoding="utf-8-sig") as f:
                 data = json.load(f)
-            overrides = {str(k): int(v) for k, v in data.items()}
         except Exception as exc:
             messagebox.showerror(tr("导入编号"), tr("JSON 无效：{err}").format(err=exc),
                                  parent=self.root)
             return
-        self._weld_overrides[path] = overrides
-        self.status_var.set(tr("导入 {n} 条焊点编号").format(n=len(overrides)))
+        if not isinstance(data, dict) or not data:
+            messagebox.showerror(tr("导入编号"), tr("JSON 无效：{err}").format(
+                err="empty object"), parent=self.root)
+            return
+        if all(isinstance(v, dict) for v in data.values()):
+            # 嵌套批量格式：管线名 → 焊点表，分发回清单里同名管线
+            by_name = {r["name"]: r["path"] for r in self.pipeline_rows}
+            applied, unmatched = 0, 0
+            for pipe, ov in data.items():
+                path = by_name.get(pipe)
+                if path is None:
+                    unmatched += 1
+                    continue
+                self._weld_overrides[path] = {
+                    str(k): int(v) for k, v in ov.items()}
+                applied += 1
+            if not applied:
+                messagebox.showinfo(tr("导入编号"),
+                                    tr("JSON 里没有匹配的管线名"),
+                                    parent=self.root)
+                return
+            msg = tr("导入 {m} 条管线的焊点编号").format(m=applied)
+            if unmatched:
+                msg += tr("，忽略未知管线 {n} 条").format(n=unmatched)
+            self.status_var.set(msg)
+        else:
+            # 平铺旧格式：需当前预览管线作落点
+            path = getattr(self, "_preview_path", None)
+            if not path:
+                messagebox.showinfo(tr("导入编号"),
+                                    tr("请先在管线清单点选一条管线出预览"),
+                                    parent=self.root)
+                return
+            overrides = {str(k): int(v) for k, v in data.items()}
+            self._weld_overrides[path] = overrides
+            self.status_var.set(
+                tr("导入 {n} 条焊点编号").format(n=len(overrides)))
         self._refresh_weld_tags()
 
     # ==================== 轴测图渲染 ====================

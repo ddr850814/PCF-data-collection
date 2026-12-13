@@ -96,12 +96,22 @@ _EN = {
     "请先在管线清单点选一条管线出预览":
         "Click a pipeline in the list to preview first",
     "导出焊点编号": "Export Weld Numbers",
-    "{stem}-焊点编号.json": "{stem}-weld-numbers.json",
+    "焊点编号.json": "weld-numbers.json",
     "写入失败：{err}": "Write failed: {err}",
-    "导出 {n} 条焊点编号 → {name}": "Exported {n} weld numbers → {name}",
+    "请先在管线清单勾选要导出的管线":
+        "Tick pipelines in the list to export first",
+    "勾选的管线里没有改过的焊点编号":
+        "No edited weld numbers in the ticked pipelines",
+    "导出 {n} 条焊点编号（{m} 条管线）→ {name}":
+        "Exported {n} weld numbers ({m} pipelines) → {name}",
     "导入焊点编号": "Import Weld Numbers",
     "JSON 无效：{err}": "Invalid JSON: {err}",
     "导入 {n} 条焊点编号": "Imported {n} weld numbers",
+    "导入 {m} 条管线的焊点编号": "Imported weld numbers for {m} pipelines",
+    "，忽略未知管线 {n} 条": ", skipped {n} unknown pipelines",
+    "JSON 里没有匹配的管线名": "No pipeline names in the JSON match the list",
+    "{stem}-焊点编号.json": "{stem}-weld-numbers.json",
+    "导出 {n} 条焊点编号 → {name}": "Exported {n} weld numbers → {name}",
     # ---- 出图设置弹窗 ----
     "按比例": "To scale",
     "{north}/{quadrant} · {paper} · {nts} · 斜倾{skew:g}° · 分段:{spool} · 编码:{enc}":
