@@ -1443,7 +1443,19 @@ class PcfApp:
         # 3px，肉眼无感；而 bbox×k 天然随缩放跟随本体。SW 括号焊点 bbox
         # 是括号包围盒、椭圆内切盖过笔画主体。无外扩无下限：与本体一样
         # 大（用户定稿），outline 不画（1px 线宽会外溢 bbox）。
-        bb = self._scene_item_bbox(item)
+        # 同焊点全图元联合 bbox（按 weld_key 分组）：虚线焊点（挂点示意焊）
+        # 由 8 段虚线弦组成，命中的只是其中一小段——单图元 bbox 只盖一小截，
+        # 联合后橙椭圆盖住整环；实线圆点本是单图元，行为不变
+        wkey = item.tags[2]
+        bb = None
+        for _idx, it in self._weld_items:
+            if it.tags[2] != wkey:
+                continue
+            ib = self._scene_item_bbox(it)
+            if ib is None:
+                continue
+            bb = ib if bb is None else (min(bb[0], ib[0]), min(bb[1], ib[1]),
+                                        max(bb[2], ib[2]), max(bb[3], ib[3]))
         if bb is not None:
             ex0, ey0, ex1, ey1 = (bb[0] * k + ox, bb[1] * k + oy,
                                   bb[2] * k + ox, bb[3] * k + oy)
