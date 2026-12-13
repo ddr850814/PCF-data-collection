@@ -2347,8 +2347,12 @@ def main():
     faulthandler.enable(log)
 
     # 语言切换 = 销毁重建：while 循环每轮建一个窗口；_switch_lang 置
-    # _restart_after_close 后 destroy 结束 mainloop，回到这里重建整个界面
+    # _restart_after_close 后 destroy 结束 mainloop，回到这里重建整个界面。
+    # 单例必须重置：ttkbootstrap.Style 缓存绑着已销毁旧窗口的 tk 解释器，
+    # 新窗口里首次构建未用过的 bootstyle 组合会 "application has been
+    # destroyed"（渲染设置开关实锤）；重置后新 Style 绑新窗口。
     while True:
+        ttkb.style.Style.instance = None
         root = ttkb.Window(themename="cosmo")
 
         def _log_exc(exc, val, tb):
