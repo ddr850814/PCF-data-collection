@@ -2220,9 +2220,9 @@ def _draw_slope_tags(canvas: _Canvas, projector: Projector,
 # 图面密度高，不加。
 _SPEC_BREAK_KINDS = {"WELD", "BOLT", "GASKET", "COUPLING"}
 _SPEC_BREAK_FONT = 5.0
-# 分界线形态（用户定稿 2026-12-15）：像尺寸界线——自管壁起笔、垂直管轴
-# 向外，末端越过尺寸线与尺寸文字再收笔。原先贴管的短粗横杠读作加粗的
-# 管子本体，也不足以提示"这里是两级的分界"。
+# 分界线形态（用户定稿 2026-12-15）：像尺寸界线——只在尺寸标注所在的一侧，
+# 自管壁起笔垂直管轴向外，末端越过尺寸线与尺寸文字再收笔；另一侧不画。
+# 原先贴管的短粗横杠读作加粗的管子本体，现已改为单侧长线。
 _SPEC_BREAK_GAP = 0.8        # 起笔离管壁的缺口（同尺寸界线）
 _SPEC_BREAK_MIN = 12.0       # 最短（page mm）：越过默认 6mm 偏移的尺寸带
 _SPEC_BREAK_CLEAR = 1.6      # 越过最外侧墨迹的余量
@@ -2453,13 +2453,15 @@ def _ink_reach(canvas: _Canvas, at: Vec2, u: Vec2, direction: Vec2) -> float:
 def _draw_spec_break_marks(
         canvas: _Canvas,
         tasks: list[tuple[Vec2, Vec2, Vec2, str, str]]) -> None:
-    """画等级分界：尺寸界线式的长分界线 + 两侧等级号。
+    """画等级分界：尺寸标注侧的单条长分界线 + 两侧等级号。
 
-    分界线自管壁起笔（留 ``_SPEC_BREAK_GAP`` 缺口，同尺寸界线），垂直
-    管轴穿过管线两侧，末端实测越过该侧的尺寸线与尺寸文字（``_ink_reach``
-    + ``_SPEC_BREAK_CLEAR``，太短兜 ``_SPEC_BREAK_MIN``，太长钳
-    ``_SPEC_BREAK_MAX``，且不出图框）。等级号仍沿管轴贴在分界线两侧，
-    各贴自己那一侧（``_draw_spec_break_text`` 落笔）。
+    只在尺寸线/尺寸文字所在的一侧画线（``_ink_reach`` 两侧量测，取伸出量
+    大的一侧；两侧都无尺寸墨迹时退到上侧，不满屏乱画对侧线）。线自管壁
+    起笔留缺口，垂直管轴向外，末端实测越过尺寸线与尺寸文字（``_ink_reach``
+    + ``_SPEC_BREAK_CLEAR``，兜 ``_SPEC_BREAK_MIN``、钳 ``_SPEC_BREAK_MAX``、
+    不出图框）。等级号跟到线外侧：横向站位以线末端为基线，
+    沿管轴仍分属分界线两侧（各贴自己那一侧，``_draw_spec_break_text``
+    落笔）。
 
     必须在尺寸与变径标签之后调用：线长要按当时的墨迹实测，等级号也要
     避让它们（早调用 segments 里还没有这些墨迹，实测文字会压字）。
@@ -2470,46 +2472,53 @@ def _draw_spec_break_marks(
     with canvas.tagged("spec-break"):
         for at, u, across, spec_pos, spec_neg in tasks:
             back = _v2_scale(across, -1.0)
-            # 两腿同长：取两侧伸出量之大者——同一接点只画一套分界线，
-            # 一长一短读作两条不相关的线；浅的那侧多伸的余量画图上无碍，
-            # 只须别被墨迹盖住（线先画、文字后避，等级号白底罩线）。
-            reach = max(_ink_reach(canvas, at, u, across),
-                        _ink_reach(canvas, at, u, back))
+            # 只画尺寸侧：取两侧量测较大的一侧；两侧皆空（量测=0）时退到
+            # 上侧（页面 y 负）。另一侧不留线，避免与对侧符号/球标混读。
+            reach_pos = _ink_reach(canvas, at, u, across)
+            reach_neg = _ink_reach(canvas, at, u, back)
+            if reach_pos == 0.0 and reach_neg == 0.0:
+                side = across if across[1] < 0 else back
+                reach = 0.0
+            elif reach_pos >= reach_neg:
+                side, reach = across, reach_pos
+            else:
+                side, reach = back, reach_neg
             reach = min(max(_SPEC_BREAK_MIN, reach + _SPEC_BREAK_CLEAR),
                         _SPEC_BREAK_MAX)
             if canvas.bounds is not None:
                 bx, by, bw, bh = canvas.bounds
-                for direction in (across, back):
-                    tmax = math.inf
-                    if direction[0] > 0:
-                        tmax = min(tmax, (bx + bw - at[0]) / direction[0])
-                    elif direction[0] < 0:
-                        tmax = min(tmax, (bx - at[0]) / direction[0])
-                    if direction[1] > 0:
-                        tmax = min(tmax, (by + bh - at[1]) / direction[1])
-                    elif direction[1] < 0:
-                        tmax = min(tmax, (by - at[1]) / direction[1])
-                    if tmax != math.inf:
-                        reach = min(reach, max(tmax, _SPEC_BREAK_GAP))
-            for direction in (across, back):
-                if reach > _SPEC_BREAK_GAP:
-                    canvas.line(_v2_add(at, _v2_scale(direction,
-                                                     _SPEC_BREAK_GAP)),
-                                _v2_add(at, _v2_scale(direction, reach)),
-                                width=_SPEC_BREAK_LINE_W)
-            flat.append((at, u, across, spec_pos, 1.0))
-            flat.append((at, u, across, spec_neg, -1.0))
+                tmax = math.inf
+                if side[0] > 0:
+                    tmax = min(tmax, (bx + bw - at[0]) / side[0])
+                elif side[0] < 0:
+                    tmax = min(tmax, (bx - at[0]) / side[0])
+                if side[1] > 0:
+                    tmax = min(tmax, (by + bh - at[1]) / side[1])
+                elif side[1] < 0:
+                    tmax = min(tmax, (by - at[1]) / side[1])
+                if tmax != math.inf:
+                    reach = min(reach, max(tmax, _SPEC_BREAK_GAP))
+            if reach > _SPEC_BREAK_GAP:
+                canvas.line(_v2_add(at, _v2_scale(side, _SPEC_BREAK_GAP)),
+                            _v2_add(at, _v2_scale(side, reach)),
+                            width=_SPEC_BREAK_LINE_W)
+            # 任务携带实际线长（reach），文字基线按线末端起排
+            flat.append((at, u, side, reach, spec_pos, 1.0))
+            flat.append((at, u, side, reach, spec_neg, -1.0))
     _draw_spec_break_text(canvas, flat)
 
 
 def _draw_spec_break_text(canvas: _Canvas,
-                          tasks: list[tuple[Vec2, Vec2, Vec2, str, float]]) -> None:
-    """等级分界文字：贴着分界线、沿管轴倾斜，跨向让开管线本体。
+                          tasks: list[tuple[Vec2, Vec2, Vec2, float, str, float]]) -> None:
+    """等级分界文字：站在分界线末端外侧、沿管轴倾斜。
+
+    ``tasks`` 的第三元是已选定的画线侧方向（单位向量），第四元是实际
+    线长（mm）：文字横向站位以线末端为基线往外排（跟到尺寸标注外面），
+    不再贴管线本体。沿管轴仍分属两侧（各贴自己那一侧），不写「A→B」整串。
 
     必须在尺寸与变径标签之后调用：那时 ``segments`` 里才有它们的墨迹，
-    就地评分才看得见（早调用会压字）。两枚等级号各贴分界线自己那一侧，
-    不写成「A→B」一整串：17 字符沿管占 17mm，竖直管上会把连续尺寸串
-    起来（实测 DWC-31005）；单号 8 字符只占 ~8mm，落在各自管线旁。
+    就地评分才看得见（早调用会压字）。两枚等级号单号 8 字符只占 ~8mm，
+    落在各自管线旁、线末端外。
     """
     if not tasks:
         return
@@ -2517,7 +2526,7 @@ def _draw_spec_break_text(canvas: _Canvas,
     from .render import _set_font_for
 
     with canvas.tagged("spec-break"):
-        for at, u_in, across_in, text, side in tasks:
+        for at, u_in, side_dir, reach, text, side in tasks:
             u_axis = u_in        # 指向 pos3 侧（翻转前，定文字去哪边）
             u = u_in
             # 文字沿管轴倾斜（页面 y 向下），永不倒置
@@ -2531,9 +2540,9 @@ def _draw_spec_break_text(canvas: _Canvas,
             cap = _cap_height_mm(_SPEC_BREAK_FONT)
             half_len = width / 2.0 + 0.6
             half_wid = cap / 2.0 + 0.6
-            across = _v2_perp(u)
-            if (across[1] < 0) != (across_in[1] < 0):
-                across = _v2_scale(across, -1.0)
+            # 横向贴线外：跨轴方向用画线侧（已带符号），基线取线末端
+            # 外侧梯队——首档即越过线末端再半个字高；被占用时整档往外挪。
+            across = side_dir
             rot_off = (-cap / 2.0 * math.sin(math.radians(angle)),
                        -cap / 2.0 * math.cos(math.radians(angle)))
 
@@ -2555,16 +2564,19 @@ def _draw_spec_break_text(canvas: _Canvas,
                 return s
 
             clear = _SPEC_BREAK_GAP + 0.9   # 离分界线本体的沿管净距
-            standoff = cap / 2.0 + 1.6      # 文字贴管线旁的跨向净距
+            # 线外基线：线末端再往外的跨向距离（中心落点），首档 = 线长
+            # 兜底（_SPEC_BREAK_MIN）+ 半字高 + 净距；被占时往外挪梯队
+            first_out = _SPEC_BREAK_MIN + cap / 2.0 + 1.2
             first = clear + half_len
             # 沿管：文字中心至少离横杠半个字长，贴自己那一侧往外排；
-            # 跨向：先贴管线旁，被占就再往外挪一档
+            # 跨向：首档在线外（含线长已越尺寸带），被占就再往外挪一档
             best: tuple[float, Vec2, tuple] | None = None
             for along in (first, first + 1.5, first + 3.0, first + 4.5,
                           first + 6.0):
                 for step in (1.0, 2.0, 3.0):
-                    base = _v2_add(at, _v2_add(_v2_scale(across, step * standoff),
-                                               _v2_scale(u_axis, side * along)))
+                    base = _v2_add(at, _v2_add(
+                        _v2_scale(across, first_out + (step - 1.0) * 3.0),
+                        _v2_scale(u_axis, side * along)))
                     box = _text_aabb(_v2_add(base, rot_off), width, cap, angle)
                     score = (_score(base) + 0.8 * (along - first)
                              + 1.5 * (step - 1.0))
