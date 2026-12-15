@@ -64,6 +64,7 @@ from .symbols_draw import (Callout, _CALLOUT_CLEARANCE_MM, _FLANGE_BANDS,
                            _draw_component, _draw_equipment_connections,
                            _draw_gasket_mate_blocks, _draw_instrument_tag,
                            _draw_spool_annotations, _draw_slope_tags,
+                           _draw_spec_break_text, _draw_spec_breaks,
                            _draw_swf_block, _draw_symbol_2pt,
                            _draw_weld_symbol, _eccentric_offset_pairs,
                            _eccentric_small_side_offsets,
@@ -1651,6 +1652,13 @@ def _render_document(
     # 1:1000~1:100，见 symbols_draw._draw_slope_tags 顶部注释）
     _draw_slope_tags(canvas, projector, comps)
 
+    # 等级分界（仅非比例模式）：连接件（焊点/螺栓/垫片/管接）两侧
+    # PIPING-SPEC 不同的接点，连接件处标垂直管轴短粗横杠 + 两侧等级号。
+    # 示意模式下焊缝两侧本是同一根线，等级换了图上完全看不出来（用户
+    # 定稿 2026-12-15）。横杠就地画；文字延后到尺寸/变径标签之后（那时
+    # 页面上才有它们的墨迹可避让）。
+    spec_break_tasks = _draw_spec_breaks(canvas, projector, comps, doc)
+
     # MESSAGE 纯标注（不占位——不进组件集/分页规划/避让集合；分页由
     # splitmerge 记录件跟随最近实组件归页）：只收集，标注链最末统一
     # place 放置（见仪表圈后的绘制段）。
@@ -1983,6 +1991,10 @@ def _render_document(
     for tag_anchor, tag_along, tag_text, tag_gap in bore_tags:
         _draw_bore_tag(canvas, projector, tag_anchor, tag_along, tag_text,
                        gap=tag_gap)
+
+    # 等级分界文字：横杠已在组件循环后画好，文字延到这里——尺寸线与变径
+    # 标签此刻都已登记墨迹，避让评分才看得见它们。
+    _draw_spec_break_text(canvas, spec_break_tasks)
 
     callouts: list[Callout] = []
     if options.show_bom and not options.preview:

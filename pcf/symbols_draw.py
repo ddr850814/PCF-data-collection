@@ -2212,6 +2212,288 @@ def _draw_slope_tags(canvas: _Canvas, projector: Projector,
             canvas.iso_text(tpos, label, _SLOPE_FONT, along, up)
 
 
+# ----------------------------- 等级分界 -----------------------------
+# 连接件（焊点/螺栓/垫片/管接/夹紧）两侧管线等级（PIPING-SPEC）不同的接点，
+# 在连接件处画垂直管轴的短粗横杠 + 两侧完整等级号（04CBDB13→04CBDB44）。
+# 只在非比例模式画（用户定稿）：示意模式下焊缝两侧本是同一根线，等级换了
+# 图上完全看不出来，必须标；按比例模式连接件本体（法兰/垫片缝）已可辨且
+# 图面密度高，不加。
+_SPEC_BREAK_KINDS = {"WELD", "BOLT", "GASKET", "COUPLING"}
+_SPEC_BREAK_FONT = 5.0
+_SPEC_BREAK_BAR = 3.4        # 横杠总长（page mm，跨管轴）
+_SPEC_BREAK_BAR_W = 1.0      # 横杠线宽（短粗）
+
+
+def _spec_of(comp: Component) -> str | None:
+    """组件的管线等级号；无字段或占位值返回 None。"""
+    value = comp.get("PIPING-SPEC")
+    if not value:
+        return None
+    value = value.strip().upper()
+    if value in ("", "UNDEFINED", "NONE"):
+        return None
+    return value
+
+
+def _comp_mid(comp: Component) -> Vec3 | None:
+    """组件代表点：端点中点（管/管件都落在本体中段，侧向归属清晰）。"""
+    pts = [p.xyz for p in (comp.end_points or comp.all_points())]
+    if not pts:
+        pts = [p.xyz for p in comp.centre_points] or \
+              [p.xyz for p in comp.co_ords]
+    if not pts:
+        return None
+    return (sum(p[0] for p in pts) / len(pts),
+            sum(p[1] for p in pts) / len(pts),
+            sum(p[2] for p in pts) / len(pts))
+
+
+def _majority(values: list[str]) -> str | None:
+    best, best_n = None, 0
+    for v in values:
+        n = values.count(v)
+        if n > best_n:
+            best, best_n = v, n
+    return best
+
+
+def _spec_break_sites(comps: list[tuple[Component, str]],
+                      doc: PcfDocument) -> list[tuple[Vec3, Vec3, Vec3, str, str]]:
+    """连接件两侧等级不同的接点：(锚点, 正侧代表点, 负侧代表点, 正侧等级, 负侧等级)。
+
+    侧向判别：从连接件代表点出发，穿过连接件做 BFS（深度 3）只收集材料件
+    （管/管件），取离连接件最远的那个材料件代表点定轴向，其余按点积
+    正负分两侧；每侧取等级号多数值（同侧多件口径不一致时以多数为准）。
+    法兰处 GASKET+BOLT 是两枚记录同一接点，按页面位置 <2.5mm 去重。
+    """
+    components = [c for c, _ in comps]
+    if not components:
+        return []
+    tol = geometry.model_tolerance(doc)
+    graph = geometry.ConnectivityGraph(components, tol)
+    sites: list[tuple[Vec3, Vec3, Vec3, str, str]] = []
+    for idx, (comp, _ref) in enumerate(comps):
+        if comp.is_continuation_copy():
+            continue
+        if classify(comp.type, comp.skey) not in _SPEC_BREAK_KINDS:
+            continue
+        anchor = _comp_mid(comp)
+        if anchor is None:
+            continue
+        # 穿过连接件 BFS：材料件是叶子，不继续展开
+        seen = {idx}
+        frontier = [idx]
+        leaves: list[int] = []
+        depth = 0
+        while frontier and depth < 3:
+            nxt = []
+            for i in frontier:
+                for j in graph.neighbours(i):
+                    if j in seen:
+                        continue
+                    seen.add(j)
+                    if classify(components[j].type,
+                                components[j].skey) in _SPEC_BREAK_KINDS:
+                        nxt.append(j)
+                    else:
+                        leaves.append(j)
+            frontier = nxt
+            depth += 1
+        reps: list[tuple[Vec3, str]] = []
+        for j in leaves:
+            mid = _comp_mid(components[j])
+            spec = _spec_of(components[j])
+            if mid is None or spec is None:
+                continue
+            reps.append((mid, spec))
+        if len(reps) < 2:
+            continue
+        # 轴向：离连接件最远的材料件方向
+        far = max(reps, key=lambda r: geometry.dist(r[0], anchor))
+        ax = (far[0][0] - anchor[0], far[0][1] - anchor[1],
+              far[0][2] - anchor[2])
+        ln = math.sqrt(ax[0] ** 2 + ax[1] ** 2 + ax[2] ** 2)
+        if ln < 1e-9:
+            continue
+        ax = (ax[0] / ln, ax[1] / ln, ax[2] / ln)
+        pos_specs: list[str] = []
+        neg_specs: list[str] = []
+        pos_pt: Vec3 | None = None
+        neg_pt: Vec3 | None = None
+        for mid, spec in reps:
+            d = ((mid[0] - anchor[0]) * ax[0] + (mid[1] - anchor[1]) * ax[1]
+                 + (mid[2] - anchor[2]) * ax[2])
+            if d >= 0:
+                pos_specs.append(spec)
+                pos_pt = mid
+            else:
+                neg_specs.append(spec)
+                neg_pt = mid
+        spec_pos = _majority(pos_specs)
+        spec_neg = _majority(neg_specs)
+        if spec_pos is None or spec_neg is None or spec_pos == spec_neg:
+            continue
+        if pos_pt is None or neg_pt is None:
+            continue
+        # 同接点多连接件（法兰的 GASKET + BOLT）只留一枚
+        if any(geometry.dist(anchor, s[0]) < tol * 2 for s in sites):
+            continue
+        sites.append((anchor, pos_pt, neg_pt, spec_pos, spec_neg))
+    return sites
+
+
+def _draw_spec_breaks(canvas: _Canvas, proj: Projector,
+                      comps: list[tuple[Component, str]],
+                      doc: PcfDocument) -> list[tuple[Vec2, Vec2, bool, str, float]]:
+    """非比例模式的等级分界：连接件处垂直管轴短粗横杠 + 两侧等级号。
+
+    横杠取 ``_iso_cross_dir``（等轴测平面上垂直管轴的世界轴投影，与法兰杠
+    同规则），先白 wipe 出缺口再压粗黑杠；横杠就地画掉，等级文字只收集，
+    由 ``_draw_spec_break_text`` 延后到尺寸/变径标签之后统一放置——本函数
+    跑在组件循环刚结束处，那时尺寸线与变径标签都还没画，就地评分看不到
+    它们（实测文字压在 4/3/2 与 200X150 上）。
+    """
+    if bool(getattr(proj, "proportional", False)):
+        return []
+    sites = _spec_break_sites(comps, doc)
+    if not sites:
+        return []
+    tasks: list[tuple[Vec2, Vec2, bool, str, float]] = []
+    with canvas.tagged("spec-break"):
+        for anchor3, pos3, neg3, spec_pos, spec_neg in sites:
+            at = proj.page(anchor3)
+            pp, pn = proj.page(pos3), proj.page(neg3)
+            u = _v2_norm(_v2_sub(pp, pn))
+            if u == (0.0, 0.0):
+                continue
+            across = _iso_cross_dir(proj, u)
+            half = _SPEC_BREAK_BAR / 2.0
+            # 白 wipe：盖掉穿过的本体线，让横杠读作刻意标记而非加粗的管子
+            with canvas.pdf.local_context():
+                canvas.pdf.set_draw_color(255, 255, 255)
+                canvas.pdf.set_line_width(_SPEC_BREAK_BAR_W + 1.4)
+                canvas.pdf.line(*_v2_add(at, _v2_scale(across, half + 0.5)),
+                                *_v2_add(at, _v2_scale(across, -half - 0.5)))
+            canvas.line(_v2_add(at, _v2_scale(across, half)),
+                        _v2_add(at, _v2_scale(across, -half)),
+                        width=_SPEC_BREAK_BAR_W, record=False)
+            # 文字一侧朝上（页面 y 负），放置时跨向偏置优先朝那边；
+            # u 的方向即 pos3 侧，两枚号各贴自己那一侧
+            up_neg = _v2_scale(across, half)[1] < 0
+            tasks.append((at, u, up_neg, spec_pos, 1.0))
+            tasks.append((at, u, up_neg, spec_neg, -1.0))
+    return tasks
+
+
+def _frame_overshoot(box: tuple, bounds: tuple) -> tuple[float, Vec2]:
+    """文字外框越出图框的量与把它挪回来的位移（page mm）。
+
+    等级号若被排到纸边，PDF 会把字切掉（实测 2105-CWR-39011 的 04BFBA1
+    出框）；评分时按越出量罚分，选中的仍出框就整体平移回框内。
+    """
+    bx, by, bw, bh = bounds
+    x, y, w, h = box
+    dx = 0.0
+    if x < bx:
+        dx = bx - x
+    elif x + w > bx + bw:
+        dx = bx + bw - x - w
+    dy = 0.0
+    if y < by:
+        dy = by - y
+    elif y + h > by + bh:
+        dy = by + bh - y - h
+    return (abs(dx) + abs(dy), (dx, dy))
+
+
+def _draw_spec_break_text(canvas: _Canvas,
+                          tasks: list[tuple[Vec2, Vec2, bool, str, float]]) -> None:
+    """等级分界文字：贴着横杠、沿管轴倾斜，跨向让开管线本体。
+
+    必须在尺寸与变径标签之后调用：那时 ``segments`` 里才有它们的墨迹，
+    就地评分才看得见（早调用会压字）。两枚等级号各贴横杠自己那一侧，
+    不写成「A→B」一整串：17 字符沿管占 17mm，竖直管上会把连续尺寸串
+    起来（实测 DWC-31005）；单号 8 字符只占 ~8mm，落在各自管线旁。
+    """
+    if not tasks:
+        return
+    # 延迟导入：render 在模块加载期就 import 本模块，运行期再取不循环。
+    from .render import _set_font_for
+
+    with canvas.tagged("spec-break"):
+        for at, u_in, up_neg, text, side in tasks:
+            u_axis = u_in        # 指向 pos3 侧（翻转前，定文字去哪边）
+            u = u_in
+            # 文字沿管轴倾斜（页面 y 向下），永不倒置
+            if u[0] < 0 or (u[0] == 0.0 and u[1] < 0):
+                u = (-u[0], -u[1])
+            angle = math.degrees(math.atan2(-u[1], u[0]))
+            # 测宽必须先按同一字号设好字体：get_string_width 按后端当前
+            # 字体度量，不先设拿到的是上次绘制残留的字宽
+            _set_font_for(canvas.pdf, text, _SPEC_BREAK_FONT)
+            width = canvas.pdf.get_string_width(text)
+            cap = _cap_height_mm(_SPEC_BREAK_FONT)
+            half_len = width / 2.0 + 0.6
+            half_wid = cap / 2.0 + 0.6
+            across = _v2_perp(u)
+            if (across[1] < 0) != up_neg:
+                across = _v2_scale(across, -1.0)
+            rot_off = (-cap / 2.0 * math.sin(math.radians(angle)),
+                       -cap / 2.0 * math.cos(math.radians(angle)))
+
+            def _score(base: Vec2) -> float:
+                centre = _v2_add(base, rot_off)
+                s = 0.0
+                for p, q in canvas.segments:
+                    if _seg_hits_obb(p, q, centre, u, half_len, half_wid):
+                        s += 8.0
+                for p, q in canvas.dashed_segments:
+                    if _seg_hits_obb(p, q, centre, u, half_len, half_wid):
+                        s += 25.0
+                bx, by, bw, bh = _text_aabb(centre, width, cap, angle)
+                box = (bx - 0.4, by - 0.4, bw + 0.8, bh + 0.8)
+                for lb in canvas.label_boxes:
+                    if (box[0] < lb[0] + lb[2] and lb[0] < box[0] + box[2]
+                            and box[1] < lb[1] + lb[3] and lb[1] < box[1] + box[3]):
+                        s += 30.0
+                return s
+
+            clear = _SPEC_BREAK_BAR / 2.0 + 0.9
+            standoff = cap / 2.0 + 1.6     # 文字贴管线旁的跨向净距
+            first = clear + half_len
+            # 沿管：文字中心至少离横杠半个字长，贴自己那一侧往外排；
+            # 跨向：先贴管线旁，被占就再往外挪一档
+            best: tuple[float, Vec2, tuple] | None = None
+            for along in (first, first + 1.5, first + 3.0, first + 4.5,
+                          first + 6.0):
+                for step in (1.0, 2.0, 3.0):
+                    base = _v2_add(at, _v2_add(_v2_scale(across, step * standoff),
+                                               _v2_scale(u_axis, side * along)))
+                    box = _text_aabb(_v2_add(base, rot_off), width, cap, angle)
+                    score = (_score(base) + 0.8 * (along - first)
+                             + 1.5 * (step - 1.0))
+                    if canvas.bounds is not None:
+                        score += 40.0 * _frame_overshoot(box, canvas.bounds)[0]
+                    if best is None or score < best[0]:
+                        best = (score, base, box)
+            assert best is not None
+            _, pos, box = best
+            # 图框内收：贴边裁切的候选宁可挪进来也不让字被边框/纸边切掉
+            if canvas.bounds is not None:
+                shift = _frame_overshoot(box, canvas.bounds)[1]
+                if shift != (0.0, 0.0):
+                    pos = _v2_add(pos, shift)
+                    box = _text_aabb(_v2_add(pos, rot_off), width, cap, angle)
+            with canvas.pdf.local_context():
+                canvas.pdf.set_fill_color(255, 255, 255)
+                with canvas.pdf.rotation(angle, pos[0], pos[1]):
+                    canvas.pdf.rect(pos[0] - width / 2 - 0.4,
+                                    pos[1] - cap - 0.4,
+                                    width + 0.8, cap + 0.8, style="F")
+            canvas.text(pos, text, size=_SPEC_BREAK_FONT, angle=angle)
+            canvas.label_boxes.append(box)
+
+
 def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,
                      proj: "Projector | None" = None,
                      run3: tuple | None = None, wp: tuple | None = None,
