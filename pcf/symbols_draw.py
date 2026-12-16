@@ -760,33 +760,47 @@ def _draw_equipment_connections(canvas: _Canvas, proj: Projector,
                                 draw_centre: Vec2, doc: PcfDocument,
                                 options: RenderOptions) -> None:
     """设备管口：官方 NZ 符号以虚线画在设备侧，法兰面落在连接点。"""
-    ends: list[tuple[Vec2, Vec2, Vec3, Vec3]] = []   # (端点, 来向, 3D 端, 3D 来向)
+    ends: list[tuple[Vec2, Vec2, Vec3, Vec3, Component]] = []
+    # (端点, 来向, 3D 端, 3D 来向, 所属组件)——组件随行：管口贴端点
+    # （gap=0）时的管向 fallback 要区分拐点式件（角阀/角式仪表的两端
+    # 点连线是两腿对角线，不是管向——PL-22111 XV-22117 的 TK-2211/N2
+    # 管口沿 60° 对角线画歪 ~30° 实锤），拐点件取该腿轴向（端点→拐点）。
     for comp, _ref in comps:
         ep3 = comp.end_points
         if len(ep3) < 2:
             continue
         e0, e1 = proj.page(ep3[0].xyz), proj.page(ep3[1].xyz)
-        ends.append((e0, e1, ep3[0].xyz, ep3[1].xyz))
-        ends.append((e1, e0, ep3[1].xyz, ep3[0].xyz))
+        ends.append((e0, e1, ep3[0].xyz, ep3[1].xyz, comp))
+        ends.append((e1, e0, ep3[1].xyz, ep3[0].xyz, comp))
     for rec in equip_recs:
         pts = rec.co_ords
         if not pts:
             continue
         nz = proj.page(pts[0].xyz)
         best = None
-        for pe, ps, we, ws in ends:
+        for pe, ps, we, ws, comp in ends:
             d2 = (pe[0] - nz[0]) ** 2 + (pe[1] - nz[1]) ** 2
             if best is None or d2 < best[0]:
-                best = (d2, pe, ps, we, ws)
+                best = (d2, pe, ps, we, ws, comp)
         if best is None:
             continue
-        _, pe, ps, we, ws = best
+        _, pe, ps, we, ws, comp = best
         dx, dy = pe[0] - nz[0], pe[1] - nz[1]
         gap = (dx * dx + dy * dy) ** 0.5
         if gap > 1e-6:
             u = (dx / gap, dy / gap)     # 管口 → 管线
         else:
-            sx, sy = ps[0] - pe[0], ps[1] - pe[1]
+            # 管口贴端点：直件的端点连线即管向；拐点式件（角阀/角式仪
+            # 表，中心点离两端连线 >1mm）取"端点→拐点"的腿轴向——管口
+            # 沿腿伸向设备侧（管线在拐点一侧），不再沿两腿对角线歪画。
+            corner3 = (comp.centre_points[0].xyz
+                       if comp.centre_points else None)
+            if corner3 is not None \
+                    and _centre_off_line(corner3, we, ws) > 1.0:
+                cp = proj.page(corner3)
+                sx, sy = cp[0] - pe[0], cp[1] - pe[1]
+            else:
+                sx, sy = ps[0] - pe[0], ps[1] - pe[1]
             sl = (sx * sx + sy * sy) ** 0.5
             u = (sx / sl, sy / sl) if sl > 1e-6 else (1.0, 0.0)
         ref = rec.get("CONNECTION-REFERENCE") or ""

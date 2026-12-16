@@ -56,7 +56,7 @@ py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 - **角式仪表链式拐点摆位·折返 POP 整段废除（PL-22241 CA\*\* 两轮实锤 2026-12-12）**：INSTRUMENT-ANGLE（拐点件，"ANGLE" 在类型名）原走双端对角线摆位，与折返画法的拐点几何形状不同——不 POP 则腿向错、POP 则下游失位（POP 清 point_offsets 整个键=链式 delta 与端面偏移同 dict，下游管/焊失位走最近点回退乱画：CA\*\* 仪表后纯 Z 立管被画成 -174° 水平、管底与仪表脱开 22.5mm、设备管口一起歪）。**根治**：①chain_layout 新增 INSTR-ANGLE 分支（同 ELBOW corner 口径：拐点=入口+din×6.75、出口腿=拐点+c3→far 世界轴向×6.75）——符号两腿与上下游管同在链式系自洽；②symbols_draw 折返分支删 POP（腿端/拐点直接取链式位）。回归：PL-22241 立管 -90° 竖直、管底=END2 共点、两三角角对角顶拐点 (103.0,74.6) 竖直腿 6.8 接立管水平腿朝弯头；2210PP 133 图 0 失败飞线 0、2230PP 120 图零变化、2220PP 飞线 0
 
 ### 设备管口（NOZZLE）
-- 端面代码按 AllCodeLists.xls 'EndPreparation' 层级码表（FTE=Female threaded end 441、MTE=Male threaded 331、BE=对焊、法兰族全以 FE 结尾、FFNF/RFNF=无法兰端）；CONNECTION-REFERENCE 文本形如 "0.5 in FTE Undefined" = [口径][单位][端面][压力等级]——**单位 token（MM/IN）不是端面、"Undefined" 是压力等级**，端面取第一个非单位字母 token
+- 端面代码按 AllCodeLists.xls 'EndPreparation' 层级码表（FTE=Female threaded end 441、MTE=Male threaded 331、BE=对焊、法兰族全以 FE 结尾、FFNF/RFNF=无法兰端）；CONNECTION-REFERENCE 文本形如 "0.5 in FTE Undefined" = [口径][单位][端面][压力等级]——**单位 token（MM/IN）不是端面、"Undefined" 是压力等级**，端面取第一个非单位字母 token；**管口贴端点（gap=0）的管向 fallback 必须区分拐点式件（2026-12-16 PL-22111 XV-22117 实锤）**：直件（管/法兰）两端点连线=管向可用，**角阀/角式仪表（INSTRUMENT-ANGLE）的两端点连线是两腿对角线不是管向**——管口 NZWS/NZFE 沿对角线画歪 ~30°（TK-2211/N2 管口沿 60° 画、实际应沿腿 2 竖直）；修：ends 列表带组件引用，gap=0 且 centre 离两端连线 >1mm 时 u 取"端点→拐点"（proj.page(corner3)-pe）的腿轴向，管口沿腿伸向设备侧
 - 符号映射（用户定稿）：法兰族（\*FE）→ NZFE 法兰面管口；其余（BW/BE/PE/FTE/MTE/SE/Undefined）→ NZWS 平颈开口，**不默认法兰面**；TH 六角是螺纹支管台符号与管口无关（勿用作螺纹痕）
 - NZ 几何：EXIT 是法兰面、START 是设备侧颈端，p0=颈端必须远离管线（不叠画法兰/垫片/管道内部）；gap>1mm 先画虚线连接段
 
