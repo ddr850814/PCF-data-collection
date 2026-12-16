@@ -38,6 +38,11 @@ _QUADRANT_INDEX = {"NE": 0, "NW": 1, "SW": 2, "SE": 3}
 _NEAREST_SNAP_MM = 200.0
 _NEAREST_SNAP_XY_MM = 0.01
 _NEAREST_SNAP_MIN_SHIFT_MM = 0.5
+# 贴管 landmark 短路阈值：尺寸端点 landmark（FLG FACE/VALVE CL/BRANCH
+# CL…）与最近注册点只差半径量级的建模口径差（管底注册标高 vs 中心线
+# landmark、坡度轴，31016 实锤 ≤9.2mm）——σ 会把这点小差放大甩离管线。
+# 尺寸盒角点等页面 mm 定义的偏移派生点世界差 ≥100mm 不会误短路。
+_LANDMARK_SNAP_MM = 10.0
 
 
 # ---------------------------------------------------------------------------
@@ -166,6 +171,13 @@ class Projector:
         page = (sx * self.scale + self.offset[0], sy * self.scale + self.offset[1])
         if apply_offset:
             off = self.point_offsets.get(p)
+            if off is None and self.point_offsets:
+                # 同一物理点的浮点尾差（landmark 点经中点/插值计算，如
+                # 4866957.617212628 vs 组件端点键 4866957.617）会让精确
+                # 匹配失败、点掉回原投影线——先按 round-3 近似键兜住
+                # （2105-DWC-31016 尺寸端点跨原投影线/链线歪斜实锤）。
+                rk = (round(p[0], 3), round(p[1], 3), round(p[2], 3))
+                off = self.point_offsets.get(rk)
             if off is None and self.offset_nearest and self.point_offsets:
                 # 链式布局：未映射派生点（尺寸盒角点/设备管口/流向箭头/管架等）跟随邻近
                 # 几何；最近两点沿连线按投影比例插值平移，避免管线两端平移量不同时掉线。
@@ -195,10 +207,19 @@ class Projector:
                 if off is None:
                     off = best[2] if best is not None else (0.0, 0.0)
                 if best is not None and self.nearest_local_scale:
-                    # 分页 1:1：以最近两点的 打包距/raw距 估局部压缩比 σ，把
-                    # 派生点的 raw 差量缩到打包尺度（方向沿用 raw 轴测方向）。
                     _dd1, k1, d1 = best
                     r1 = self.raw(k1)
+                    base1 = (r1[0] * self.scale + self.offset[0] + d1[0],
+                             r1[1] * self.scale + self.offset[1] + d1[1])
+                    # 贴管 landmark 短路：与最近注册点 ≤ 半径量级建模差的
+                    # 派生点（尺寸端点 landmark）位移≈注册点位移，直接落
+                    # 注册点页面位——σ（打包距/raw距，NTS 摆位下可达 ≈9）
+                    # 会把这点建模差放大甩离管线 8mm、把尺寸线拧歪
+                    # （2105-DWC-31016 22°/27°/43° 档实锤）。
+                    if math.sqrt(best[0]) <= _LANDMARK_SNAP_MM:
+                        return base1
+                    # 分页 1:1：以最近两点的 打包距/raw距 估局部压缩比 σ，把
+                    # 派生点的 raw 差量缩到打包尺度（方向沿用 raw 轴测方向）。
                     sigma = 1.0
                     if second is not None:
                         _dd2, k2, d2 = second
@@ -209,8 +230,6 @@ class Projector:
                                          (r2[1] - r1[1]) * self.scale)
                         if den > 1e-9:
                             sigma = num / den
-                    base1 = (r1[0] * self.scale + self.offset[0] + d1[0],
-                             r1[1] * self.scale + self.offset[1] + d1[1])
                     out = (base1[0] + (page[0] - self.offset[0]
                                        - r1[0] * self.scale) * sigma,
                            base1[1] + (page[1] - self.offset[1]
