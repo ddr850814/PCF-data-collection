@@ -214,6 +214,24 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
         b2[k] += w[k]
         return _pdir(a, (b2[0], b2[1], b2[2]))
 
+    def _seam_corner(p: Vec2, u: Vec2, q: Vec2, v: Vec2) -> Vec2 | None:
+        """相遇缝合拐点：入口行进线（过 p 沿 u）与出口腿线（过 q 沿 v）的交点。
+
+        两线共点/近平行（弯头转角贴 0°/180° 的退化）回 None 走弹性闭合；
+        交点须在入口行进前方（t>0）且离占位点 0.5mm 以上（腿长非零）。
+        """
+        det = u[0] * v[1] - u[1] * v[0]
+        if abs(det) < 1e-6:
+            return None
+        dx, dy = q[0] - p[0], q[1] - p[1]
+        t = (dx * v[1] - dy * v[0]) / det
+        if t <= 0.0:
+            return None
+        hit = (p[0] + t * u[0], p[1] + t * u[1])
+        if _v2_len(_v2_sub(q, hit)) < 0.5:
+            return None
+        return hit
+
     def _needs_axis_snap(c: Component) -> bool:
         # 主轴吸附的受益者只有端点带径向偏心的件（偏心变径）：弦线含偏心
         # 歪斜才需要摆回主轴。其余双端件（阀/法兰/仪表/同心变径）EP 与管
@@ -443,11 +461,17 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                         and _v2_len(_v2_sub(pos[c], corner)) > 0.4:
                     closures.append((c, s, (0.0, 0.0)))
         elif cls == "ELBOW" and others:
-            corner = _v2_add(p_in, _v2_scale(din, _SCHEMATIC_LEG_MM))
             far = others[0]
             # 出口腿方向 = 中心→出口的世界轴投影；用 s→far 弦线会把 90°
             # 弯头画成 30°/72° 等错误转角（弦线是两腿对角线）
             c3 = comp.centre_points[0].xyz if comp.centre_points else s
+            # 拐点沿真实入口腿方向（s→中心的世界投影）摆——不信上游
+            # frontier 传来的 din：链式入口方向带数据噪声时（PL-22111
+            # 弯头3 上游 WELD 两端 3.49mm 坐标错位给假 x 向）拐点会脱
+            # 离真实管向，出口腿与下游断向（"折了一下再向下"）；正常链
+            # din 与真实腿向一致不受影响（搭积木：交接处按自己的几何摆）。
+            din_real = _pdir(s, c3) or din
+            corner = _v2_add(p_in, _v2_scale(din_real, _SCHEMATIC_LEG_MM))
             d = _pdir(c3, far) or _pdir(s, far) or din
             anchor = c3
             if comp.centre_points:
@@ -459,9 +483,25 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
             if _write(idx, far, req, anchor):
                 frontier.append((far, d))
             else:
-                closures.append((far, anchor, _v2_sub(req, pos[anchor])))
-                _chain_debug.append(
-                    f"ELBOW closure: idx={idx} err={_v2_sub(req, pos[far])}")
+                # 相遇缝合（用户定稿 2026-12-16「图形要对，图变大就多分
+                # 一页」）：出口端被对侧链占位时，拐点改取入口行进线与出
+                # 口腿线（过占位沿腿向）的交点——两腿各沿真实方向、腿长
+                # 自然伸缩。旧法画两占位 pos 的连线，方向两边都不贴
+                # （PL-22111 斜管下端 90° 弯头实锤：斜管 56.6° → 30° 缝
+                # 合线 → 竖直，多折一下读作 135° 弯头）。
+                seam = _seam_corner(p_in, din, pos[far], d)
+                if seam is not None:
+                    delta = _v2_sub(seam, corner)
+                    _shift_subtree(c3, delta, set())
+                    _chain_debug.append(
+                        f"ELBOW seam: idx={idx} delta="
+                        f"({delta[0]:.1f},{delta[1]:.1f})")
+                else:
+                    closures.append((far, anchor,
+                                     _v2_sub(req, pos[anchor])))
+                    _chain_debug.append(
+                        f"ELBOW closure: idx={idx} "
+                        f"err={_v2_sub(req, pos[far])}")
             _chain_debug.append(
                 f"ELBOW placed: idx={idx} "
                 f"leg0={_v2_len(_v2_sub(pos[c3], pos[s])):.2f} "
