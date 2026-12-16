@@ -1285,7 +1285,8 @@ def _render_pdf_nts(doc: PcfDocument, options: RenderOptions, backend, pdf,
                                pdf_path=output_path,
                                chain_preset={"deltas": page_deltas,
                                              "offset": offset,
-                                             "skew": proj0.skew},
+                                             "skew": proj0.skew,
+                                             "skew_shifts": proj0.skew_shifts},
                                sheet_no=k + 1, sheet_total=total)
         if total > 1:
             res.warnings = [f"[SHT {k + 1}] {w}" for w in res.warnings]
@@ -1462,9 +1463,13 @@ def _render_document(
             # 本页子文档 comps 判定不出 shear 条件——若跳过，raw 基准与 delta
             # 表错位，整段管线/符号/尺寸画到页外百万毫米（SL5-22221 XV-22225
             # 立管段实锤：skew 位移 169 万 mm）。preset 直接下发测量遍系数。
+            # 局部 shear 版（2026-12-16）：全局 skew 恒 0，下发的是
+            # skew_shifts（叠画 45° 段远端的相对位移表，世界键）。
             if chain_preset.get("skew"):
                 projector.skew = chain_preset["skew"]
                 projector._axis_dirs_cache = None
+            if chain_preset.get("skew_shifts"):
+                projector.skew_shifts.update(chain_preset["skew_shifts"])
         else:
             _apply_view_skew(projector, comps, options)
     chain = None
@@ -1555,11 +1560,11 @@ def _render_document(
     # Flat 45-degree runs project vertical like a riser; tilt them off vertical so the
     # sheet reads (checked through the projector as configured, warp included). 链式
     # 布局已在上方前置应用（_apply_view_skew，布局前基准一致）；此处为非
-    # 链式/按比例路径的后置应用，warp 后重检——已 set 时同值幂等。
+    # 链式/按比例路径的后置应用——同走局部版（叠画 45° 段远端位移，
+    # 全图轴恒正），位移注入后重 fit。
     skew_deg = max(0.0, min(20.0, options.skew_deg))
-    if (not chain_on and skew_deg
-            and _draws_flat_run_vertically(projector, _straight_runs(comps))):
-        projector.set_skew(skew_deg)
+    if not chain_on and skew_deg:
+        _apply_view_skew(projector, comps, options)
         projector.fit(all_points, draw_region)
 
     draw_centre = (draw_region[0] + draw_region[2] / 2,

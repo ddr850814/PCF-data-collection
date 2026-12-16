@@ -377,7 +377,8 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
             exact = [c for c in _cps(comp) if geometry.dist(c, s) > 1e-6]
             if exact:
                 far = max(exact, key=lambda c: geometry.dist(s, c))
-                d = _pdir(s, far) or din
+                # 同 PIPE 分支：微斜吸附轴投影（防微斜分量灌进链向）
+                d = _sym_dir(s, far) or _pdir(s, far) or din
                 # 骑管撑长计入需求长度（用户定稿：撑长目的就是占真实链长，
                 # 分页测量遍同样计入——放不下就随正常装箱拆页）
                 _write(idx, far, _v2_add(p_in, _v2_scale(
@@ -386,7 +387,12 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
             return
         if cls == "PIPE" and others:
             far = max(others, key=lambda c: geometry.dist(s, c))
-            d = _pdir(s, far) or din
+            # 微斜管（主轴占比 ≥90%）吸附轴投影、真斜管（45° 平面走向）
+            # 保留弦线——同 _sym_dir 语义：斜管沿弦投影摆会把 8% 级微斜
+            # 分量灌进链向（页面 33° 而非轴 30°），尺寸线跟着端点连线
+            # 歪斜（2105-DWC-31016 XV-31003A/球阀尺寸链 33°/152° 实锤，
+            # 用户定稿 2026-12-16「图形要对」）。
+            d = _sym_dir(s, far) or _pdir(s, far) or din
             req = _v2_add(p_in, _v2_scale(
                 d, _chain_pipe_len(geometry.dist(s, far), pipe_scale)
                 + _RIDER_EXTRA.get(id(comp), 0.0)))
@@ -450,7 +456,7 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
             far = max((c for c in others if c != c3),
                       key=lambda c: geometry.dist(c3, c), default=None)
             if far is not None:
-                d = _pdir(c3, far) or _pdir(s, far) or din
+                d = _sym_dir(c3, far) or _pdir(c3, far) or _pdir(s, far) or din
                 req = _v2_add(corner, _v2_scale(d, _SCHEMATIC_LEG_MM))
                 if _write(idx, far, req, c3):
                     frontier.append((far, d))
@@ -470,9 +476,9 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
             # 弯头3 上游 WELD 两端 3.49mm 坐标错位给假 x 向）拐点会脱
             # 离真实管向，出口腿与下游断向（"折了一下再向下"）；正常链
             # din 与真实腿向一致不受影响（搭积木：交接处按自己的几何摆）。
-            din_real = _pdir(s, c3) or din
+            din_real = _sym_dir(s, c3) or _pdir(s, c3) or din
             corner = _v2_add(p_in, _v2_scale(din_real, _SCHEMATIC_LEG_MM))
-            d = _pdir(c3, far) or _pdir(s, far) or din
+            d = _sym_dir(c3, far) or _pdir(c3, far) or _pdir(s, far) or din
             anchor = c3
             if comp.centre_points:
                 if not _write(idx, c3, corner, s):
@@ -518,7 +524,7 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
             if comp.centre_points:
                 _write(idx, c3, centre, s)
             for c in others:
-                d = _pdir(c3, c) or _pdir(s, c) or din
+                d = _sym_dir(c3, c) or _pdir(c3, c) or _pdir(s, c) or din
                 req = _v2_add(centre, _v2_scale(d, _SCHEMATIC_LEG_MM))
                 if _write(idx, c, req, c3):
                     frontier.append((c, d))
@@ -558,7 +564,7 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
             for c in others:
                 gap = geometry.dist(c, s)
                 if gap > _WELD_GAP_BREAK_MM:
-                    d = _pdir(s, c) or din
+                    d = _sym_dir(s, c) or _pdir(s, c) or din
                     req = _v2_add(p_in, _v2_scale(
                         d, _chain_pipe_len(gap, pipe_scale)))
                 else:
@@ -567,7 +573,7 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                     closures.append((c, s, _v2_sub(req, p_in)))
             if others:
                 c0 = others[0]
-                frontier.append((c0, _pdir(s, c0) or din))
+                frontier.append((c0, _sym_dir(s, c0) or _pdir(s, c0) or din))
         elif cls == "CAP":
             for c in others:
                 _write(idx, c, p_in, s)
@@ -580,13 +586,12 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
             if not others:
                 return
             far = max(others, key=lambda c: geometry.dist(s, c))
-            if _needs_axis_snap(comp):
-                # 偏心变径：弦线含偏心歪斜，吸附摆回主轴（真斜管占比 <0.9
-                # 时 _sym_dir 自身也走弦线）
-                d = _sym_dir(s, far) or din
-            else:
-                # 其余双端件：EP 与管共线，弦线即真方向（斜向/镜像保留）
-                d = _pdir(s, far) or din
+            # 统一微斜吸附（_sym_dir：主轴占比 ≥0.9 吸附轴投影、真斜
+            # <0.9 自身回弦线）——偏心变径的偏心歪斜与微斜管的 8% 级
+            # 斜分量都吸回轴，真斜管（45° 平面走向）保留弦线。旧法仅
+            # _needs_axis_snap 件吸附，微斜直通件弦线（页面 33° 而非
+            # 轴 30°）灌进链向，尺寸线跟端点连线歪（31016 实锤）。
+            d = _sym_dir(s, far) or _pdir(s, far) or din
             req = _v2_add(p_in, _v2_scale(d, natural))
             if _write(idx, far, req, s):
                 if comp.centre_points:
@@ -977,11 +982,11 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
             s = anchor0
             others0 = [c for c in cps if geometry.dist(c, anchor0) > tol]
             # 起步方向：偏心变径吸附主轴（弦线含偏心歪斜、回走会把歪方向传
-            # 给挂在组根上的三通/弯头入口腿）；其余件弦线即真方向直接走
+            # 给挂在组根上的三通/弯头入口腿）；微斜统一吸附（_sym_dir
+            # 内部 ≥0.9 吸轴、真斜回弦），起步方向不再把微斜分量带进链
             if others0:
                 tgt = max(others0, key=lambda c: geometry.dist(anchor0, c))
-                din = (_sym_dir(anchor0, tgt) if _needs_axis_snap(comp)
-                       else _pdir(anchor0, tgt))
+                din = (_sym_dir(anchor0, tgt) or _pdir(anchor0, tgt))
             else:
                 din = (1.0, 0.0)
             din = din or (1.0, 0.0)
@@ -995,14 +1000,15 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                     s, f = cps[0], None
             else:
                 s, f = cps[0], None
-            # 同上：偏心变径吸附主轴起步，其余件走弦线真方向
-            din = ((_sym_dir(s, f) if _needs_axis_snap(comp)
-                    else _pdir(s, f))
+            # 同上：微斜吸附起步，真斜回弦
+            din = (_sym_dir(s, f) or _pdir(s, f)
                    if f is not None else (1.0, 0.0))
-        # 弯头/三通起步：行进方向取 s→中心（s→f 是弦线，方向错）
+        # 弯头/三通起步：行进方向取 s→中心（s→f 是弦线，方向错）；微斜
+        # 吸附（真斜腿回弦）
         if comp.centre_points and classify(comp.type, comp.skey) in (
                 "ELBOW", "TEE"):
-            din = _pdir(s, comp.centre_points[0].xyz) or din
+            din = (_sym_dir(s, comp.centre_points[0].xyz)
+                   or _pdir(s, comp.centre_points[0].xyz)) or din
         if din is None:
             din = (1.0, 0.0)
         before = set(pos)

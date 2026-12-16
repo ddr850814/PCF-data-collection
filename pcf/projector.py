@@ -83,6 +83,11 @@ class Projector:
         # Plan shear that tilts the flat 45-degree run off vertical; see
         # set_skew(). 0.0 = pure isometric.
         self.skew = 0.0
+        # 局部 shear（用户定稿 2026-12-16「局部掰开」取代全局 set_skew）：
+        # 世界点 → 相对 page x 位移（mm）。只有真与立管同竖直线叠画的
+        # 反对角管远端获得位移，叠画端（接点）与全图其余点不动——轴投
+        # 影恒 30/90/150，链式方向/尺寸/接图经 raw 自动消费。
+        self.skew_shifts: dict[Vec3, float] = {}
         # Page transform, set by fit():
         self.scale = 1.0
         self.offset = (0.0, 0.0)
@@ -120,12 +125,21 @@ class Projector:
         return ((e + n) * _COS30, (e - n) * _SIN30 - z)
 
     def raw(self, p: Vec3) -> Vec2:
-        """Orient + warp a model point into unscaled iso page coordinates."""
+        """Orient + warp a model point into unscaled iso page coordinates.
+
+        局部 shear 位移（skew_shifts，世界键）在投影后叠加到 page x——
+        方向计算（apply_offset=False 的 _pdir/_sym_dir）与最终落位同享，
+        链式摆位据此把叠画 45° 段沿掰开方向摆。
+        """
+        shift = self.skew_shifts.get(p) if self.skew_shifts else None
         if self.warp is not None:
             p = self.warp(p)
         e, n = _orient_plan(p[0], p[1], self.north_axis)
         e, n = _rotate_quadrant(e, n, self.quadrant)
-        return self._project(e, n, p[2])
+        xy = self._project(e, n, p[2])
+        if shift:
+            xy = (xy[0] + shift, xy[1])
+        return xy
 
     def fit(self, points: list[Vec3], region: tuple[float, float, float, float]) -> None:
         """Scale/centre the projection into a page-mm region (x, y, w, h)."""
@@ -487,19 +501,73 @@ _SKEW_VERTICAL_TAN = 0.15
 def _apply_view_skew(projector: "Projector",
                      comps: list[tuple[Component, str]],
                      options: RenderOptions) -> None:
-    """45° 平面管投影纯竖直（与立管同向不可分）时前置视觉 shear。
+    """叠画 45° 平面管的局部掰开（用户定稿 2026-12-16「局部 shear」）。
 
-    必须在任何布局/测量/平移表生成之前调用：链式布局的方向（_pdir/
-    _sym_dir/_across_v 全部经投影动态取）与 deltas 都以含 shear 的投影
-    为基准，前后一致——旧版对链式禁用是因为后置 shear 会把已生成的
-    平移表带偏；前置则基准统一。测量遍与页遍两遍同条件调用，preset
-    复用同基准。链式布局里 45° 段与立管同竖直线叠画（SI-14011 主管
-    45° 段 vs LN-14029 支管实锤）由此前置消解。
+    旧全局 set_skew 把整个投影矩阵斜切（全图 X 轴 30°→32.7°、Y 轴
+    150°→152°——2105-DWC-31016 尺寸链歪实锤，且触发条件只看"有竖直
+    平面管"不管是否真与立管同带）。局部版：只有**真与立管同竖直线
+    叠画**（页面 x 带 |dx|<3 投影单位）的反对角管获得**远端相对 page x
+    位移** k·Δ(e-n)/2·cos30（叠画端=接点原位不动，邻段零污染），其余
+    全图点纯等轴测——链式方向（_pdir/_sym_dir）、尺寸、接图经 raw 自动
+    消费同一位移，45° 段沿掰开方向摆、轴管恒 30/90/150。测量遍与页遍
+    两遍同条件调用（skew_shifts 幂等重算）；SI-14011 类叠画同样消解。
     """
     skew_deg = max(0.0, min(20.0, options.skew_deg))
-    if (skew_deg
-            and _draws_flat_run_vertically(projector, _straight_runs(comps))):
-        projector.set_skew(skew_deg)
+    if not skew_deg:
+        return
+    k = math.tan(math.radians(skew_deg)) / math.sqrt(3.0)
+    runs = _straight_runs(comps)
+    verticals: list[tuple[Vec3, Vec3, float]] = []   # (a, b, 页面 x)
+    riser_x: list[float] = []
+    for a, b in runs:
+        d = geometry.sub(b, a)
+        world_len = geometry.length(d)
+        if world_len < 1e-9:
+            continue
+        pa, pb = projector.raw(a), projector.raw(b)
+        if abs(d[2]) > _SKEW_FLAT_FRACTION * world_len:
+            riser_x.append((pa[0] + pb[0]) / 2)     # riser：竖直恒真
+            continue
+        dx, dy = pb[0] - pa[0], pb[1] - pa[1]
+        if abs(dy) > 1e-9 and abs(dx) <= _SKEW_VERTICAL_TAN * abs(dy):
+            # 竖直平面管（45° 反对角）：投影 x 恒定，取任一端
+            verticals.append((a, b, pa[0]))
+    if not verticals or not riser_x:
+        return
+    _COS30 = math.sqrt(3.0) / 2.0
+    # riser 端点世界集：判定叠画段的哪端是接点（与 riser 端共点→不动，
+    # 另一端获得位移）
+    riser_ends: list[Vec3] = []
+    for a, b in runs:
+        d = geometry.sub(b, a)
+        world_len = geometry.length(d)
+        if world_len < 1e-9:
+            continue
+        if abs(d[2]) > _SKEW_FLAT_FRACTION * world_len:
+            riser_ends.extend((a, b))
+    for a, b, mx in verticals:
+        if not any(abs(mx - rx) < 3.0 for rx in riser_x):
+            continue        # 无 riser 同带：不掰（局部化的意义所在）
+        # 接点端=与某 riser 端世界共点（1.0mm 容差：模型接点本应精确
+        # 共点，导出常带亚毫米尾差）；两端都不共点时以 a 为参考掰 b
+        # （保底，与全局 shear 的相对方向一致）
+        a_is_joint = any(geometry.dist(a, r) <= 1.0 for r in riser_ends)
+        b_is_joint = any(geometry.dist(b, r) <= 1.0 for r in riser_ends)
+        ref, far = (b, a) if b_is_joint else (a, b)
+        if a_is_joint and b_is_joint:
+            continue        # 两端都是立管接点（之字形对角串）：整体不动
+        # 远端相对位移：与全局 shear 同式 e,n += k(e-n)/2 的差分——
+        # page x 位移 = k·Δ(e-n)/2·cos30，参考=接点端（原位不动）
+        ea, na = _rotate_quadrant(*_orient_plan(ref[0], ref[1],
+                                                projector.north_axis),
+                                  projector.quadrant)
+        ef, nf = _rotate_quadrant(*_orient_plan(far[0], far[1],
+                                                projector.north_axis),
+                                  projector.quadrant)
+        shift = k * ((ef - nf) - (ea - na)) / 2.0 * _COS30
+        if abs(shift) > 1e-9:
+            projector.skew_shifts[far] = projector.skew_shifts.get(far, 0.0) \
+                + shift
 
 
 def _straight_runs(comps: list[tuple[Component, str]]) -> list[tuple[Vec3, Vec3]]:
