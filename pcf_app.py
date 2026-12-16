@@ -1047,11 +1047,12 @@ class PcfApp:
                           fill="#666666")
 
     def _draw_scene_text(self, c, item, PX, PY, k, tag):
-        """文字回放。普通文字整串画；带矩阵的（尺寸标注 iso_text、F.W.
-        斜置标签等）整串旋转，基线顺着 CTM x 轴方向——与 PDF 出图一致，
-        文字方向跟着标注线走。PDF 的 iso_text 还有字形斜切，Tk 画不出
-        斜切字形，纯旋转是计划内的近似；坡度比例文字（slope-tags）字高
-        方向须严格沿短边，改用逐字符步进近似斜切。"""
+        """文字回放。普通文字整串画；带矩阵的（iso_text 尺寸数字/等级号/
+        坡度比例、旋转标签）逐字符沿基线步进、字形沿 CTM 上方向立起。
+        PDF 的 iso_text 是平面斜切——字高沿 up（与基线呈 60/120°），
+        整串纯旋转的字顶方向恒垂直基线，预览与出图方向不一致（用户
+        实锤 2026-12-16：尺寸标注文字方向与 PDF 不同）；逐字符近似斜切
+        对纯旋转帧退化为同视觉，无需分流。"""
         col = self._scene_color(item.color)
         cjk = self._text_has_cjk(item.text)
         if item.matrix is None:
@@ -1064,59 +1065,34 @@ class PcfApp:
         m = item.matrix
         dx, dy = m[0], m[1]             # CTM x 轴 = 基线方向（页 mm，y 向下）
         ux, uy = -m[2], -m[3]           # CTM (0,-1) = 字形上方向
-        if "slope-tags" in (item.tags or ()) and item.widths:
-            # 坡度比例文字：PDF 是 iso 斜切字（竖笔沿 up=短边方向、行进沿
-            # along=长边方向），整串纯旋转的字高方向垂直基线而非沿短边——
-            # 逐字符近似：字符沿基线按记录宽度步进，字形按 up 方向立起。
-            font, _asc = self._scene_font(
-                item.size * (math.hypot(dx, dy) or 1.0), item.bold, k, cjk=cjk)
-            # Tk 正角为视觉逆时针（屏幕 y 向下时旋转阵为
-            # [[cosθ, sinθ], [-sinθ, cosθ]]）。angle=0 字形向上 (0,-1)，
-            # 转 θ 后为 (-sinθ, -cosθ)；令其等于 (ux, uy) 得
-            # θ = atan2(-ux, -uy)。
-            char_ang = math.degrees(math.atan2(-ux, -uy))
-            nun = math.hypot(ux, uy) or 1.0
-            # 放置按「绕对齐点旋转」：对齐点 = 字符基线位置沿短边上移半个
-            # 行框高（Tk 行框中心），anchor="center" 使 Tk 以对齐点为旋转
-            # 不动点。此前 anchor="sw"（先绕框角自转再摆位）会让字随字体
-            # 框底边的 descent 整体抬高：对齐的是框、不是字，字心偏向短
-            # 边远端。
-            half = (font.metrics("ascent") - font.metrics("descent")) / 2
-            bx, by = item.pts[0]
-            # iso_text 把基线的 *左端起笔点* 交给后端（pdf.text(x - width/2)），
-            # 逐字符从 adv=0 起按记录宽度步进即可，不要再退半个字宽。
-            adv = 0.0
-            for ch, w in zip(item.text, item.widths):
-                cx = m[0] * (bx + adv) + m[2] * by + m[4]
-                cy = m[1] * (bx + adv) + m[3] * by + m[5]
-                c.create_text(PX(cx) + ux / nun * half,
-                              PY(cy) + uy / nun * half,
-                              text=ch, fill=col,
-                              font=font, angle=char_ang, anchor="center",
-                              tags=tag)
-                adv += w
-            return
-        scale = math.hypot(dx, dy) or 1.0
-        font, ascent = self._scene_font(item.size * scale, item.bold, k, cjk=cjk)
-        descent = font.metrics("descent")
-        x, y = item.pts[0]              # 局部基线锚点，经 CTM 映射到页 mm
-        wmm = (sum(item.widths) if item.widths
-               else font.measure(item.text) / k)
-        sx = m[0] * x + m[2] * y + m[4]
-        sy = m[1] * x + m[3] * y + m[5]
-        ex = m[0] * (x + wmm) + m[2] * y + m[4]
-        ey = m[1] * (x + wmm) + m[3] * y + m[5]
-        # Tk angle 逆时针为正、屏幕 y 向下：基线方向 (dx,dy) → 角度 atan2(-dy,dx)
-        ang = math.degrees(math.atan2(-dy, dx))
-        # anchor="center" 把外接框中心放在锚点上，而基线中心在框中心沿
-        # 字形下方向偏 (ascent-descent)/2 处——锚点沿字形上方向抬同量，
-        # 基线段中点才落回 mid
-        mid = ((PX(sx) + PX(ex)) / 2, (PY(sy) + PY(ey)) / 2)
+        font, _asc = self._scene_font(
+            item.size * (math.hypot(dx, dy) or 1.0), item.bold, k, cjk=cjk)
+        # Tk 正角为视觉逆时针（屏幕 y 向下时旋转阵为
+        # [[cosθ, sinθ], [-sinθ, cosθ]]）。angle=0 字形向上 (0,-1)，
+        # 转 θ 后为 (-sinθ, -cosθ)；令其等于 (ux, uy) 得
+        # θ = atan2(-ux, -uy)。
+        char_ang = math.degrees(math.atan2(-ux, -uy))
         nun = math.hypot(ux, uy) or 1.0
-        off = (ascent - descent) / 2
-        c.create_text(mid[0] + ux / nun * off, mid[1] + uy / nun * off,
-                      text=item.text, fill=col, font=font,
-                      angle=ang, anchor="center", tags=tag)
+        # 放置按「绕对齐点旋转」：对齐点 = 字符基线位置沿 up 上移半个
+        # 行框高（Tk 行框中心），anchor="center" 使 Tk 以对齐点为旋转
+        # 不动点（对齐字心而非框角——anchor="sw" 先绕框角自转再摆位，
+        # 字会随框底边的 descent 整体抬高）。
+        half = (font.metrics("ascent") - font.metrics("descent")) / 2
+        bx, by = item.pts[0]
+        # iso_text 把基线的左端起笔点交给后端（pdf.text(x - width/2)），
+        # 逐字符从 adv=0 起按记录宽度步进即可，不要再退半个字宽。
+        widths = item.widths if item.widths else tuple(
+            font.measure(ch) / k for ch in item.text)
+        adv = 0.0
+        for ch, w in zip(item.text, widths):
+            cx = m[0] * (bx + adv) + m[2] * by + m[4]
+            cy = m[1] * (bx + adv) + m[3] * by + m[5]
+            c.create_text(PX(cx) + ux / nun * half,
+                          PY(cy) + uy / nun * half,
+                          text=ch, fill=col,
+                          font=font, angle=char_ang, anchor="center",
+                          tags=tag)
+            adv += w
 
     @staticmethod
     def _text_has_cjk(text) -> bool:

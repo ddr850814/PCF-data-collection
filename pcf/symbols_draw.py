@@ -2568,29 +2568,43 @@ def _draw_spec_break_text(canvas: _Canvas,
                         s += 30.0
                 return s
 
-            clear = _SPEC_BREAK_GAP + 0.9   # 离分界线本体的沿管净距
-            # 字顶对齐线末端（用户定稿 2026-12-16）：baseline = 线末端
-            # - cap·up，墨迹顶边恰落在线末端高度。被占时先翻到管道另一侧贴管放（用户
-            # 定稿 2026-12-16：对侧无尺寸带、通常更空；翻面罚 1.2 ≈
-            # 一档外挪，齐平位干净时永不翻），再沿画线侧整档外挪
+            clear = _SPEC_BREAK_GAP + 0.9   # 离分界线本体的侧向净距
+            # 字位定稿（2026-12-16）：中心对齐线末端再移半个字高——墨迹
+            # 带恒落 [r-cap, r]，正立字（up 沿 sdir 外升）字顶贴线末端、
+            # 翻转字字底（基线）贴线末端，字身不越出直线（用户定稿）。被
+            # 占时先翻到管道另一侧贴管放（对侧无尺寸带通常更空；翻面罚
+            # 1.2），再侧向让位；沿 sdir 外挪（罚 2.5）最末——那一步
+            # 直接越出线末端，只在两侧都脏时兜底
             first = clear + half_len
             flip_reach = _SPEC_BREAK_GAP + half_wid + 0.3   # 翻面贴管距离
             best: tuple[float, Vec2, tuple] | None = None
             for flip in (0.0, 1.0):
                 sdir = _v2_scale(side_dir, -1.0) if flip else side_dir
                 r = flip_reach if flip else reach
-                first_base = _v2_sub(_v2_add(at, _v2_scale(sdir, r)),
-                                     _v2_scale(up, cap))
+                # 中心 = 线末端向管内让半个字高；baseline = 中心 -
+                # cap/2·up（正立/翻转各得字顶/字底贴末端）
+                centre = _v2_add(_v2_add(at, _v2_scale(sdir, r)),
+                                 _v2_scale(sdir, -cap / 2.0))
+                first_base = _v2_sub(centre, _v2_scale(up, cap / 2.0))
+                # 侧向让位方向 = u 去掉 sdir 分量（垂直分界线）：沿管
+                # 位移在 60° 斜交基里带 ±0.5/mm 越线漂移（一侧越出线
+                # 末端、一侧缩进，不对称）；取垂直分量后两枚号恒在线
+                # 末端高度两侧对开（「字不要超出直线」，2026-12-16）
+                dprod = u_axis[0] * sdir[0] + u_axis[1] * sdir[1]
+                flank = _v2_sub(u_axis, _v2_scale(sdir, dprod))
+                fl = _v2_len(flank)
+                flank = (u_axis if fl < 1e-6
+                         else _v2_scale(flank, 1.0 / fl))
                 for along_off in (first, first + 1.5, first + 3.0,
                                   first + 4.5, first + 6.0):
                     for step in (1.0, 2.0, 3.0):
                         base = _v2_add(first_base, _v2_add(
                             _v2_scale(sdir, (step - 1.0) * 3.0),
-                            _v2_scale(u_axis, side * along_off)))
+                            _v2_scale(flank, side * along_off)))
                         box = _text_aabb(_v2_add(base, rot_off),
                                          width, cap, ang)
                         score = (_score(base) + 0.8 * (along_off - first)
-                                 + 1.5 * (step - 1.0) + 1.2 * flip)
+                                 + 2.5 * (step - 1.0) + 1.2 * flip)
                         if canvas.bounds is not None:
                             score += 40.0 * _frame_overshoot(
                                 box, canvas.bounds)[0]
