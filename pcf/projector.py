@@ -171,13 +171,6 @@ class Projector:
         page = (sx * self.scale + self.offset[0], sy * self.scale + self.offset[1])
         if apply_offset:
             off = self.point_offsets.get(p)
-            if off is None and self.point_offsets:
-                # 同一物理点的浮点尾差（landmark 点经中点/插值计算，如
-                # 4866957.617212628 vs 组件端点键 4866957.617）会让精确
-                # 匹配失败、点掉回原投影线——先按 round-3 近似键兜住
-                # （2105-DWC-31016 尺寸端点跨原投影线/链线歪斜实锤）。
-                rk = (round(p[0], 3), round(p[1], 3), round(p[2], 3))
-                off = self.point_offsets.get(rk)
             if off is None and self.offset_nearest and self.point_offsets:
                 # 链式布局：未映射派生点（尺寸盒角点/设备管口/流向箭头/管架等）跟随邻近
                 # 几何；最近两点沿连线按投影比例插值平移，避免管线两端平移量不同时掉线。
