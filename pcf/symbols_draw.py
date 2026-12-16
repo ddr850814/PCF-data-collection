@@ -1788,7 +1788,10 @@ def _draw_gasket_mate_blocks(canvas: _Canvas, proj: Projector,
         for o in doc.real_components():
             if o is comp or o.type.upper() in ("GASKET", "BOLT"):
                 continue
-            d = min(geometry.dist(q.xyz, e3.xyz) for q in o.all_points())
+            opts = o.all_points()
+            if not opts:
+                continue   # 无坐标记录（MESSAGE/坏点行）不参与最近邻匹配
+            d = min(geometry.dist(q.xyz, e3.xyz) for q in opts)
             if mate is None or d < mate_d:
                 mate, mate_d = o, d
         if mate is None or mate_d > tol or mate.is_continuation_copy():
