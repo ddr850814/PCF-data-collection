@@ -2588,7 +2588,12 @@ def _draw_spec_break_marks(
                 plan = (total, sdir, reach, p1, b1, p2, b2)
                 if best_plan is None or total < best_plan[0]:
                     best_plan = plan
-                if s1 < 8.0 and s2 < 8.0:
+                # 主侧"干净"看贴线位（档 0）：滑档罚 0.8/mm 会把碰撞稀释成
+                # <8，该翻不翻（CHS-00001 实锤 CB02 贴线位压尺寸数字 54440
+                # 滑 2 档空开 3mm、对侧实测全干净却没翻）——两号贴线位零
+                # 碰撞零出框（best 即档 0，score==0）才免翻；两侧皆脏回退
+                # 总分低者（滑档避让保底，不会叠字）。
+                if s1 == 0.0 and s2 == 0.0:
                     break          # 主侧干净：不再试对侧（整翻备胎）
             _, sdir, reach, p1, b1, p2, b2 = best_plan
             if reach > _SPEC_BREAK_GAP:

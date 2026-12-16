@@ -365,12 +365,17 @@ class SceneItem:
 
 @dataclass
 class SceneModel:
-    """一页图纸的矢量场景：渲染后台线程产出，GUI 主线程回放。"""
+    """一页图纸的矢量场景：渲染后台线程产出，GUI 主线程回放。
+
+    ``pages``：NTS 多页时为全部页的场景列表（pages[0] 是 self），单页
+    None——GUI 预览按页翻看（所见即 PDF 逐页）。
+    """
 
     page_w_mm: float
     page_h_mm: float
     items: list[SceneItem] = field(default_factory=list)
     ink_bbox_mm: tuple[float, float, float, float] | None = None  # 墨迹范围
+    pages: list["SceneModel"] | None = None
 
     def _grow_ink(self, x0: float, y0: float, x1: float, y1: float) -> None:
         if self.ink_bbox_mm is None:
@@ -1321,17 +1326,51 @@ def render_scene(
     doc: PcfDocument,
     options: RenderOptions | None = None,
 ) -> tuple[SceneModel, RenderResult]:
-    """矢量场景渲染：与 render_pdf 共用同一套布局/绘制管线，仅后端不同。
+    """矢量场景渲染：与 render_pdf 同管线同几何（仅后端不同）。
 
-    返回 (SceneModel, RenderResult)：场景交给 GUI 主线程回放（不落盘、
-    不经 PyMuPDF 栅格化），RenderResult 照常携带焊点页坐标等元数据
-    （pdf_path 为 None）。
+    同源（用户定稿 2026-12-16）：渲染一律不带 preview 标志——BOM 表/
+    项号球标/图框按 PDF 语义全收集（预览所见即所得），BOM 栏/标题栏的
+    图面占位也与 PDF 一致（此前预览独走无占位管线，布局/尺寸链/等级
+    分界侧全与 PDF 不同源，DWC-32011/CHS-00001 实锤）。NTS 模式走
+    _render_pdf_nts（1:1 分页）：多页时返回的 scene 是第 1 页、其
+    ``pages`` 携带全部页供 GUI 翻页；按比例模式仍单页 _render_document
+    （与 render_pdf 的 else 分支同一调用）。
     """
     options = options or RenderOptions()
     page_w, page_h = _PAPERS.get(options.paper.lower(), _PAPERS["tabloid"])
     scene = SceneModel(page_w_mm=page_w, page_h_mm=page_h)
-    result = _render_document(doc, options, _SceneBackend(scene), page_w, page_h)
+    backend = _SceneBackend(scene)
+    opts = replace(options, preview=False)
+    if options.not_to_scale:
+        pager = _ScenePager(backend, page_w, page_h)
+        result = _render_pdf_nts(doc, opts, backend, pager,
+                                 page_w, page_h, None)
+        scenes = pager.pages or [scene]
+        if len(scenes) > 1:
+            scenes[0].pages = scenes
+        return scenes[0], result
+    result = _render_document(doc, opts, backend, page_w, page_h)
     return scene, result
+
+
+class _ScenePager:
+    """NTS 多页收集的 add_page 垫片：每次翻页新建 SceneModel 并重绑 backend。
+
+    _render_pdf_nts 的翻页只调 ``pdf.add_page()``（绘制全走 backend），
+    场景模式传本对象即与 PDF 同管线逐页收集；_SceneBackend 的方法体
+    运行时查 ``self.scene``，重绑即时生效。
+    """
+
+    def __init__(self, backend: _SceneBackend, page_w: float, page_h: float):
+        self._backend = backend
+        self._w = page_w
+        self._h = page_h
+        self.pages: list[SceneModel] = []
+
+    def add_page(self, *args, **kwargs) -> None:
+        page = SceneModel(page_w_mm=self._w, page_h_mm=self._h)
+        self.pages.append(page)
+        self._backend.scene = page
 
 
 def _draw_pipeline_legend(canvas: _Canvas, colors: dict,

@@ -241,11 +241,28 @@ class PcfApp:
         # 焊点编号 JSON 导入/导出已挪进「文件」菜单（低频动作收进菜单，
         # 预览上方不再占一排按钮）
 
+        # NTS 多页翻页栏（同源改造后预览与 PDF 同分页；单页时隐藏）
+        self._page_nav_var = tk.StringVar()
+        self._page_nav = ttkb.Frame(left_frame)
+        ttkb.Button(self._page_nav, text="◀", width=3,
+                    bootstyle=SECONDARY,
+                    command=lambda: self._set_preview_page(
+                        getattr(self, "_preview_page", 0) - 1)
+                    ).pack(side=LEFT)
+        ttkb.Label(self._page_nav, textvariable=self._page_nav_var,
+                   width=10, anchor="center").pack(side=LEFT, padx=6)
+        ttkb.Button(self._page_nav, text="▶", width=3,
+                    bootstyle=SECONDARY,
+                    command=lambda: self._set_preview_page(
+                        getattr(self, "_preview_page", 0) + 1)
+                    ).pack(side=LEFT)
+
         self.preview_canvas = tk.Canvas(left_frame, bg="white", highlightthickness=0)
         self.preview_canvas.pack(fill=BOTH, expand=YES)
         # 预览状态：矢量场景（后台线程产出）+ 视图状态机，见 _show_scene/_draw_scene
         self._preview_scene = None
         self._preview_result = None
+        self._preview_page = 0      # NTS 多页时的当前页（scene.pages 索引）
         self._hover_weld_idx = None   # 悬停焊点的图元索引；None=未悬停
         self._hover_status = None
         self._weld_items = []          # 当前场景中的焊点图元（悬停拾取只查这些）
@@ -880,9 +897,11 @@ class PcfApp:
             # resize 会把已清掉的旧图重放回来
             self._preview_scene = None
             self._preview_result = None
+            self._preview_page = 0
             self._weld_items = []
             self._comp_items = []
             self._hover_title_var.set("")
+            self._update_page_nav()
             if path is not _UNSET:
                 self._preview_path = path
             c.create_text(cw // 2, ch // 2, text=tr("（该管线无图面内容）"),
@@ -890,14 +909,8 @@ class PcfApp:
             return
         self._preview_scene = scene
         self._preview_result = result
-        self._weld_items = [(i, it) for i, it in enumerate(scene.items)
-                            if it.tags and it.tags[0] == "weld"]
-        # 元件/直管图元 + 包围盒（悬停提示按 6px 阈值几何拾取，先过 bbox
-        # 预筛降开销）；渲染端标签后两位是 ITEM-CODE/描述
-        self._comp_items = [
-            (it, bb) for it in scene.items
-            if (bb := self._scene_item_bbox(it)) and
-            it.tags and it.tags[0] in ("component", "pipe")]
+        self._preview_page = 0
+        self._refresh_preview_item_caches()
         self._hover_title_var.set("")
         self._preview_label = label
         if path is not _UNSET:
@@ -905,6 +918,7 @@ class PcfApp:
         # 新图重置视图：回到自动 fit 居中
         self._preview_zoom = None
         self._preview_off = (0.0, 0.0)
+        self._update_page_nav()
         self._draw_scene()
         qtag = tr(" · 象限 {q}（仅预览）").format(q=self._preview_quadrant) \
             if self._preview_quadrant else ""
@@ -935,13 +949,18 @@ class PcfApp:
         scene = getattr(self, "_preview_scene", None)
         if scene is None:
             return
+        # NTS 多页：回放当前页（同源后预览与 PDF 同分页，逐页所见即所得）
+        pages = scene.pages or [scene]
+        idx = min(getattr(self, "_preview_page", 0), len(pages) - 1)
+        self._preview_page = idx
+        page = pages[idx]
         c = self.preview_canvas
         self._clear_weld_hover()
         # 预览无图框：按全部墨迹 bbox 裁剪 + 6mm 外边距（同旧位图版）
-        x0, y0, x1, y1 = scene.ink_bbox_mm or (0.0, 0.0, scene.page_w_mm, scene.page_h_mm)
+        x0, y0, x1, y1 = page.ink_bbox_mm or (0.0, 0.0, page.page_w_mm, page.page_h_mm)
         pad = 6.0
         bx0, by0 = max(0.0, x0 - pad), max(0.0, y0 - pad)
-        bx1, by1 = min(scene.page_w_mm, x1 + pad), min(scene.page_h_mm, y1 + pad)
+        bx1, by1 = min(page.page_w_mm, x1 + pad), min(page.page_h_mm, y1 + pad)
         bw, bh = max(bx1 - bx0, 1e-6), max(by1 - by0, 1e-6)
         cw, ch = max(c.winfo_width(), 80), max(c.winfo_height(), 60)
         # 视图状态：zoom None = 自动 fit；否则 k 为 px/mm 缩放系数
@@ -958,9 +977,9 @@ class PcfApp:
         PY = lambda v: v * k + oy
         if HAS_AA:
             # 抗锯齿路径：矢量层画进 3× 超采样 PIL 图，LANCZOS 降采样贴底
-            self._draw_scene_vectors_pil(c, scene.items, PX, PY, k, cw, ch)
+            self._draw_scene_vectors_pil(c, page.items, PX, PY, k, cw, ch)
         else:
-            for i, item in enumerate(scene.items):
+            for i, item in enumerate(page.items):
                 if item.kind == "text":
                     continue
                 if item.tags and "furniture" in item.tags:
@@ -992,7 +1011,7 @@ class PcfApp:
                         fill=fill, tags=tag)
         # 文字层两路共用：水平文字走 Tk 系统字体（本就抗锯齿）；带矩阵
         # 的（iso 斜切/旋转）在有 PIL 时按 CTM 真变形贴进位图层
-        for i, item in enumerate(scene.items):
+        for i, item in enumerate(page.items):
             if item.kind == "text":
                 if item.tags and "furniture" in item.tags:
                     continue
@@ -1000,8 +1019,52 @@ class PcfApp:
                     continue   # 斜切文字已按 CTM 变形贴进位图层
                 self._draw_scene_text(c, item, PX, PY, k,
                                       ("elem", str(i), "text"))
-        self._draw_preview_furniture(c, scene, cw, ch)
+        self._draw_preview_furniture(c, page, cw, ch)
         self._draw_weld_marks(c, k, ox, oy)
+
+    def _refresh_preview_item_caches(self):
+        """按当前页重建焊点/元件拾取缓存（多页翻页后必须重扫本页 items）"""
+        scene = getattr(self, "_preview_scene", None)
+        if scene is None:
+            self._weld_items = []
+            self._comp_items = []
+            return
+        page = (scene.pages or [scene])[getattr(self, "_preview_page", 0)]
+        self._weld_items = [(i, it) for i, it in enumerate(page.items)
+                            if it.tags and it.tags[0] == "weld"]
+        # 元件/直管图元 + 包围盒（悬停提示按 6px 阈值几何拾取，先过 bbox
+        # 预筛降开销）；渲染端标签后两位是 ITEM-CODE/描述
+        self._comp_items = [
+            (it, bb) for it in page.items
+            if (bb := self._scene_item_bbox(it)) and
+            it.tags and it.tags[0] in ("component", "pipe")]
+
+    def _set_preview_page(self, idx):
+        """NTS 多页翻页：重置视图 fit + 重扫拾取缓存后重画"""
+        scene = getattr(self, "_preview_scene", None)
+        if scene is None or not scene.pages:
+            return
+        idx = max(0, min(idx, len(scene.pages) - 1))
+        if idx == getattr(self, "_preview_page", 0):
+            return
+        self._preview_page = idx
+        self._refresh_preview_item_caches()
+        self._preview_zoom = None     # 换页回到自动 fit
+        self._preview_off = (0.0, 0.0)
+        self._update_page_nav()
+        self._draw_scene()
+
+    def _update_page_nav(self):
+        """翻页栏可见性与文案：多页显示 SHT n/N，单页/无场景隐藏"""
+        scene = getattr(self, "_preview_scene", None)
+        pages = scene.pages if (scene is not None and scene.pages) else None
+        if pages and len(pages) > 1:
+            self._page_nav_var.set(
+                tr("SHT {n} / {t}").format(
+                    n=getattr(self, "_preview_page", 0) + 1, t=len(pages)))
+            self._page_nav.pack(fill=X, pady=(0, 4))
+        else:
+            self._page_nav.pack_forget()
 
     @staticmethod
     def _weld_anchor_px(item, k, ox, oy):
