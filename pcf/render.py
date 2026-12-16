@@ -1326,30 +1326,30 @@ def render_scene(
     doc: PcfDocument,
     options: RenderOptions | None = None,
 ) -> tuple[SceneModel, RenderResult]:
-    """矢量场景渲染：与 render_pdf 同管线同几何（仅后端不同）。
+    """矢量场景渲染：几何与 render_pdf 同源（同管线同分页），内容层轻量。
 
-    同源（用户定稿 2026-12-16）：渲染一律不带 preview 标志——BOM 表/
-    项号球标/图框按 PDF 语义全收集（预览所见即所得），BOM 栏/标题栏的
-    图面占位也与 PDF 一致（此前预览独走无占位管线，布局/尺寸链/等级
-    分界侧全与 PDF 不同源，DWC-32011/CHS-00001 实锤）。NTS 模式走
-    _render_pdf_nts（1:1 分页）：多页时返回的 scene 是第 1 页、其
-    ``pages`` 携带全部页供 GUI 翻页；按比例模式仍单页 _render_document
-    （与 render_pdf 的 else 分支同一调用）。
+    尺寸同源（用户定稿 2026-12-16「只把尺寸同源」）：NTS 模式走同一条
+    _render_pdf_nts 1:1 分页管线——同链式布局、同尺寸链、同等级分界侧、
+    同分页（多页由 _ScenePager 收集，scene=第 1 页、``pages`` 携带全集）；
+    图面占位（BOM 栏 24%/标题栏 16%）不再被 preview 清零——占位即几何，
+    清零会让 fit 布局与 PDF 分叉（同 PCF 预览 22037 vs PDF 21656 实锤）。
+    preview 标志只控制内容层：预览不画 BOM 表/项号球标/图框/标题栏、
+    不构建 BOM/切管数据（轻量纯管线图，fit 墨迹同旧行为）；按比例模式
+    仍单页 _render_document（与 render_pdf 的 else 分支同一调用）。
     """
     options = options or RenderOptions()
     page_w, page_h = _PAPERS.get(options.paper.lower(), _PAPERS["tabloid"])
     scene = SceneModel(page_w_mm=page_w, page_h_mm=page_h)
     backend = _SceneBackend(scene)
-    opts = replace(options, preview=False)
     if options.not_to_scale:
         pager = _ScenePager(backend, page_w, page_h)
-        result = _render_pdf_nts(doc, opts, backend, pager,
+        result = _render_pdf_nts(doc, options, backend, pager,
                                  page_w, page_h, None)
         scenes = pager.pages or [scene]
         if len(scenes) > 1:
             scenes[0].pages = scenes
         return scenes[0], result
-    result = _render_document(doc, opts, backend, page_w, page_h)
+    result = _render_document(doc, options, backend, page_w, page_h)
     return scene, result
 
 
@@ -1417,13 +1417,12 @@ def _render_document(
 
     # ---- layout regions -------------------------------------------------
     border = 6.0
-    # 合并总图（pipeline_colors）：图例栏与 PDF 同位——预览版面与 PDF 一致；
-    # 单线预览（无配色）保持整页图面不变
-    if options.pipeline_colors:
-        bom_w = page_w * 0.24
-    else:
-        bom_w = page_w * 0.24 if (options.show_bom and not options.preview) else 0.0
-    title_h = 0.0 if options.preview else page_h * 0.16
+    # BOM 栏/标题栏占位不再受 preview 清零（用户定稿 2026-12-16「只把尺寸
+    # 同源」）：占位即图面几何——清零会让预览的 fit 布局/尺寸链/等级分界
+    # 侧与 PDF 分叉（同 PCF 预览 22037 vs PDF 21656 实锤）。预览仍不画
+    # 表格/图框本体（绘制层照旧按 preview 跳过），只共享空间占位。
+    bom_w = page_w * 0.24 if (options.show_bom or options.pipeline_colors) else 0.0
+    title_h = page_h * 0.16
     draw_region = (
         border + 2, border + 2,
         page_w - 2 * border - bom_w - 4,
