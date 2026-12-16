@@ -1229,15 +1229,19 @@ class PcfApp:
         except ValueError:              # 位图字体不支持 anchor：按左上角画
             sd.text((pad, pad), item.text, font=font,
                     fill=tuple(item.color) + (255,))
-        # 期望映射：草稿 (sx,sy) → 超采样画布像素。草稿字体已按
-        # pt·25.4/72·k·ss 渲染（=超采样分辨率），方向向量直接用单位
-        # 向量（cx = CTM x 轴 = 基线方向、cy = CTM y 轴 = 文字空间 +y
-        # 即 -(字形上方向)）——再乘 k·ss 会放大 k·ss 倍；只有基线锚点
-        # t 要换算到超采样像素。草稿 (0,0) 是基线左端外扩 pad 的角，扣除。
+        # 草稿 (sx,sy) → 超采样画布像素：方向向量直接用 CTM 单位向量
+        # （cx = 基线方向、cy = 文字空间 +y 即 -(字形上方向)）——草稿
+        # 字体已按 pt·25.4/72·k·ss 渲染（=超采样分辨率），向量再乘
+        # k·ss 会放大 k·ss 倍
         cx = (m[0], m[1])
         cy = (m[2], m[3])
-        t = (PX(bx) * ss - pad * cx[0] - (pad + ascent) * cy[0],
-             PY(by) * ss - pad * cx[1] - (pad + ascent) * cy[1])
+        # 锚点先过 CTM 映到页面毫米（pts[0] 是变换前的局部文字坐标——
+        # 老逐字符分支 m[0]·x+m[2]·y+m[4] 同款），再投超采样像素；
+        # 草稿 (0,0) 是基线左端外扩 pad 的角，扣除 pad/ascent
+        gx = m[0] * bx + m[2] * by + m[4]
+        gy = m[1] * bx + m[3] * by + m[5]
+        t = (PX(gx) * ss - pad * cx[0] - (pad + ascent) * cy[0],
+             PY(gy) * ss - pad * cx[1] - (pad + ascent) * cy[1])
         corners = [(t[0] + sx * cx[0] + sy * cy[0],
                     t[1] + sx * cx[1] + sy * cy[1])
                    for sx in (0, w) for sy in (0, h)]
