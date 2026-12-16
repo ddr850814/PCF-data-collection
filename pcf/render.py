@@ -1794,10 +1794,6 @@ def _render_document(
     # ---- dimensions --------------------------------------------------------
     dimensions: list[Dimension] = []
     if options.show_dimensions:
-        # 尺寸墨迹区间起点：等级分界与尺寸标注同级、互不避让（用户定稿
-        # 2026-12-16）——等级号让位评分须能识别并跳过这段尺寸墨迹
-        dim_seg0 = len(canvas.segments)
-        dim_box0 = len(canvas.label_boxes)
         dimensions = infer_dimensions(doc)
         if options.dims_sidecar:
             sidecar_entries, sidecar_err = load_sidecar(options.dims_sidecar)
@@ -1976,12 +1972,11 @@ def _render_document(
                              DEFAULT_OFFSET_MM,
                              avoid_from=avoid_from, avoid_to=avoid_to)
 
-    # 尺寸墨迹区间（线段/文字框索引范围）：等级分界与尺寸标注同级、
-    # 互不避让（用户定稿 2026-12-16）——等级号让位评分跳过该区间，
-    # 字恒贴分界线（iso_text 自带白底，压上尺寸数字打洞不糊）
-    dim_ink = ((dim_seg0, len(canvas.segments),
-                dim_box0, len(canvas.label_boxes))
-               if options.show_dimensions else None)
+    # 等级分界落笔（优先级 = 尺寸后，用户定稿 2026-12-16「还是改成
+    # 避让尺寸 优先级改到尺寸后」）：分界线长度按尺寸墨迹实测越过尺寸
+    # 带；等级号避让尺寸线/数字（含变径标签前的全部墨迹），被占时沿
+    # 管轴滑档。变径标签/球标在其后，避让等级号墨迹。
+    _draw_spec_break_marks(canvas, spec_break_tasks)
 
     # ---- callouts -----------------------------------------------------------
     # 预览不出 BOM 表/切割表/球标，构建它们是纯浪费：整段短路
@@ -2003,10 +1998,6 @@ def _render_document(
     for tag_anchor, tag_along, tag_text, tag_gap in bore_tags:
         _draw_bore_tag(canvas, projector, tag_anchor, tag_along, tag_text,
                        gap=tag_gap)
-
-    # 等级分界落笔：分界线须越过尺寸线与尺寸文字，长度按此前墨迹实测；
-    # 等级号沿管轴贴在分界线两侧并避让这些墨迹。必须在尺寸/变径标签之后。
-    _draw_spec_break_marks(canvas, spec_break_tasks, dim_ink)
 
     callouts: list[Callout] = []
     if options.show_bom and not options.preview:

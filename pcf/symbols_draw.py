@@ -2452,15 +2452,15 @@ def _ink_reach(canvas: _Canvas, at: Vec2, u: Vec2, direction: Vec2) -> float:
 
 def _place_spec_number(canvas: _Canvas, at: Vec2, u_in: Vec2, sdir: Vec2,
                        reach: float, text: str, side: float,
-                       extra_boxes: tuple,
-                       dim_ink: tuple | None = None) -> tuple[float, Vec2, tuple]:
+                       extra_boxes: tuple) -> tuple[float, Vec2, tuple]:
     """一枚等级号在指定侧的干跑放置：返回 (罚分, 基线点, 墨迹框)。
 
     字位（用户定稿 2026-12-16 终版「两组字离主管距离要一样」）：两枚
     号沿线末端**沿管轴上下对开**——近端各贴 tip（沿管净距 eps），两枚
     与 tip 同横向位、离主管等距（原垂直于线的错开带 0.5 水平分量，
     一侧离管近一侧远）。上号条顶沿线方向探出线末端 ~w/4（60° 斜交
-    固有，用户选项确认接受）；被占时沿管轴滑档避让其它墨迹。
+    固有，用户选项确认接受）；被占时沿管轴滑档避让（含尺寸墨迹——
+    优先级 = 尺寸后，用户定稿 2026-12-16「还是改成避让尺寸」）。
     ``extra_boxes``：第二枚号干跑时避让第一枚号的假想墨迹框。
     """
     from .render import _set_font_for
@@ -2486,27 +2486,14 @@ def _place_spec_number(canvas: _Canvas, at: Vec2, u_in: Vec2, sdir: Vec2,
     def _score(base: Vec2) -> float:
         centre = _v2_add(base, rot_off)
         s = 0.0
-        # 尺寸墨迹区间跳过：等级分界与尺寸标注同级、互不避让（用户
-        # 定稿 2026-12-16）——线侧齐平位被尺寸链占住时不再滑档，字恒
-        # 贴线（iso_text 自带白底，压上尺寸数字打洞但不糊）
-        seg_lo, seg_hi, box_lo, box_hi = (dim_ink if dim_ink
-                                          else (-1, -1, -1, -1))
-        for i, (p, q) in enumerate(canvas.segments):
-            if seg_lo <= i < seg_hi:
-                continue
+        for p, q in canvas.segments:
             if _seg_hits_obb(p, q, centre, u_read, half_len, half_wid):
                 s += 8.0
         for p, q in canvas.dashed_segments:
             if _seg_hits_obb(p, q, centre, u_read, half_len, half_wid):
                 s += 25.0
         box = _box_of(base)
-        for i, lb in enumerate(canvas.label_boxes):
-            if box_lo <= i < box_hi:
-                continue
-            if (box[0] < lb[0] + lb[2] and lb[0] < box[0] + box[2]
-                    and box[1] < lb[1] + lb[3] and lb[1] < box[1] + box[3]):
-                s += 30.0
-        for lb in extra_boxes:
+        for lb in (*canvas.label_boxes, *extra_boxes):
             if (box[0] < lb[0] + lb[2] and lb[0] < box[0] + box[2]
                     and box[1] < lb[1] + lb[3] and lb[1] < box[1] + box[3]):
                 s += 30.0
@@ -2539,8 +2526,7 @@ def _place_spec_number(canvas: _Canvas, at: Vec2, u_in: Vec2, sdir: Vec2,
 
 def _draw_spec_break_marks(
         canvas: _Canvas,
-        tasks: list[tuple[Vec2, Vec2, Vec2, str, str]],
-        dim_ink: tuple | None = None) -> None:
+        tasks: list[tuple[Vec2, Vec2, Vec2, str, str]]) -> None:
     """画等级分界：整侧择位（线+两枚号一起，允许整体翻面）+ 落笔。
 
     侧选择（用户定稿 2026-12-16「允许翻转是整个翻转」）：主侧 = 尺寸
@@ -2590,11 +2576,9 @@ def _draw_spec_break_marks(
                     if tmax != math.inf:
                         reach = min(reach, max(tmax, _SPEC_BREAK_GAP))
                 s1, p1, b1 = _place_spec_number(
-                    canvas, at, u, sdir, reach, spec_pos, 1.0, (),
-                    dim_ink)
+                    canvas, at, u, sdir, reach, spec_pos, 1.0, ())
                 s2, p2, b2 = _place_spec_number(
-                    canvas, at, u, sdir, reach, spec_neg, -1.0, (b1,),
-                    dim_ink)
+                    canvas, at, u, sdir, reach, spec_neg, -1.0, (b1,))
                 total = s1 + s2
                 plan = (total, sdir, reach, p1, b1, p2, b2)
                 if best_plan is None or total < best_plan[0]:
