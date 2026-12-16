@@ -2509,11 +2509,16 @@ def _place_spec_number(canvas: _Canvas, at: Vec2, u_in: Vec2, sdir: Vec2,
     flank = _v2_sub(u_axis, _v2_scale(sdir, dprod))
     fl = _v2_len(flank)
     flank = u_axis if fl < 1e-6 else _v2_scale(flank, 1.0 / fl)
-    clear = _SPEC_BREAK_GAP + 0.9     # 离分界线本体的侧向净距
-    first = clear + half_len
+    # 贴线（用户定稿 2026-12-16）：字与线不空开——墨迹最近边贴住线
+    # 描边外缘（线半宽 + 0.1 白缝防抗锯齿粘连），不留侧向净距
+    first = (_SPEC_BREAK_LINE_W / 2.0 + 0.1) + (width / 2.0) * abs(
+        along[0] * flank[0] + along[1] * flank[1])
     best: tuple[float, Vec2, tuple] | None = None
+    # 首档贴线后阶梯整体内收，补三档保住远端逃逸位（净距 1.7mm 时代
+    # 最远 6+5.7≈11.7mm，拥挤处靠它躲开尺寸链）
     for along_off in (first, first + 1.5, first + 3.0, first + 4.5,
-                      first + 6.0):
+                      first + 6.0, first + 7.5, first + 9.0,
+                      first + 10.5):
         base = _v2_add(first_base, _v2_scale(flank, side * along_off))
         box = _box_of(base)
         score = _score(base) + 0.8 * (along_off - first)
