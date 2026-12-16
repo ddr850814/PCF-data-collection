@@ -2372,8 +2372,13 @@ def _draw_spec_breaks(proj: Projector,
         u = _v2_norm(_v2_sub(pp, pn))
         if u == (0.0, 0.0):
             continue
-        # 跨向取世界轴的投影（等轴测平面上垂直管轴，同法兰杠规则）
-        tasks.append((at, u, _iso_cross_dir(proj, u), spec_pos, spec_neg))
+        # 跨向与符号库法兰杠同规则（_across_v：管轴分量最小的世界轴投影，
+        # 水平管给 60/120° 斜置）——分界线要与断口两侧符号法兰杠平行
+        # （DWC-32011 实锤 _iso_cross_dir 给页面竖直、与符号杠差 60°）；
+        # 查不到合格跨向时回退法兰杠规则。
+        run3 = (pos3[0] - neg3[0], pos3[1] - neg3[1], pos3[2] - neg3[2])
+        across = _across_v(proj, run3, anchor3, u) or _iso_cross_dir(proj, u)
+        tasks.append((at, u, across, spec_pos, spec_neg))
     return tasks
 
 
