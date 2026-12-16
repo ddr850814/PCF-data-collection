@@ -437,16 +437,19 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                     _chain_qa.append(
                         f"QA chord: far={far} frm={s} "
                         f"gap={_v2_len(gapv):.2f}")
-        elif cls == "INSTRUMENT" and comp.centre_points \
-                and len(comp.end_points) >= 2 \
-                and _centre_off_line(comp) > 1.0:
-            # 角式仪表（真拐点件，中心离 EP 连线 >1mm——与绘制端折返画法
-            # 同一几何判定；INSTRUMENT-ANGLE 是语料现有形态，未来 RA**/
-            # C3**/H3** 类拐点件同覆盖）：按拐点摆位（同 ELBOW corner 口
-            # 径）——若按双端对角线摆位，绘制端折返画法的拐点几
-            # 何与链式系形状不同：不 POP 则腿向错、POP 则下游管失位，两轮
-            # 返工（PL-22241 CA** 立管画水平/符号脱开实锤）。拐点摆位让
-            # 符号两腿与上下游管同在链式系，绘制直接用链式位。
+        elif comp.centre_points and len(comp.end_points) >= 2 \
+                and _centre_off_line(comp) > 1.0 \
+                and cls not in ("ELBOW", "TEE", "SUPPORT",
+                                "OLET", "REDUCER", "MULTIPORT"):
+            # 真拐点件按拐点摆位（同 ELBOW corner 口径）——纯几何门，类别
+            # 无关（用户定稿「拐点是端口镜像，与仪表没有本质关系」：角式
+            # 仪表 RA**、角阀 AV** 同覆盖）。排除表是语义保护不是类别定义：
+            # ELBOW/TEE 拐点数学有专属分支（本分支在其前，不挡会被吞）；
+            # SUPPORT 底座/OLET 宿管贴附点/REDUCER 偏心中面/MULTIPORT 集
+            # 合管的中心点不是流道拐点。若按双端对角线摆位，绘制端按腿盖
+            # 章的拐点几何与链式系形状不同：不 POP 则腿向错、POP 则下游
+            # 管失位，两轮返工（PL-22241 CA** 立管画水平/符号脱开实锤）。
+            # 拐点摆位让符号两腿与上下游管同在链式系，绘制直接用链式位。
             c3 = comp.centre_points[0].xyz
             # 拐点沿真实入口腿向（s→中心的世界投影）摆——同 ELBOW 口径：
             # 拐点本质是端口镜像（两端口各沿自身腿向等距汇于拐点），入口
@@ -457,7 +460,7 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
             corner = _v2_add(p_in, _v2_scale(din_real, _SCHEMATIC_LEG_MM))
             if not _write(idx, c3, corner, s):
                 _chain_debug.append(
-                    f"INSTR-ANGLE centre occupied: idx={idx} "
+                    f"CORNER centre occupied: idx={idx} "
                     f"existing={pos[c3]} corner={corner}")
             far = max((c for c in others if c != c3),
                       key=lambda c: geometry.dist(c3, c), default=None)
@@ -1011,12 +1014,16 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                    if f is not None else (1.0, 0.0))
         # 拐点件起步：行进方向取 s→中心（s→f 是弦线，方向错）；微斜吸附
         # （真斜腿回弦）。拐点本质是端口镜像——两端口各沿自身腿向等距汇
-        # 于拐点，与组件类别无关：凡带真拐点（中心离 EP 连线 >1mm）的
-        # 种子件（弯头/三通/角式拐点仪表）都取入口端口→中心的真实腿向。
+        # 于拐点，与组件类别无关（用户定稿）：弯头/三通无条件；其余凡真
+        # 拐点（中心离 EP 连线 >1mm）——角式仪表 RA**、角阀 AV** 同覆盖；
+        # 排除表同摆位分支：中心点语义不是流道拐点的类别（SUPPORT 底座/
+        # OLET 宿管贴附点/REDUCER 偏心中面/MULTIPORT 集合管）。
         cls0 = classify(comp.type, comp.skey)
         if comp.centre_points and (
                 cls0 in ("ELBOW", "TEE")
-                or (cls0 == "INSTRUMENT" and _centre_off_line(comp) > 1.0)):
+                or (_centre_off_line(comp) > 1.0
+                    and cls0 not in ("SUPPORT", "OLET", "REDUCER",
+                                     "MULTIPORT"))):
             din = (_sym_dir(s, comp.centre_points[0].xyz)
                    or _pdir(s, comp.centre_points[0].xyz)) or din
         if din is None:

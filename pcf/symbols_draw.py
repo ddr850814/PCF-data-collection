@@ -1042,11 +1042,16 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                 if _v2_len(_v2_sub(pb, pa)) > 1e-9:
                     ecc_dir = _v2_sub(pb, pa)
         op_kw = {}
-        # 角式仪表件（带 CENTRE-POINT 的 INSTRUMENT）柄锚拐点。柄的存在性
-        # 统一按两个客观信号：skey 有柄配对（_OP_PAIRS）且 PCF 给了
-        # SPINDLE-DIRECTION 字段——缺字段不画柄、不回退默认方向，普通阀
-        # 与直通型仪表同规则。
-        angle_inst = cls in ("INSTRUMENT", "MISC") and bool(cps) and len(eps) >= 2
+        # 角式拐点件（任意类别带 CENTRE-POINT：角式仪表 RA**、角阀 AV**
+        # 同覆盖——纯几何，与记录类型无关，用户定稿「拐点是端口镜像」）
+        # 柄锚拐点；排除表同 chain_layout 摆位分支（ELBOW/TEE 拐点数学有
+        # 专属几何、SUPPORT 底座/OLET 宿管贴附点/REDUCER 偏心中面/
+        # MULTIPORT 集合管的中心点不是流道拐点）。柄的存在性统一按两个
+        # 客观信号：skey 有柄配对（_OP_PAIRS）且 PCF 给了 SPINDLE-DIRECTION
+        # 字段——缺字段不画柄、不回退默认方向，普通阀与直通型仪表同规则。
+        angle_inst = bool(cps) and len(eps) >= 2 \
+            and cls not in ("ELBOW", "TEE", "SUPPORT",
+                            "OLET", "REDUCER", "MULTIPORT")
         if cls == "VALVE" or angle_inst:
             # 阀柄：映射表查柄 skey，SPINDLE-DIRECTION 投影成页面方向。第二线
             # （手轮横杆）取轮盘平面内"管轴"的投影——阀杆垂直于管线，管轴天然
@@ -1134,26 +1139,26 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
             _mir = 1 if (_fam.startswith("CK")
                          or _fam.startswith("VTM")) else None
         flip_x = _mir == 1 and (comp.get("FLOW") or "").strip() == "2"
-        # 角式仪表件按腿盖章（RA** 两三角、C3** 三三角、H3** 两三角——符号
-        # 库只定义一个三角：底边中点=START 连接点、锥顶=收笔点）。每条腿
-        # （END-POINT→CENTRE）盖一次：START 锚腿端管线接点、锥顶拉到
-        # CENTRE 拐点，N 条腿 N 个三角角对角顶在拐点、底边中点分别落在
-        # 管线上；阀柄只盖一次，锚在拐点。查不到符号仍走下方直通单画+
+        # 角式拐点件按腿盖章（RA** 两三角、C3** 三三角、H3**/AV** 两三角
+        # ——符号库只定义一个三角：底边中点=START 连接点、锥顶=收笔点）。
+        # 每条腿（END-POINT→CENTRE）盖一次：START 锚腿端管线接点、锥顶拉
+        # 到 CENTRE 拐点，N 条腿 N 个三角角对角顶在拐点、底边中点分别落
+        # 在管线上；柄只盖一次，锚在拐点。查不到符号仍走下方直通单画+
         # 手绘回退。
         if angle_inst:
             from .asc_symbols import find_symbol_full as _fsf
             # flanged end（mirror==3）权威门 + 中心点离线几何门双保险：
-            # 直通型仪表（SV**/II** 等，中心点恰在 EP 连线上）不是拐点式
+            # 直通件（SV**/II** 等，中心点恰在 EP 连线上）不是拐点式
             # 件——回落常规 2pt 直通画法，端面消化/尺寸配档不动；只有
             # mirror 表标 3（或库缺该符号回退几何判定）且中心点离线
-            # （真拐点，如 RA** 折返双三角）才按腿盖章。
+            # （真拐点，RA** 仪表折返双三角、角阀 AV** 同）才按腿盖章。
             corner3 = comp.centre_points[0].xyz
             if (_mir is None or _mir == 3) \
                     and _centre_off_line(corner3, ep3[0].xyz, ep3[1].xyz) > 1.0 \
                     and _fsf(comp.skey or ""):
                 # 折返画法随腿伸缩（pin_exit），腿端/拐点直接取链式位——
-                # 角式仪表在链式按拐点摆位（chain_layout INSTR-ANGLE 分支，
-                # 同 ELBOW corner 口径），两腿与上下游管同系，无需回退近似。
+                # 拐点件在链式按拐点摆位（chain_layout 拐点摆位分支，同
+                # ELBOW corner 口径），两腿与上下游管同系，无需回退近似。
                 # 历史：这里曾用 point_offsets.pop 回退位画腿——POP 清的是
                 # 整个键（链式 delta 同 dict），下游管/焊失位走最近点回退
                 # 乱画（PL-22241 CA** 立管被画成水平实锤）；链式拐点摆位
