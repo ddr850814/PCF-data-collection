@@ -448,7 +448,13 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
             # 返工（PL-22241 CA** 立管画水平/符号脱开实锤）。拐点摆位让
             # 符号两腿与上下游管同在链式系，绘制直接用链式位。
             c3 = comp.centre_points[0].xyz
-            corner = _v2_add(p_in, _v2_scale(din, _SCHEMATIC_LEG_MM))
+            # 拐点沿真实入口腿向（s→中心的世界投影）摆——同 ELBOW 口径：
+            # 拐点本质是端口镜像（两端口各沿自身腿向等距汇于拐点），入口
+            # 腿向只取决于 s→中心的世界几何，不信上游/起步传来的 din
+            # （种子起步方向曾是相距最远两点对的弦线，PSV-16071 EP1 腿
+            # 被对角弦带成 58.6° 实锤）。
+            din_real = _sym_dir(s, c3) or _pdir(s, c3) or din
+            corner = _v2_add(p_in, _v2_scale(din_real, _SCHEMATIC_LEG_MM))
             if not _write(idx, c3, corner, s):
                 _chain_debug.append(
                     f"INSTR-ANGLE centre occupied: idx={idx} "
@@ -1003,10 +1009,14 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
             # 同上：微斜吸附起步，真斜回弦
             din = (_sym_dir(s, f) or _pdir(s, f)
                    if f is not None else (1.0, 0.0))
-        # 弯头/三通起步：行进方向取 s→中心（s→f 是弦线，方向错）；微斜
-        # 吸附（真斜腿回弦）
-        if comp.centre_points and classify(comp.type, comp.skey) in (
-                "ELBOW", "TEE"):
+        # 拐点件起步：行进方向取 s→中心（s→f 是弦线，方向错）；微斜吸附
+        # （真斜腿回弦）。拐点本质是端口镜像——两端口各沿自身腿向等距汇
+        # 于拐点，与组件类别无关：凡带真拐点（中心离 EP 连线 >1mm）的
+        # 种子件（弯头/三通/角式拐点仪表）都取入口端口→中心的真实腿向。
+        cls0 = classify(comp.type, comp.skey)
+        if comp.centre_points and (
+                cls0 in ("ELBOW", "TEE")
+                or (cls0 == "INSTRUMENT" and _centre_off_line(comp) > 1.0)):
             din = (_sym_dir(s, comp.centre_points[0].xyz)
                    or _pdir(s, comp.centre_points[0].xyz)) or din
         if din is None:
