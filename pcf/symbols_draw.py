@@ -2450,178 +2450,154 @@ def _ink_reach(canvas: _Canvas, at: Vec2, u: Vec2, direction: Vec2) -> float:
     return max(reach, 0.0)
 
 
+def _place_spec_number(canvas: _Canvas, at: Vec2, u_in: Vec2, sdir: Vec2,
+                       reach: float, text: str, side: float,
+                       extra_boxes: tuple) -> tuple[float, Vec2, tuple]:
+    """一枚等级号在指定侧的干跑放置：返回 (罚分, 基线点, 墨迹框)。
+
+    字位（用户定稿 2026-12-16「中心对齐后再移动半个字高」+「字不要
+    超出直线」）：中心 = 线末端向管内让 span_half——半个字高，再加
+    斜交对角半幅（字串沿管轴斜排，sdir 投影天然多 w/2·|along·sdir|，
+    只让半个字高仍会越出线末端 ~w/4）；墨迹带恒落
+    [reach-2·span, reach]，正立字（up 沿 sdir 外升）字顶贴线末端、
+    翻转字字底（基线）贴末端，永不越出直线。让位只沿垂直分界线方向
+    滑（沿管位移在 60° 斜交基里带 ±0.5/mm 的越线漂移）。
+    ``extra_boxes``：第二枚号干跑时避让第一枚号的假想墨迹框。
+    """
+    from .render import _set_font_for
+    u_axis = u_in                     # 指向 pos3 侧（定文字去哪边）
+    # 平面帧：基线沿管轴、字高沿跨向——与尺寸数字同一套帧
+    along, up = _iso_text_frame(u_in, sdir)
+    u_read = along
+    ang = math.degrees(math.atan2(-u_read[1], u_read[0]))
+    # 测宽必须先按同一字号设好字体：get_string_width 按后端当前字体
+    # 度量，不先设拿到的是上次绘制残留的字宽
+    _set_font_for(canvas.pdf, text, _SPEC_BREAK_FONT)
+    width = canvas.pdf.get_string_width(text)
+    cap = _cap_height_mm(_SPEC_BREAK_FONT)
+    half_len = width / 2.0 + 0.6
+    half_wid = cap / 2.0 + 0.6
+    rot_off = _v2_scale(up, cap / 2.0)   # 墨迹中心 = 基线点 + cap/2·up
+
+    def _box_of(base: Vec2) -> tuple:
+        centre = _v2_add(base, rot_off)
+        bx, by, bw, bh = _text_aabb(centre, width, cap, ang)
+        return (bx - 0.4, by - 0.4, bw + 0.8, bh + 0.8)
+
+    def _score(base: Vec2) -> float:
+        centre = _v2_add(base, rot_off)
+        s = 0.0
+        for p, q in canvas.segments:
+            if _seg_hits_obb(p, q, centre, u_read, half_len, half_wid):
+                s += 8.0
+        for p, q in canvas.dashed_segments:
+            if _seg_hits_obb(p, q, centre, u_read, half_len, half_wid):
+                s += 25.0
+        box = _box_of(base)
+        for lb in (*canvas.label_boxes, *extra_boxes):
+            if (box[0] < lb[0] + lb[2] and lb[0] < box[0] + box[2]
+                    and box[1] < lb[1] + lb[3] and lb[1] < box[1] + box[3]):
+                s += 30.0
+        return s
+
+    span_half = (width / 2.0) * abs(along[0] * sdir[0] + along[1] * sdir[1]) \
+        + cap / 2.0
+    centre = _v2_add(at, _v2_scale(sdir, reach - span_half))
+    first_base = _v2_sub(centre, _v2_scale(up, cap / 2.0))
+    # 侧向让位方向 = u 去掉 sdir 分量（垂直分界线）
+    dprod = u_axis[0] * sdir[0] + u_axis[1] * sdir[1]
+    flank = _v2_sub(u_axis, _v2_scale(sdir, dprod))
+    fl = _v2_len(flank)
+    flank = u_axis if fl < 1e-6 else _v2_scale(flank, 1.0 / fl)
+    clear = _SPEC_BREAK_GAP + 0.9     # 离分界线本体的侧向净距
+    first = clear + half_len
+    best: tuple[float, Vec2, tuple] | None = None
+    for along_off in (first, first + 1.5, first + 3.0, first + 4.5,
+                      first + 6.0):
+        base = _v2_add(first_base, _v2_scale(flank, side * along_off))
+        box = _box_of(base)
+        score = _score(base) + 0.8 * (along_off - first)
+        if canvas.bounds is not None:
+            score += 40.0 * _frame_overshoot(box, canvas.bounds)[0]
+        if best is None or score < best[0]:
+            best = (score, base, box)
+    assert best is not None
+    return best
+
+
 def _draw_spec_break_marks(
         canvas: _Canvas,
         tasks: list[tuple[Vec2, Vec2, Vec2, str, str]]) -> None:
-    """画等级分界：尺寸标注侧的单条长分界线 + 两侧等级号。
+    """画等级分界：整侧择位（线+两枚号一起，允许整体翻面）+ 落笔。
 
-    只在尺寸线/尺寸文字所在的一侧画线（``_ink_reach`` 两侧量测，取伸出量
-    大的一侧；两侧都无尺寸墨迹时退到上侧，不满屏乱画对侧线）。线自管壁
-    起笔留缺口，垂直管轴向外，末端实测越过尺寸线与尺寸文字（``_ink_reach``
-    + ``_SPEC_BREAK_CLEAR``，兜 ``_SPEC_BREAK_MIN``、钳 ``_SPEC_BREAK_MAX``、
-    不出图框）。等级号跟到线外侧：横向站位以线末端为基线，
-    沿管轴仍分属分界线两侧（各贴自己那一侧，``_draw_spec_break_text``
-    落笔）。
+    侧选择（用户定稿 2026-12-16「允许翻转是整个翻转」）：主侧 = 尺寸
+    墨迹侧（``_ink_reach`` 两侧量测取大者，两侧皆空退上侧）；两枚号在
+    主侧干跑放置均干净（罚分 < 8，无墨迹碰撞）就用主侧，否则**线连
+    同两枚号整体翻到对侧重试**——不是把单枚号翻过去（单号孤悬管线
+    对侧读作断线残件，用户否决）；两侧都脏取总分低者。线只画选定侧
+    一条（另一侧不画，2026-12-15 定稿），自管壁起笔留缺口、垂直管轴、
+    末端实测越过尺寸带（``_ink_reach`` + ``_SPEC_BREAK_CLEAR``，兜
+    ``_SPEC_BREAK_MIN``、钳 ``_SPEC_BREAK_MAX``、图框钳位）。数字字位
+    见 ``_place_spec_number``：沿垂直线方向滑让位、永不越出线末端。
 
-    必须在尺寸与变径标签之后调用：线长要按当时的墨迹实测，等级号也要
+    必须在尺寸与变径标签之后调用：线长按当时的墨迹实测，等级号也要
     避让它们（早调用 segments 里还没有这些墨迹，实测文字会压字）。
     """
     if not tasks:
         return
-    flat: list[tuple[Vec2, Vec2, Vec2, str, float]] = []
+    from .render import _set_font_for
     with canvas.tagged("spec-break"):
         for at, u, across, spec_pos, spec_neg in tasks:
             back = _v2_scale(across, -1.0)
-            # 只画尺寸侧：取两侧量测较大的一侧；两侧皆空（量测=0）时退到
-            # 上侧（页面 y 负）。另一侧不留线，避免与对侧符号/球标混读。
             reach_pos = _ink_reach(canvas, at, u, across)
             reach_neg = _ink_reach(canvas, at, u, back)
             if reach_pos == 0.0 and reach_neg == 0.0:
-                side = across if across[1] < 0 else back
-                reach = 0.0
+                primary = across if across[1] < 0 else back
             elif reach_pos >= reach_neg:
-                side, reach = across, reach_pos
+                primary = across
             else:
-                side, reach = back, reach_neg
-            reach = min(max(_SPEC_BREAK_MIN, reach + _SPEC_BREAK_CLEAR),
-                        _SPEC_BREAK_MAX)
-            if canvas.bounds is not None:
-                bx, by, bw, bh = canvas.bounds
-                tmax = math.inf
-                if side[0] > 0:
-                    tmax = min(tmax, (bx + bw - at[0]) / side[0])
-                elif side[0] < 0:
-                    tmax = min(tmax, (bx - at[0]) / side[0])
-                if side[1] > 0:
-                    tmax = min(tmax, (by + bh - at[1]) / side[1])
-                elif side[1] < 0:
-                    tmax = min(tmax, (by - at[1]) / side[1])
-                if tmax != math.inf:
-                    reach = min(reach, max(tmax, _SPEC_BREAK_GAP))
+                primary = back
+            best_plan: tuple | None = None
+            for sdir in (primary, _v2_scale(primary, -1.0)):
+                reach = min(max(_SPEC_BREAK_MIN,
+                                _ink_reach(canvas, at, u, sdir)
+                                + _SPEC_BREAK_CLEAR),
+                            _SPEC_BREAK_MAX)
+                if canvas.bounds is not None:
+                    bx, by, bw, bh = canvas.bounds
+                    tmax = math.inf
+                    if sdir[0] > 0:
+                        tmax = min(tmax, (bx + bw - at[0]) / sdir[0])
+                    elif sdir[0] < 0:
+                        tmax = min(tmax, (bx - at[0]) / sdir[0])
+                    if sdir[1] > 0:
+                        tmax = min(tmax, (by + bh - at[1]) / sdir[1])
+                    elif sdir[1] < 0:
+                        tmax = min(tmax, (by - at[1]) / sdir[1])
+                    if tmax != math.inf:
+                        reach = min(reach, max(tmax, _SPEC_BREAK_GAP))
+                s1, p1, b1 = _place_spec_number(
+                    canvas, at, u, sdir, reach, spec_pos, 1.0, ())
+                s2, p2, b2 = _place_spec_number(
+                    canvas, at, u, sdir, reach, spec_neg, -1.0, (b1,))
+                total = s1 + s2
+                plan = (total, sdir, reach, p1, b1, p2, b2)
+                if best_plan is None or total < best_plan[0]:
+                    best_plan = plan
+                if s1 < 8.0 and s2 < 8.0:
+                    break          # 主侧干净：不再试对侧（整翻备胎）
+            _, sdir, reach, p1, b1, p2, b2 = best_plan
             if reach > _SPEC_BREAK_GAP:
-                canvas.line(_v2_add(at, _v2_scale(side, _SPEC_BREAK_GAP)),
-                            _v2_add(at, _v2_scale(side, reach)),
+                canvas.line(_v2_add(at, _v2_scale(sdir, _SPEC_BREAK_GAP)),
+                            _v2_add(at, _v2_scale(sdir, reach)),
                             width=_SPEC_BREAK_LINE_W)
-            # 任务携带实际线长（reach），文字基线按线末端起排
-            flat.append((at, u, side, reach, spec_pos, 1.0))
-            flat.append((at, u, side, reach, spec_neg, -1.0))
-    _draw_spec_break_text(canvas, flat)
-
-
-def _draw_spec_break_text(canvas: _Canvas,
-                          tasks: list[tuple[Vec2, Vec2, Vec2, float, str, float]]) -> None:
-    """等级分界文字：站在分界线末端，与尺寸字同平面同角度。
-
-    用 ``iso_text`` 平面剪切（基线沿管轴、字高沿跨向），与尺寸数字同一
-    套帧、同读法——纯页面旋转字读作贴片，与尺寸字面角度不一致（用户
-    定稿 2026-12-15）。字顶对齐线末端：baseline = 线末端 - cap·up，墨迹
-    顶边恰落在线末端高度（2026-12-16：原先文字悬在线末端外 1-3mm，读
-    作漂浮）。齐平位被管子/尺寸墨迹占住时翻到管道另一侧贴管放（同日
-    定稿，翻面罚≈一档外挪；对侧无尺寸带、通常更空）。up 指向哪侧由
-    读序/非镜像唯一决定、不强制——不照搬坡度标签「字底永远朝主管」。
-
-    ``tasks`` 的第三元是已选定的画线侧方向（单位向量），第四元是实际
-    线长（mm）。沿管轴仍分属两侧（各贴自己那一侧），不写「A→B」整串。
-
-    必须在尺寸与变径标签之后调用：那时 ``segments`` 里才有它们的墨迹，
-    就地评分才看得见（早调用会压字）。
-    """
-    if not tasks:
-        return
-    # 延迟导入：render 在模块加载期就 import 本模块，运行期再取不循环。
-    from .render import _set_font_for
-
-    with canvas.tagged("spec-break"):
-        for at, u_in, side_dir, reach, text, side in tasks:
-            u_axis = u_in        # 指向 pos3 侧（翻转前，定文字去哪边）
-            # 平面帧：基线沿管轴、字高沿跨向——与尺寸数字同一套帧
-            # （_iso_text_frame 按读序+非镜像唯一取向）。up 指向哪侧不
-            # 强制：等级号允许翻到管道另一侧（用户定稿 2026-12-16），
-            # 不照搬坡度标签「字底永远朝主管」的强制翻面。
-            along, up = _iso_text_frame(u_in, side_dir)
-            u_read = along        # 正读方向（评分 OBB 的轴按此取向）
-            ang = math.degrees(math.atan2(-u_read[1], u_read[0]))
-            # 测宽必须先按同一字号设好字体：get_string_width 按后端当前
-            # 字体度量，不先设拿到的是上次绘制残留的字宽
-            _set_font_for(canvas.pdf, text, _SPEC_BREAK_FONT)
-            width = canvas.pdf.get_string_width(text)
-            cap = _cap_height_mm(_SPEC_BREAK_FONT)
-            half_len = width / 2.0 + 0.6
-            half_wid = cap / 2.0 + 0.6
-            # 墨迹中心 = 基线点 + cap/2·up（字沿 up 升）
-            rot_off = _v2_scale(up, cap / 2.0)
-
-            def _score(base: Vec2) -> float:
-                centre = _v2_add(base, rot_off)
-                s = 0.0
-                for p, q in canvas.segments:
-                    if _seg_hits_obb(p, q, centre, u_read, half_len, half_wid):
-                        s += 8.0
-                for p, q in canvas.dashed_segments:
-                    if _seg_hits_obb(p, q, centre, u_read, half_len, half_wid):
-                        s += 25.0
-                bx, by, bw, bh = _text_aabb(centre, width, cap, ang)
-                box = (bx - 0.4, by - 0.4, bw + 0.8, bh + 0.8)
-                for lb in canvas.label_boxes:
-                    if (box[0] < lb[0] + lb[2] and lb[0] < box[0] + box[2]
-                            and box[1] < lb[1] + lb[3] and lb[1] < box[1] + box[3]):
-                        s += 30.0
-                return s
-
-            clear = _SPEC_BREAK_GAP + 0.9   # 离分界线本体的侧向净距
-            # 字位定稿（2026-12-16）：中心对齐线末端再移半个字高——墨迹
-            # 带恒落 [r-cap, r]，正立字（up 沿 sdir 外升）字顶贴线末端、
-            # 翻转字字底（基线）贴线末端，字身不越出直线（用户定稿）。被
-            # 占时先翻到管道另一侧贴管放（对侧无尺寸带通常更空；翻面罚
-            # 1.2），再侧向让位；沿 sdir 外挪（罚 2.5）最末——那一步
-            # 直接越出线末端，只在两侧都脏时兜底
-            first = clear + half_len
-            flip_reach = _SPEC_BREAK_GAP + half_wid + 0.3   # 翻面贴管距离
-            best: tuple[float, Vec2, tuple] | None = None
-            for flip in (0.0, 1.0):
-                sdir = _v2_scale(side_dir, -1.0) if flip else side_dir
-                r = flip_reach if flip else reach
-                # 中心 = 线末端向管内让半个字高；baseline = 中心 -
-                # cap/2·up（正立/翻转各得字顶/字底贴末端）
-                centre = _v2_add(_v2_add(at, _v2_scale(sdir, r)),
-                                 _v2_scale(sdir, -cap / 2.0))
-                first_base = _v2_sub(centre, _v2_scale(up, cap / 2.0))
-                # 侧向让位方向 = u 去掉 sdir 分量（垂直分界线）：沿管
-                # 位移在 60° 斜交基里带 ±0.5/mm 越线漂移（一侧越出线
-                # 末端、一侧缩进，不对称）；取垂直分量后两枚号恒在线
-                # 末端高度两侧对开（「字不要超出直线」，2026-12-16）
-                dprod = u_axis[0] * sdir[0] + u_axis[1] * sdir[1]
-                flank = _v2_sub(u_axis, _v2_scale(sdir, dprod))
-                fl = _v2_len(flank)
-                flank = (u_axis if fl < 1e-6
-                         else _v2_scale(flank, 1.0 / fl))
-                for along_off in (first, first + 1.5, first + 3.0,
-                                  first + 4.5, first + 6.0):
-                    for step in (1.0, 2.0, 3.0):
-                        base = _v2_add(first_base, _v2_add(
-                            _v2_scale(sdir, (step - 1.0) * 3.0),
-                            _v2_scale(flank, side * along_off)))
-                        box = _text_aabb(_v2_add(base, rot_off),
-                                         width, cap, ang)
-                        score = (_score(base) + 0.8 * (along_off - first)
-                                 + 2.5 * (step - 1.0) + 1.2 * flip)
-                        if canvas.bounds is not None:
-                            score += 40.0 * _frame_overshoot(
-                                box, canvas.bounds)[0]
-                        if best is None or score < best[0]:
-                            best = (score, base, box)
-            assert best is not None
-            _, pos, box = best
-            # 图框内收：贴边裁切的候选宁可挪进来也不让字被边框/纸边切掉
-            if canvas.bounds is not None:
-                shift = _frame_overshoot(box, canvas.bounds)[1]
-                if shift != (0.0, 0.0):
-                    pos = _v2_add(pos, shift)
-                    box = _text_aabb(_v2_add(pos, rot_off), width, cap, ang)
-            # iso_text 自带同平面白底擦除——不用页面旋转，角度与尺寸字
-            # 同一套平面剪切帧
-            canvas.iso_text(pos, text, _SPEC_BREAK_FONT, along, up)
-            canvas.label_boxes.append(box)
+            along, up = _iso_text_frame(u, sdir)
+            _set_font_for(canvas.pdf, spec_pos, _SPEC_BREAK_FONT)
+            canvas.iso_text(p1, spec_pos, _SPEC_BREAK_FONT, along, up)
+            canvas.label_boxes.append(b1)
+            _set_font_for(canvas.pdf, spec_neg, _SPEC_BREAK_FONT)
+            canvas.iso_text(p2, spec_neg, _SPEC_BREAK_FONT, along, up)
+            canvas.label_boxes.append(b2)
 
 
 def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,

@@ -44,6 +44,29 @@ except ImportError:
 
 _SS = 3   # 超采样倍数：按 3× 分辨率画矢量层后 LANCZOS 降采样，得到抗锯齿边缘
 
+# PIL TrueType 字体缓存（斜切文字位图渲染用；按像素尺寸+粗细+中西文键）
+_PIL_FONT_CACHE: dict = {}
+
+
+def _pil_font(px: int, bold: bool, cjk: bool):
+    from PIL import ImageFont
+    key = (int(px), bool(bold), bool(cjk))
+    f = _PIL_FONT_CACHE.get(key)
+    if f is None:
+        try:
+            if cjk:
+                f = ImageFont.truetype("msyh.ttc", px)
+            elif bold:
+                f = ImageFont.truetype("arialbd.ttf", px)
+            else:
+                f = ImageFont.truetype("arial.ttf", px)
+        except OSError:
+            f = ImageFont.load_default()
+        if len(_PIL_FONT_CACHE) > 96:
+            _PIL_FONT_CACHE.clear()
+        _PIL_FONT_CACHE[key] = f
+    return f
+
 
 def _read_pipeline_reference(path, encoding="auto"):
     """快速读取 PCF 的管线号（只扫文件开头的 PIPELINE-REFERENCE 行）。
@@ -967,11 +990,14 @@ class PcfApp:
                         [v for p in item.pts for v in (PX(p[0]), PY(p[1]))],
                         outline=col if item.stroke else "", width=wpx,
                         fill=fill, tags=tag)
-        # 文字层两路共用：Tk 系统字体本就抗锯齿，且带矩阵的能整串旋转
+        # 文字层两路共用：水平文字走 Tk 系统字体（本就抗锯齿）；带矩阵
+        # 的（iso 斜切/旋转）在有 PIL 时按 CTM 真变形贴进位图层
         for i, item in enumerate(scene.items):
             if item.kind == "text":
                 if item.tags and "furniture" in item.tags:
                     continue
+                if HAS_AA and item.matrix is not None:
+                    continue   # 斜切文字已按 CTM 变形贴进位图层
                 self._draw_scene_text(c, item, PX, PY, k,
                                       ("elem", str(i), "text"))
         self._draw_preview_furniture(c, scene, cw, ch)
@@ -1127,13 +1153,17 @@ class PcfApp:
 
     def _draw_scene_vectors_pil(self, c, items, PX, PY, k, cw, ch):
         """矢量层 → 3× 超采样 PIL 图 → LANCZOS 降采样 → 贴画布底层。
-        文字不进位图：继续用 Tk 系统字体渲染（本就抗锯齿，且支持旋转）。"""
+        水平文字仍用 Tk 系统字体；带矩阵的文字（iso 斜切/旋转）按 CTM
+        真仿射变形画进位图——Tk create_text 只有刚性旋转画不出斜切变形
+        （用户实锤 2026-12-16「预览里的字只是转动 没有变形」）。"""
         ss = _SS
         img = Image.new("RGB", (max(1, cw * ss), max(1, ch * ss)), (255, 255, 255))
         d = ImageDraw.Draw(img)
         for item in items:
             if item.kind == "text":
-                continue   # 文字层由 Tk 绘制
+                if item.matrix is not None:
+                    self._pil_matrix_text(img, item, PX, PY, k, ss)
+                continue          # 水平文字走 Tk 层；矩阵字已贴位图
             if item.tags and "furniture" in item.tags:
                 continue   # 家具固定角落画，不随场景变换
             col = tuple(item.color)
@@ -1168,6 +1198,66 @@ class PcfApp:
         img = img.resize((cw, ch), Image.LANCZOS)
         self._preview_photo = ImageTk.PhotoImage(img)   # 持引用防垃圾回收
         c.create_image(0, 0, anchor="nw", image=self._preview_photo)
+
+    def _pil_matrix_text(self, img, item, PX, PY, k, ss):
+        """带矩阵文字 → RGBA 草稿 → CTM 仿射（真斜切变形）→ 贴进位图层。
+
+        与 PDF 的 iso_text 同一套变换（文字空间 x→along、y→-up，即
+        SceneItem.matrix），字形真斜切；无 PIL 时回退 _draw_scene_text
+        的逐字符旋转（降级路径）。
+        """
+        from PIL import Image, ImageDraw
+        m = item.matrix
+        bx, by = item.pts[0]
+        cjk = self._text_has_cjk(item.text)
+        scale = math.hypot(m[0], m[1]) or 1.0
+        px = max(4, round(item.size * scale / 72 * 25.4 * k * ss))
+        font = _pil_font(px, item.bold, cjk)
+        ascent, descent = font.getmetrics()
+        try:
+            tlen = font.getlength(item.text)
+        except AttributeError:          # 位图兜底字体无量长接口
+            tlen = font.getbbox(item.text)[2]
+        pad = 2
+        w = int(math.ceil(tlen)) + 2 * pad
+        h = ascent + descent + 2 * pad
+        scratch = Image.new("RGBA", (max(1, w), max(1, h)), (0, 0, 0, 0))
+        sd = ImageDraw.Draw(scratch)
+        try:
+            sd.text((pad, pad + ascent), item.text, font=font,
+                    fill=tuple(item.color) + (255,), anchor="ls")
+        except ValueError:              # 位图字体不支持 anchor：按左上角画
+            sd.text((pad, pad), item.text, font=font,
+                    fill=tuple(item.color) + (255,))
+        # 期望映射：草稿 (sx,sy) → 超采样画布像素。草稿字体已按
+        # pt·25.4/72·k·ss 渲染（=超采样分辨率），方向向量直接用单位
+        # 向量（cx = CTM x 轴 = 基线方向、cy = CTM y 轴 = 文字空间 +y
+        # 即 -(字形上方向)）——再乘 k·ss 会放大 k·ss 倍；只有基线锚点
+        # t 要换算到超采样像素。草稿 (0,0) 是基线左端外扩 pad 的角，扣除。
+        cx = (m[0], m[1])
+        cy = (m[2], m[3])
+        t = (PX(bx) * ss - pad * cx[0] - (pad + ascent) * cy[0],
+             PY(by) * ss - pad * cx[1] - (pad + ascent) * cy[1])
+        corners = [(t[0] + sx * cx[0] + sy * cy[0],
+                    t[1] + sx * cx[1] + sy * cy[1])
+                   for sx in (0, w) for sy in (0, h)]
+        xs = [p[0] for p in corners]
+        ys = [p[1] for p in corners]
+        x0, y0 = int(math.floor(min(xs))), int(math.floor(min(ys)))
+        x1, y1 = int(math.ceil(max(xs))), int(math.ceil(max(ys)))
+        ow, oh = max(1, x1 - x0), max(1, y1 - y0)
+        det = cx[0] * cy[1] - cy[0] * cx[1]
+        if abs(det) < 1e-9:
+            return
+        # PIL AFFINE 给的是输出→输入的逆映射（x_in = a·x_out+b·y_out+c）
+        ia, ib = cy[1] / det, -cy[0] / det
+        ic, idd = -cx[1] / det, cx[0] / det
+        c0 = ia * (x0 - t[0]) + ib * (y0 - t[1])
+        f0 = ic * (x0 - t[0]) + idd * (y0 - t[1])
+        out = scratch.transform((ow, oh), Image.AFFINE,
+                                (ia, ib, c0, ic, idd, f0),
+                                resample=Image.BILINEAR)
+        img.paste(out, (x0, y0), out)
 
     @staticmethod
     def _pt_seg_dist(px, py, ax, ay, bx, by):
