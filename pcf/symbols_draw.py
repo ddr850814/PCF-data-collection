@@ -2456,13 +2456,11 @@ def _place_spec_number(canvas: _Canvas, at: Vec2, u_in: Vec2, sdir: Vec2,
                        dim_ink: tuple | None = None) -> tuple[float, Vec2, tuple]:
     """一枚等级号在指定侧的干跑放置：返回 (罚分, 基线点, 墨迹框)。
 
-    字位（用户定稿 2026-12-16「中心对齐后再移动半个字高」+「字不要
-    超出直线」）：中心 = 线末端向管内让 span_half——半个字高，再加
-    斜交对角半幅（字串沿管轴斜排，sdir 投影天然多 w/2·|along·sdir|，
-    只让半个字高仍会越出线末端 ~w/4）；墨迹带恒落
-    [reach-2·span, reach]，正立字（up 沿 sdir 外升）字顶贴线末端、
-    翻转字字底（基线）贴末端，永不越出直线。让位只沿垂直分界线方向
-    滑（沿管位移在 60° 斜交基里带 ±0.5/mm 的越线漂移）。
+    字位（用户定稿 2026-12-16 终版「两组字离主管距离要一样」）：两枚
+    号沿线末端**沿管轴上下对开**——近端各贴 tip（沿管净距 eps），两枚
+    与 tip 同横向位、离主管等距（原垂直于线的错开带 0.5 水平分量，
+    一侧离管近一侧远）。上号条顶沿线方向探出线末端 ~w/4（60° 斜交
+    固有，用户选项确认接受）；被占时沿管轴滑档避让其它墨迹。
     ``extra_boxes``：第二枚号干跑时避让第一枚号的假想墨迹框。
     """
     from .render import _set_font_for
@@ -2514,26 +2512,21 @@ def _place_spec_number(canvas: _Canvas, at: Vec2, u_in: Vec2, sdir: Vec2,
                 s += 30.0
         return s
 
-    span_half = (width / 2.0) * abs(along[0] * sdir[0] + along[1] * sdir[1]) \
-        + cap / 2.0
-    centre = _v2_add(at, _v2_scale(sdir, reach - span_half))
-    first_base = _v2_sub(centre, _v2_scale(up, cap / 2.0))
-    # 侧向让位方向 = u 去掉 sdir 分量（垂直分界线）
-    dprod = u_axis[0] * sdir[0] + u_axis[1] * sdir[1]
-    flank = _v2_sub(u_axis, _v2_scale(sdir, dprod))
-    fl = _v2_len(flank)
-    flank = u_axis if fl < 1e-6 else _v2_scale(flank, 1.0 / fl)
-    # 贴线（用户定稿 2026-12-16）：字与线不空开——墨迹最近边贴住线
-    # 描边外缘（线半宽 + 0.1 白缝防抗锯齿粘连），不留侧向净距
-    first = (_SPEC_BREAK_LINE_W / 2.0 + 0.1) + (width / 2.0) * abs(
-        along[0] * flank[0] + along[1] * flank[1])
+    # 对开定稿（用户 2026-12-16 终版「两组字离主管距离要一样」）：
+    # 两枚号沿线末端沿管轴上下对开——错开方向 = 管轴 u（原垂直于线
+    # 的错开带 0.5 水平分量，一侧离管近一侧远）；两枚号与 tip 同横
+    # 向位、离主管等距，近端各贴 tip（沿管净距 eps）。上号条顶沿线
+    # 方向探出末端 ~w/4（60° 斜交固有，用户选项确认接受）
+    half_u = width / 2.0 + cap * 0.5      # 墨迹沿管半幅（字宽+字高端）
+    eps = _SPEC_BREAK_LINE_W / 2.0 + 0.55  # 近端离 tip 的沿管净距
+    tip = _v2_add(at, _v2_scale(sdir, reach))
+    first = eps + half_u
     best: tuple[float, Vec2, tuple] | None = None
-    # 首档贴线后阶梯整体内收，补三档保住远端逃逸位（净距 1.7mm 时代
-    # 最远 6+5.7≈11.7mm，拥挤处靠它躲开尺寸链）
+    # 让位沿管轴滑档（1.5mm/档 ×8）——被墨迹占住时贴管向远端逃逸
     for along_off in (first, first + 1.5, first + 3.0, first + 4.5,
                       first + 6.0, first + 7.5, first + 9.0,
                       first + 10.5):
-        base = _v2_add(first_base, _v2_scale(flank, side * along_off))
+        base = _v2_add(tip, _v2_scale(u_axis, side * along_off))
         box = _box_of(base)
         score = _score(base) + 0.8 * (along_off - first)
         if canvas.bounds is not None:
@@ -2558,7 +2551,7 @@ def _draw_spec_break_marks(
     一条（另一侧不画，2026-12-15 定稿），自管壁起笔留缺口、垂直管轴、
     末端实测越过尺寸带（``_ink_reach`` + ``_SPEC_BREAK_CLEAR``，兜
     ``_SPEC_BREAK_MIN``、钳 ``_SPEC_BREAK_MAX``、图框钳位）。数字字位
-    见 ``_place_spec_number``：沿垂直线方向滑让位、永不越出线末端。
+    见 ``_place_spec_number``：沿管轴在 tip 上下对开、离主管等距。
 
     必须在尺寸与变径标签之后调用：线长按当时的墨迹实测，等级号也要
     避让它们（早调用 segments 里还没有这些墨迹，实测文字会压字）。
