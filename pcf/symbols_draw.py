@@ -1200,7 +1200,8 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
             if cls == "REDUCER" and len(eps) >= 2 and not cont_copy \
                     and not proj.proportional:
                 tag = _bore_tag_text((comp.end_points[0].bore,
-                                      comp.end_points[-1].bore))
+                                      comp.end_points[-1].bore),
+                                     doc.units_bore)
                 if tag:
                     _draw_bore_tag(canvas, proj, _v2_mid(eps[0], eps[1]),
                                    axis_override or _v2_sub(eps[1], eps[0]),
@@ -1414,7 +1415,7 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                 if not cont_copy:
                     run_bore = max((p.bore for p in comp.end_points),
                                    default=None)
-                    tag = _bore_tag_text((run_bore, bb))
+                    tag = _bore_tag_text((run_bore, bb), doc.units_bore)
                     if tag:
                         # 标在三通中心点旁、文字顺主管向（run 轴）；
                         # 多支腿（CROSS）逐腿抬 gap 防叠字
@@ -1441,7 +1442,8 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                 host_bore = run[2] if run and len(run) > 2 else None
                 tag = _bore_tag_text((host_bore,
                                       comp.branch1_points[0].bore
-                                      if comp.branch1_points else None))
+                                      if comp.branch1_points else None),
+                                     doc.units_bore)
                 if tag:
                     # 文字顺着宿主管向（几何匹配的 run 向），锚仍在支管端外
                     u = header or _v2_sub(branch, centre)
@@ -1491,7 +1493,8 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                 canvas.line(_v2_mid(eps[0], eps[1]), b1s[0], width=0.55)
             if not cont_copy and not proj.proportional:
                 tag = _bore_tag_text((comp.end_points[0].bore,
-                                      comp.end_points[-1].bore))
+                                      comp.end_points[-1].bore),
+                                     doc.units_bore)
                 if tag:
                     _draw_bore_tag(canvas, proj, _v2_mid(eps[0], eps[1]),
                                    _v2_sub(eps[1], eps[0]), tag,
@@ -3055,10 +3058,11 @@ def _step_across(chord: Vec2, axis: Vec2, across: Vec2) -> float | None:
     return (axis[0] * chord[1] - axis[1] * chord[0]) / det
 
 
-def _bore_tag_text(bores) -> str | None:
+def _bore_tag_text(bores, units_bore: str = "MM") -> str | None:
     """变径就地标签文本：'大X小'（降序）；等径、缺径或不足两口征返回 None。
 
-    口径取 PCF 记录的原始数值（本语料为 mm/DN），整数省略小数位。
+    口径取 PCF 记录的原始数值：MM/DN 文件裸数字（200X50）；英寸文件
+    （UNITS-BORE INCH）按车间惯例末尾带英寸双引号（6X4"）。
     """
     vals = [float(b) for b in bores if b]
     if len(vals) < 2:
@@ -3070,7 +3074,8 @@ def _bore_tag_text(bores) -> str | None:
     def fmt(b: float) -> str:
         return str(int(round(b))) if abs(b - round(b)) < 1e-9 else f"{b:.1f}"
 
-    return f"{fmt(big)}X{fmt(small)}"
+    tail = '"' if units_bore.upper() in ("INCH", "INCHES") else ""
+    return f"{fmt(big)}X{fmt(small)}{tail}"
 
 
 def _draw_bore_tag(canvas: _Canvas, proj: "Projector", anchor: Vec2,

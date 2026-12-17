@@ -94,7 +94,7 @@ py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 - 符号库 RE** 大端面约定画在 START（p0）、小端在 EXIT：_draw_component 符号路径端点序与孔径序不一致时先交换 sp0/sp1，bore_ratio/ecc_dir 块按孔径取大/小端（与 _eccentric_small_end_exit 同规则）——PSV12012 小端在 EP0 实锤：不交换则大端面错锚小端页位（梯形倒画、小端面悬空 13.3mm 断口感，管线已按平移到位却像没连上），且写死 EP0=大端的整块跳过使小端高度比与平侧定向全失效
 
 ### 变径就地标签
-- 实际造成管径变化的元件就地标 "大X小"（降序，如 200X50），覆盖三类：REDUCER（自身两 END-POINT bore）、变径三通（END-POINT 主管 + BRANCH1/2 支管，逐腿标）、OLET/TEE-STUB（支管 bore + 宿主管口径——宿主管经几何匹配在 _olet_header_points 带回，找不到宿主管跳过）
+- 实际造成管径变化的元件就地标 "大X小"（降序，如 200X50；UNITS-BORE INCH 文件末尾带英寸双引号 `6X4"`——_bore_tag_text 带 units_bore 参、INCH/INCHES 才加尾引号，MM/DN 保持裸数字，用户定稿 2026-12-17），覆盖三类：REDUCER（自身两 END-POINT bore）、变径三通（END-POINT 主管 + BRANCH1/2 支管，逐腿标）、OLET/TEE-STUB（支管 bore + 宿主管口径——宿主管经几何匹配在 _olet_header_points 带回，找不到宿主管跳过）
 - 端口 bore 全相等、缺径或不足两口征不标；按比例模式（proj.proportional）与 cont_copy 幻影虚线件不标
 - _draw_bore_tag：文字方向顺主管（REDUCER 沿自身轴；TEE/OLET 沿主管向——OLET 用几何匹配 run 的页面向 header，找不到宿主管回退支管向），翻向保持正立、跨向 _iso_cross_dir 抬 3mm 避开本体线、字号 5.0；**旋转角 atan2(-u.y, u.x)**（页面 y 向下，同 F.W. 标签约定，取正 y 会镜像斜率）；锚：REDUCER 取本体中点，TEE 标在中心点（多支腿 CROSS 逐腿抬 2.5mm 防叠字），OLET 在支管端外 1.2mm；三处绘制入口（REDUCER 符号优先路径/TEE 腿循环/OLET 符号前 + REDUCER 手绘回退）各自接入
 
