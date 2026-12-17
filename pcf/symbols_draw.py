@@ -2004,7 +2004,8 @@ def _flange_band(proj, doc, comp, flange_face_pts, pre: bool = False):
 
 
 def _across_v(proj: "Projector | None", run3: tuple | None,
-              wp: tuple | None, u: Vec2) -> Vec2 | None:
+              wp: tuple | None, u: Vec2,
+              avoid: tuple[Vec2, ...] = ()) -> Vec2 | None:
     """垂直于管轴的世界轴的图面投影。
 
     优先取管轴分量最小的世界轴：纯 X/Y/Z 管仍沿用原来的横轴规则，
@@ -2017,6 +2018,10 @@ def _across_v(proj: "Projector | None", run3: tuple | None,
     尾数差 0.001 同样会打破平票（SI-14011 球阀 26 跨到 Y 而同图纯 Z
     立管球阀跨 X，页面同为竖直管但阀腿一左一右实锤）——量化成平票
     后按轴序稳定取 X，与立管的横轴族一致。
+    ``avoid``：页面方向集合——胜出轴投影与之近平行（|cos|>0.9）时跳过
+    取下一轴。分界线专用（HN-703E001 实锤：立管平票取 X、三通主管恰沿
+    X，分界线与主管平行隔 ~7mm 读作管段）；符号/法兰杠等调用点不传，
+    行为不变。
     """
     if proj is None or run3 is None or wp is None:
         return None
@@ -2046,6 +2051,8 @@ def _across_v(proj: "Projector | None", run3: tuple | None,
         # 法兰符号崩坏实锤）。等轴测轴间 60/120° 的正常跨向 |dot|≤0.5
         # 不受影响。
         if abs(vv[0] * u[0] + vv[1] * u[1]) < 0.7:
+            if any(abs(vv[0] * a[0] + vv[1] * a[1]) > 0.9 for a in avoid):
+                continue          # 与邻接管段平行：换下一轴
             return vv
     return None
 
@@ -2413,6 +2420,33 @@ def _spec_break_sites(comps: list[tuple[Component, str]],
     return sites
 
 
+def _spec_break_avoid_dirs(proj: "Projector",
+                           comps: list[tuple[Component, str]],
+                           anchor3: Vec3,
+                           reach: float = 35.0) -> tuple[Vec2, ...]:
+    """锚点附近管段的图面走向：分界跨向不得与之平行（平行换轴）。
+
+    收集 35mm（世界）内 PIPE 与 TEE 的管段走向（两端点图面连线方向）
+    ——接缝自身轴向与世界垂直轴投影天然成 60/120°，不会自阻塞；ELBOW
+    腿短且邻管走向已覆盖，不单列。
+    """
+    dirs: list[Vec2] = []
+    for comp, _ in comps:
+        if classify(comp.type, comp.skey) not in ("PIPE", "TEE"):
+            continue
+        mid = _comp_mid(comp)
+        if mid is None or geometry.dist(mid, anchor3) > reach:
+            continue
+        eps = comp.end_points
+        if len(eps) < 2:
+            continue
+        d = _v2_sub(proj.page(eps[1].xyz), proj.page(eps[0].xyz))
+        ln = _v2_len(d)
+        if ln > 1e-9:
+            dirs.append((d[0] / ln, d[1] / ln))
+    return tuple(dirs)
+
+
 def _draw_spec_breaks(proj: Projector,
                       comps: list[tuple[Component, str]],
                       doc: PcfDocument) -> list[tuple[Vec2, Vec2, Vec2, str, str]]:
@@ -2436,7 +2470,14 @@ def _draw_spec_breaks(proj: Projector,
         # （DWC-32011 实锤 _iso_cross_dir 给页面竖直、与符号杠差 60°）；
         # 查不到合格跨向时回退法兰杠规则。
         run3 = (pos3[0] - neg3[0], pos3[1] - neg3[1], pos3[2] - neg3[2])
-        across = _across_v(proj, run3, anchor3, u) or _iso_cross_dir(proj, u)
+        # 平行换轴（用户定稿 2026-12-17）：附近管段走向传 avoid，胜出轴
+        # 与某管段近平行（|cos|>0.9）时换下一水平轴（HN-703E001 实锤：
+        # 立管取 X、三通主管恰沿 X，分界线与主管平行读作管段）；全被挡
+        # 退回无 avoid 旧口径——法兰位附近无水平管段照旧 30° 与法兰杠平行
+        avoid = _spec_break_avoid_dirs(proj, comps, anchor3)
+        across = (_across_v(proj, run3, anchor3, u, avoid)
+                  or _across_v(proj, run3, anchor3, u)
+                  or _iso_cross_dir(proj, u))
         tasks.append((at, u, across, spec_pos, spec_neg))
     return tasks
 
