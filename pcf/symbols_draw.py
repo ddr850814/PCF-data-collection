@@ -2163,6 +2163,10 @@ def _slope_tag_runs(comps: list[tuple[Component, str]],
     for c, _ref in comps:
         if classify(c.type, c.skey) != "PIPE" or len(c.end_points) < 2:
             continue
+        if c.is_continuation_copy():
+            continue   # 对侧图纸边界件在本图只是虚线示意副本（VT522730011：
+            # 坡度三角贴 12mm 黑虚线画，视觉上与实体主链呈 60° 像"垂直"），
+            # 坡度随实体段标在邻图——同仪表位号圈"幻影副本不标"惯例
         a, b = c.end_points[0].xyz, c.end_points[1].xyz
         run = math.hypot(b[0] - a[0], b[1] - a[1])
         dz = abs(b[2] - a[2])
