@@ -1837,7 +1837,11 @@ def _render_document(
     # ---- dimensions --------------------------------------------------------
     dimensions: list[Dimension] = []
     if options.show_dimensions:
-        dimensions = infer_dimensions(doc)
+        # 接图点入链补桩（含分页接缝）：单页路径接点=开放端 LINE END 同点
+        # 去重无副作用；NTS 分页路径接缝两侧子文档链在此闭合（用户定稿
+        # 2026-12-17——连续标注跨页分段后接缝段落两页各配一档）。
+        dimensions = infer_dimensions(
+            doc, extra_ends=[c.point for c in options.continuations])
         if options.dims_sidecar:
             sidecar_entries, sidecar_err = load_sidecar(options.dims_sidecar)
             if sidecar_err:

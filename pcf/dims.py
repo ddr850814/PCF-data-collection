@@ -119,7 +119,9 @@ class _Landmark:
     rank: int   # lower rank wins when landmarks coincide or crowd
 
 
-def _collect_landmarks(doc: PcfDocument) -> list[_Landmark]:
+def _collect_landmarks(doc: PcfDocument,
+                       extra_ends: list[Vec3] | None = None
+                       ) -> list[_Landmark]:
     """Fitting centres first, faces second, genuinely open ends last."""
     tol = geometry.model_tolerance(doc)
     comps = doc.real_components()
@@ -173,6 +175,18 @@ def _collect_landmarks(doc: PcfDocument) -> list[_Landmark]:
         if not _is_run_terminus(pt.xyz, cont, tol):
             continue
         add(pt.xyz, "LINE END", RANK_END)
+
+    # 分页接缝补桩（用户定稿 2026-12-17「连续标注跨页后没有分开算」）：
+    # NTS 分页在世界坐标把链拦腰分段，两页子文档的链各自在边界端收尾——
+    # 边界端被同点 WELD 占位（连通图判"已连接"，开放端检查不报）或属
+    # 自带地标的件（如 TEE 支管端 speaks_for_itself）时，上方 pass 2 都
+    # 不出 LINE END，接缝两侧段落双双无档（DW522730001 页1 法兰面→
+    # 接图点 222.8、页2 支管中心→接图点 63.5 全失配）。渲染侧把本页
+    # 接图点显式传入补桩：每页各配到接缝、两页成对闭合。真实
+    # END-CONNECTION 接点本就是开放端（LINE END 同点），add() 去重
+    # 无副作用；接缝落在既有地标 tol*4 内时同样被 add() 吸收、不重复。
+    for p in extra_ends or ():
+        add(p, "LINE END", RANK_END)
 
     return landmarks
 
@@ -654,9 +668,14 @@ def _thin_by_rank(chain: list[tuple[float, _Landmark]],
     return kept
 
 
-def infer_dimensions(doc: PcfDocument) -> list[Dimension]:
-    """Dimension every straight run between consecutive landmarks."""
-    landmarks = _collect_landmarks(doc)
+def infer_dimensions(doc: PcfDocument,
+                     extra_ends: list[Vec3] | None = None) -> list[Dimension]:
+    """Dimension every straight run between consecutive landmarks.
+
+    ``extra_ends``：渲染侧指定的链端补桩点（NTS 分页接图点），按
+    LINE END 地标注入——见 _collect_landmarks 尾部分页接缝说明。
+    """
+    landmarks = _collect_landmarks(doc, extra_ends)
     if len(landmarks) < 2:
         return []
 
