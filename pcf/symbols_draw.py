@@ -2138,17 +2138,29 @@ _SLOPE_FONT = 7.0         # 比例文字字号（基准字号略小一号）
 
 def _slope_tag_runs(comps: list[tuple[Component, str]],
                     ) -> list[tuple[Vec3, Vec3, float]]:
-    """坡度管段收集 + 相邻续接合并：返回 (起点, 终点, 陡度)。
+    """坡度管段收集 + 共直线分组：返回 (起点, 终点, 陡度)。
 
-    相邻续接合并：与上一条链端点相接（1mm 容差，任一向）且陡度同级
-    （相对差 <5%）且同管线时并入该链。同管线多条坡度链只标最长一条
-    （2026-12-17 用户定稿）：坡度是管线级属性，标一次即达意，每段都
-    标反而喧宾夺主——组内取三维长度最大者，并列取文档序在前者。不
-    按管线号整组合并——锚点必须落在实际坡度段旁，不相邻的坡度段不
-    续接。
+    续接合并：与上一条链端点相接（1mm 容差，任一向）、坡度同级
+    （相对差 <5%）且方向平行（|dot|≥0.999，拐弯不并）时并入该链。
+    共直线分组（用户定稿 2026-12-17）：同一条直线上的坡度必然相同，
+    标最长一处即达意——链方向平行且两端点到组内锚链所在直线横距
+    ≤1mm 的归同组，组内只留三维最长一条（并列取文档序在前）；拐弯
+    的、平行有距的段不共线，各标各的。分组纯按几何，跨管线引用落在
+    同一直线上的段同样只标一处。
     """
-    runs: list[tuple[Vec3, Vec3, float, str]] = []
-    for c, ref in comps:
+    def unit(v: Vec3) -> Vec3:
+        l = math.hypot(*v)
+        return (v[0] / l, v[1] / l, v[2] / l)
+
+    def line_dist(p: Vec3, a: Vec3, d: Vec3) -> float:
+        """p 到过 a、方向 d 直线的横距。"""
+        w = (p[0] - a[0], p[1] - a[1], p[2] - a[2])
+        t = w[0] * d[0] + w[1] * d[1] + w[2] * d[2]
+        return math.hypot(w[0] - t * d[0], w[1] - t * d[1], w[2] - t * d[2])
+
+    runs: list[tuple[Vec3, Vec3, float]] = []
+    dirs: list[Vec3] = []
+    for c, _ref in comps:
         if classify(c.type, c.skey) != "PIPE" or len(c.end_points) < 2:
             continue
         a, b = c.end_points[0].xyz, c.end_points[1].xyz
@@ -2159,35 +2171,49 @@ def _slope_tag_runs(comps: list[tuple[Component, str]],
         slope = dz / run
         if not (_SLOPE_MIN <= slope < _SLOPE_MAX):
             continue
-        if runs and runs[-1][3] == ref:
-            pa, pb, ps, pr = runs[-1]
+        if runs:
+            pa, pb, ps = runs[-1]
             if abs(slope - ps) / ps < 0.05:
-                if math.hypot(pb[0] - a[0], pb[1] - a[1],
-                              pb[2] - a[2]) < 1.0:
-                    runs[-1] = (pa, b, ps, pr)
-                    continue
-                if math.hypot(pb[0] - b[0], pb[1] - b[1],
-                              pb[2] - b[2]) < 1.0:
-                    runs[-1] = (pa, a, ps, pr)
-                    continue
-                if math.hypot(pa[0] - b[0], pa[1] - b[1],
-                              pa[2] - b[2]) < 1.0:
-                    runs[-1] = (pb, a, ps, pr)
-                    continue
-                if math.hypot(pa[0] - a[0], pa[1] - a[1],
-                              pa[2] - a[2]) < 1.0:
-                    runs[-1] = (pb, b, ps, pr)
-                    continue
-        runs.append((a, b, slope, ref))
-    best: dict[str, int] = {}
-    for i, (a, b, _s, ref) in enumerate(runs):
-        j = best.get(ref)
-        if j is None or math.hypot(b[0] - a[0], b[1] - a[1],
-                                   b[2] - a[2]) > math.hypot(
-                runs[j][1][0] - runs[j][0][0], runs[j][1][1] - runs[j][0][1],
-                runs[j][1][2] - runs[j][0][2]):
-            best[ref] = i
-    return [runs[i][:3] for i in sorted(best.values())]
+                d_new = unit((b[0] - a[0], b[1] - a[1], b[2] - a[2]))
+                d_old = dirs[-1]
+                if abs(d_old[0] * d_new[0] + d_old[1] * d_new[1]
+                       + d_old[2] * d_new[2]) >= 0.999:
+                    if math.hypot(pb[0] - a[0], pb[1] - a[1],
+                                  pb[2] - a[2]) < 1.0:
+                        runs[-1] = (pa, b, ps)
+                        continue
+                    if math.hypot(pb[0] - b[0], pb[1] - b[1],
+                                  pb[2] - b[2]) < 1.0:
+                        runs[-1] = (pa, a, ps)
+                        continue
+                    if math.hypot(pa[0] - b[0], pa[1] - b[1],
+                                  pa[2] - b[2]) < 1.0:
+                        runs[-1] = (pb, a, ps)
+                        continue
+                    if math.hypot(pa[0] - a[0], pa[1] - a[1],
+                                  pa[2] - a[2]) < 1.0:
+                        runs[-1] = (pb, b, ps)
+                        continue
+        runs.append((a, b, slope))
+        dirs.append(unit((b[0] - a[0], b[1] - a[1], b[2] - a[2])))
+
+    # 共直线分组：方向平行且两端点都落在锚链所在直线上（横距 ≤1mm）
+    groups: list[tuple[Vec3, Vec3, list[int]]] = []   # (锚点, 方向, 链号)
+    for i, ((a, _b, _s), d) in enumerate(zip(runs, dirs)):
+        for ga, gd, idx in groups:
+            if (abs(gd[0] * d[0] + gd[1] * d[1] + gd[2] * d[2]) >= 0.999
+                    and line_dist(a, ga, gd) <= 1.0):
+                idx.append(i)
+                break
+        else:
+            groups.append((a, d, [i]))
+
+    def length(i: int) -> float:
+        a, b, _s = runs[i]
+        return math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2])
+
+    best = [max(g[2], key=lambda i: (length(i), -i)) for g in groups]
+    return [runs[i] for i in sorted(best)]
 
 
 def _draw_slope_tags(canvas: _Canvas, projector: Projector,
