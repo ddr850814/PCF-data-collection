@@ -1686,6 +1686,8 @@ def _render_document(
     # 全部幻影/示意虚线画完后统一 place（见 flush 处注释）
     junction_boxes: list[tuple[tuple[str, ...], Vec2, list[str], Vec2]] = []
     pcolors = options.pipeline_colors or {}
+    # 管线分色开（合并图）时直管/符号跟随管线色，不染红蓝（用户定稿 2026-12-17）
+    projector.pipeline_colors = bool(pcolors)
     for idx, (comp, ref) in enumerate(comps):
         # 语义标签：直管段按管线号（拆图/分图按 run 定位），其余元件按
         # UCI（缺省退回序号）。后两位带 ITEM-CODE/描述：GUI 预览悬停提示

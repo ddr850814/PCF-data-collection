@@ -1269,7 +1269,7 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                              at[1] + (x1 * u[1] + y1 * v[1]) * scale),
                             (at[0] + (x2 * u[0] + y2 * v[0]) * scale,
                              at[1] + (x2 * u[1] + y2 * v[1]) * scale),
-                            width=0.2, color=SYMBOL_COLOR)
+                            width=0.2, color=_paint_color(proj, SYMBOL_COLOR))
                 else:
                     length, width = 2.0, 1.2
                     tip = (at[0] + u[0] * length / 2, at[1] + u[1] * length / 2)
@@ -1277,9 +1277,12 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                           at[1] - u[1] * length / 2 + v[1] * width / 2)
                     b2 = (at[0] - u[0] * length / 2 - v[0] * width / 2,
                           at[1] - u[1] * length / 2 - v[1] * width / 2)
-                    canvas.pdf.set_fill_color(0, 0, 255)
-                    canvas.pdf.polygon([tip, b1, b2], style="F")
-                    canvas.pdf.set_fill_color(0, 0, 0)
+                    if getattr(proj, "pipeline_colors", False):
+                        canvas.pdf.polygon([tip, b1, b2], style="F")
+                    else:
+                        canvas.pdf.set_fill_color(0, 0, 255)
+                        canvas.pdf.polygon([tip, b1, b2], style="F")
+                        canvas.pdf.set_fill_color(0, 0, 0)
         return None
 
     if cls == "PIPE":
@@ -1337,7 +1340,7 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
             if cont_copy:
                 canvas.dashed(a, b, width=0.2)
             else:
-                canvas.line(a, b, width=0.55, color=RUN_COLOR)
+                canvas.line(a, b, width=0.55, color=_paint_color(proj, RUN_COLOR))
             if not cont_copy and (comp.skey or "").upper().startswith("FP") \
                     and comp.type.upper().replace("_", "-") == "PIPE-FIXED":
                 # 复合管段（FP**，PIPE-FIXED）自带整体法兰端（PJ/RJ 接，
@@ -1374,13 +1377,15 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                 for p, q in zip(chain, chain[1:]):
                     canvas.dashed(p, q, width=0.2)
             else:
-                canvas.polyline(chain, width=0.55, color=RUN_COLOR)
+                canvas.polyline(chain, width=0.55,
+                                color=_paint_color(proj, RUN_COLOR))
             branch = b_end
             if branch is not None and corners:
                 if cont_copy:
                     canvas.dashed(corners[0], branch, width=0.2)
                 else:
-                    canvas.line(corners[0], branch, width=0.55, color=RUN_COLOR)
+                    canvas.line(corners[0], branch, width=0.55,
+                                color=_paint_color(proj, RUN_COLOR))
             return corners[0]
 
     elif cls == "TEE":
@@ -1391,7 +1396,7 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                 canvas.dashed(p, q, width=0.2)
         else:
             def stroke(p, q, **_kw):
-                canvas.line(p, q, color=RUN_COLOR, **_kw)
+                canvas.line(p, q, color=_paint_color(proj, RUN_COLOR), **_kw)
         if len(eps) >= 2:
             c0 = centre if centre is not None else _v2_mid(eps[0], eps[1])
             if proj.proportional:
@@ -1728,6 +1733,11 @@ def _draw_flso_block(canvas: _Canvas, proj: Projector, at: Vec2, u_in: Vec2,
 # 实线笔画红，其余一律黑——幻影/虚线件（跨图副本）也保持黑，只有实线染色。
 SYMBOL_COLOR = (0, 0, 255)
 RUN_COLOR = (255, 0, 0)
+
+
+def _paint_color(proj, base):
+    """管线分色模式（合并图）下返回 None——笔画跟随管线色，不染红蓝。"""
+    return None if getattr(proj, "pipeline_colors", False) else base
 
 _SWF_MARKED: list[Vec2] = []
 
@@ -2836,7 +2846,8 @@ def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,
         draw = canvas.dashed
     else:
         def draw(a, b, width=width, record=True):
-            canvas.line(a, b, width=width, record=record, color=SYMBOL_COLOR)
+            canvas.line(a, b, width=width, record=record,
+                        color=_paint_color(proj, SYMBOL_COLOR))
     # flow dependent 镜像（CK**/VTM 止回阀族，FLOW 2）：整符 X 轴按跨距
     # 中点翻转（x → stop[0]-x）——内置流向箭头反向，对称轮廓不变，跨度
     # 覆盖 p0→p1 不变，锚点/残差校正全部照旧。
@@ -2934,31 +2945,34 @@ def _draw_valve(canvas: _Canvas, proj: Projector, eps: list[Vec2],
         perp = _iso_cross_dir(proj, axis) if proj is not None else _v2_perp(axis)
         a = _v2_add(end, _v2_scale(perp, half_w))
         b = _v2_add(end, _v2_scale(perp, -half_w))
-        canvas.polyline([a, mid, b, a], width=0.4, color=SYMBOL_COLOR)
+        canvas.polyline([a, mid, b, a], width=0.4,
+                        color=_paint_color(proj, SYMBOL_COLOR))
     subtype = valve_subtype(comp.description, comp.skey)
     if subtype == "BALL":
         with canvas.pdf.local_context():
             canvas.pdf.set_fill_color(255, 255, 255)
-            canvas.circle(mid, 1.1, width=0.35, fill=True, color=SYMBOL_COLOR)
+            canvas.circle(mid, 1.1, width=0.35, fill=True,
+                          color=_paint_color(proj, SYMBOL_COLOR))
     elif subtype == "GLOBE":
         canvas.dot(mid, r=1.0)
     elif subtype == "CHECK":
         axis = _v2_norm(_v2_sub(eps[1], eps[0])) if len(eps) > 1 else (1.0, 0.0)
         perp = _v2_perp(axis)
         tip = _v2_add(mid, _v2_scale(perp, -2.2))
-        canvas.line(mid, tip, width=0.35, color=SYMBOL_COLOR)
+        canvas.line(mid, tip, width=0.35,
+                    color=_paint_color(proj, SYMBOL_COLOR))
         canvas.dot(tip, r=0.5)
     elif subtype == "BUTTERFLY":
         axis = _v2_norm(_v2_sub(eps[1], eps[0])) if len(eps) > 1 else (1.0, 0.0)
         perp = _v2_perp(axis)
         canvas.line(_v2_add(mid, _v2_scale(perp, 1.8)),
                     _v2_add(mid, _v2_scale(perp, -1.8)), width=0.7,
-                    color=SYMBOL_COLOR)
+                    color=_paint_color(proj, SYMBOL_COLOR))
     elif subtype == "PLUG":
         canvas.polyline([
             (mid[0] - 1.1, mid[1] - 1.1), (mid[0] + 1.1, mid[1] - 1.1),
             (mid[0] + 1.1, mid[1] + 1.1), (mid[0] - 1.1, mid[1] + 1.1),
-        ], width=0.35, close=True, color=SYMBOL_COLOR)
+        ], width=0.35, close=True, color=_paint_color(proj, SYMBOL_COLOR))
     elif subtype == "RELIEF":
         canvas.text((mid[0], mid[1] - 2.4), "PSV", size=5.0)
 
