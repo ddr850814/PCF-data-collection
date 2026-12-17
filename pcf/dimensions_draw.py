@@ -440,8 +440,8 @@ def _dim_text_blocked(canvas: _Canvas, geom: dict) -> bool:
     if canvas.segments:
         canvas.pdf.set_font("Helvetica", size=_DIM_FONT)
         tw = canvas.pdf.get_string_width(geom["text"])
-        # 注意不可用网格预筛：_seg_hits_obb 是不完备 3 轴 SAT（故意宽
-        # 松），True 不保证 AABB 重叠，AABB 预筛会漏段翻转 bool 结果
+        # _seg_hits_obb 是三轴精确 SAT（OBB 两轴 + 线段法向）：命中即
+        # 真穿过文本条带，不再有斜线擦边的假命中
         for seg in canvas.segments:
             if _seg_hits_obb(seg[0], seg[1], geom["text_centre"],
                              geom["along"], tw / 2 + 0.2,

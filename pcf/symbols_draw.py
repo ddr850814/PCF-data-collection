@@ -3201,8 +3201,8 @@ def _draw_bore_tag(canvas: _Canvas, proj: "Projector", anchor: Vec2,
     def _score(a: Vec2) -> float:
         c = _v2_add(a, rot_off)
         s = 0.0
-        # 注意不可用网格预筛：_seg_hits_obb 是不完备 3 轴 SAT（故意宽
-        # 松），True 不保证 AABB 重叠，AABB 预筛会漏段改变累加分
+        # _seg_hits_obb 是三轴精确 SAT（OBB 两轴 + 线段法向）：命中即
+        # 真穿过文本条带，逐段累加各次碰撞分
         for p, q in canvas.segments:
             if _seg_hits_obb(p, q, c, u, half_len, half_wid):
                 s += 8.0

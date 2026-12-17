@@ -152,10 +152,13 @@ def _text_aabb(centre: Vec2, w: float, h: float,
 
 def _seg_hits_obb(p: Vec2, q: Vec2, centre: Vec2, u: Vec2,
                   half_len: float, half_wid: float) -> bool:
-    """线段是否穿过旋转矩形（OBB）：分离轴 SAT 五轴判定。
+    """线段是否穿过旋转矩形（OBB）：分离轴 SAT 三轴精确判定。
 
     变径标签沿管向倾斜，与邻管线常平行——AABB 会把平行紧邻线罩进框里
     误报压实，白挪标签；OBB 只在真穿过墨迹条带时命中。
+    第三轴必须是线段法向（垂直于线段）：凸形 vs 线段的分离轴只有 OBB
+    两轴与线段法向三条，拿线段方向本身当轴时不完备——斜走的线三个投影
+    都重叠就假命中（VT522730011 的 466 文字被 4mm 外的链线假判穿滑位）。
     """
     v = (-u[1], u[0])
     corners = []
@@ -163,7 +166,8 @@ def _seg_hits_obb(p: Vec2, q: Vec2, centre: Vec2, u: Vec2,
         for sy in (-half_wid, half_wid):
             corners.append((centre[0] + u[0] * sx + v[0] * sy,
                             centre[1] + u[1] * sx + v[1] * sy))
-    axes = (u, v, (q[0] - p[0], q[1] - p[1]))
+    dx, dy = q[0] - p[0], q[1] - p[1]
+    axes = (u, v, (-dy, dx))
     for ax in axes:
         n = math.hypot(*ax)
         if n == 0:
