@@ -1687,7 +1687,7 @@ _FLANGE_GASKET_GAP_MM = 0.55
 
 def _draw_flso_block(canvas: _Canvas, proj: Projector, at: Vec2, u_in: Vec2,
                      h: float, run3: tuple | None = None, wp: tuple | None = None,
-                     dashed: bool = False, width: float = 0.6) -> None:
+                     dashed: bool = False, width: float = 0.2) -> None:
     """FLSO 同款法兰方块：跨管轴的窄描边矩形（沿轴总宽 0.18·h，同 FLSO
     符号 100/550 比例、stroke 轮廓形态），从端面沿 u_in（指向本体）伸入；
     横向与符号库 FLSO 同规则（_across_v：管轴分量最小的世界轴投影，与
@@ -1722,9 +1722,11 @@ def _draw_flso_block(canvas: _Canvas, proj: Projector, at: Vec2, u_in: Vec2,
     with canvas.pdf.local_context():
         canvas.pdf.set_fill_color(255, 255, 255)
         canvas.pdf.polygon([(p[0], p[1]) for p in wipe], style="F")
-    # 方块本体：4 边描边（同 FLSO 符号 stroke 形态）
+    # 方块本体：4 边描边（同 FLSO 符号 stroke 形态）；端口符号蓝（用户定稿
+    # 2026-12-17），合并图让位管线色；虚线幻影分支保持黑
     for i in range(4):
-        canvas.line(corners[i], corners[(i + 1) % 4], width=width, record=False)
+        canvas.line(corners[i], corners[(i + 1) % 4], width=width, record=False,
+                    color=_paint_color(proj, SYMBOL_COLOR))
 
 
 # 本图已贴 SWF 承插标记的图面点：焊点路径与端口延后任务双入口去重——
@@ -1778,7 +1780,8 @@ def _draw_swf_block(canvas: _Canvas, proj: Projector, at: Vec2, u_in: Vec2,
                          u[1] * x1 * s + across[1] * y1 * s))
         b = _v2_add(at, (u[0] * x2 * s + across[0] * y2 * s,
                          u[1] * x2 * s + across[1] * y2 * s))
-        canvas.line(a, b, width=0.5, record=False)
+        canvas.line(a, b, width=0.2, record=False,
+                    color=_paint_color(proj, SYMBOL_COLOR))
     _SWF_MARKED.append(at)
     return True
 
@@ -3374,7 +3377,8 @@ def _draw_weld_symbol(canvas: _Canvas, proj: Projector, weld: Weld,
     spine_b = _v2_add(dot, _v2_scale(across, -half))
     arm = _v2_scale(along, _SW_ARM_MM)
     canvas.polyline([_v2_add(spine_a, arm), spine_a, spine_b,
-                     _v2_add(spine_b, arm)], width=0.5, record=False)
+                     _v2_add(spine_b, arm)], width=0.2, record=False,
+                    color=_paint_color(proj, SYMBOL_COLOR))
 
 
 # --- 传统 Isogen 管架符号 ---------------------------------------------------
