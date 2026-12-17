@@ -829,7 +829,7 @@ def _draw_equipment_connections(canvas: _Canvas, proj: Projector,
         h = 4.5                           # 与普通 SKEY 符号一致的图面高度
         if found is None:
             canvas.dashed(_v2_add(nz, _v2_scale(across, h / 2)),
-                          _v2_sub(nz, _v2_scale(across, h / 2)), width=0.3)
+                          _v2_sub(nz, _v2_scale(across, h / 2)), width=0.2)
             continue
         segs, _orient, stop = found
         span = abs(stop[0]) if stop else 0.0
@@ -846,7 +846,7 @@ def _draw_equipment_connections(canvas: _Canvas, proj: Projector,
         _draw_symbol_2pt(canvas, skey, p0, nz, proj=proj,
                          run3=run3, wp=we, across=across, height_mm=h,
                          proportional=proj.proportional,
-                         width=0.3, dashed=True)
+                         width=0.2, dashed=True)
         # 管口信息块：锚在设备侧颈端，引线指向管口本体；坐标取管口世界点
         if ref:
             _draw_nozzle_tag(canvas, p0, ref, draw_centre,
@@ -1177,7 +1177,7 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                         axis=_v2_norm(_v2_sub(corner, ep)),
                         proportional=proj.proportional,
                         pin_exit=True, dashed=cont_copy,
-                        width=0.3 if cont_copy else 0.4,
+                        width=0.2,
                         operator=op if not drawn else None,
                         op_anchor=corner) or drawn
                 anchor = corner
@@ -1193,7 +1193,7 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                             bore_ratio=bore_ratio,
                             proportional=proj.proportional,
                             dashed=cont_copy,
-                            width=0.3 if cont_copy else 0.4,
+                            width=0.2,
                             width_mm=sym_w,
                             flip_x=flip_x,
                             ecc_dir=ecc_dir, **op_kw, **prop_kw):
@@ -1269,7 +1269,7 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                              at[1] + (x1 * u[1] + y1 * v[1]) * scale),
                             (at[0] + (x2 * u[0] + y2 * v[0]) * scale,
                              at[1] + (x2 * u[1] + y2 * v[1]) * scale),
-                            width=0.3)
+                            width=0.2)
                 else:
                     length, width = 2.0, 1.2
                     tip = (at[0] + u[0] * length / 2, at[1] + u[1] * length / 2)
@@ -1333,7 +1333,7 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                             else:
                                 b = w
             if cont_copy:
-                canvas.dashed(a, b, width=0.35)
+                canvas.dashed(a, b, width=0.2)
             else:
                 canvas.line(a, b, width=0.55)
             if not cont_copy and (comp.skey or "").upper().startswith("FP") \
@@ -1370,13 +1370,13 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                          if b1s else None)
             if cont_copy:
                 for p, q in zip(chain, chain[1:]):
-                    canvas.dashed(p, q, width=0.3)
+                    canvas.dashed(p, q, width=0.2)
             else:
                 canvas.polyline(chain, width=0.55)
             branch = b_end
             if branch is not None and corners:
                 if cont_copy:
-                    canvas.dashed(corners[0], branch, width=0.3)
+                    canvas.dashed(corners[0], branch, width=0.2)
                 else:
                     canvas.line(corners[0], branch, width=0.55)
             return corners[0]
@@ -1385,8 +1385,8 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
         anchor = None
         centre = cps[0] if cps else None
         if cont_copy:
-            def stroke(p, q, _w=0.3, **_kw):
-                canvas.dashed(p, q, width=0.3)
+            def stroke(p, q, _w=0.2, **_kw):
+                canvas.dashed(p, q, width=0.2)
         else:
             stroke = canvas.line
         if len(eps) >= 2:
@@ -1461,7 +1461,7 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                                     proj=proj, run3=r3, wp=c3,
                                     proportional=proj.proportional,
                                     dashed=cont_copy,
-                                    width=0.3 if cont_copy else 0.4):
+                                    width=0.2):
                     return _v2_mid(centre, branch)
             return _draw_olet(canvas, proj, centre, branch, header, connected)
         if centre is not None:
@@ -1576,7 +1576,7 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
 
     elif cls == "GAP":
         if len(eps) >= 2:
-            canvas.dashed(eps[0], eps[1], width=0.3)
+            canvas.dashed(eps[0], eps[1], width=0.2)
             return _v2_mid(eps[0], eps[1])
 
     elif cls == "CONNECTION":
@@ -2638,7 +2638,7 @@ def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,
                      proj: "Projector | None" = None,
                      run3: tuple | None = None, wp: tuple | None = None,
                      axis: Vec2 | None = None,
-                     width: float = 0.4,
+                     width: float = 0.2,
                      height_mm: float = 4.5,
                      across: Vec2 | None = None,
                      dashed: bool = False,
@@ -3320,7 +3320,7 @@ def _draw_weld_symbol(canvas: _Canvas, proj: Projector, weld: Weld,
         pts = [(dot[0] + r * math.cos(2 * math.pi * i / n),
                 dot[1] + r * math.sin(2 * math.pi * i / n)) for i in range(n)]
         for a, b in zip(pts, pts[1:] + pts[:1]):
-            canvas.dashed(a, b, width=0.4, dash=0.45, record=False)
+            canvas.dashed(a, b, width=0.2, dash=0.45, record=False)
         return
     if weld.joint != "SW" or weld.insert_toward is None:
         canvas.dot(dot, r=0.9)

@@ -80,6 +80,7 @@ py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 ### 宽度体系
 - 按比例图：孔径正比 2·_bore_half_w，法兰类×B16.5 突面比（1/2"≈1.64→24"≈1.14，C150 全表 21 档最小二乘拟合偏差≤0.05≈0.15mm；锚点 2"→1.53、6"→1.28、12"→1.18）
 - 不按比例图：固定尺寸（法兰杠 3.8/阀 1.9/符号 4.5）；高度 4.5 同时校准轴向自然长度（VB** 800→9.0mm、FLWN 500→4.09mm），改高度连带缩长度、链上留死区，宽度走单独通道
+- 线宽定稿（用户定稿 2026-12-17，原 0.4/0.3/0.4 全改薄）：**符号笔画统一 0.2mm**（_draw_symbol_2pt 默认+全部调用点、流向箭头、管口符号含虚线画法）；**幻影/跨图虚线统一 0.2mm**（render 幻影件手写回退与接图/幻影 stub 0.35、cont_copy 的 ELBOW/TEE/FP/管虚线、GAP）；**焊点虚线圆环 0.2mm**（_draw_weld_symbol dashed 8 弦 0.4→0.2、幻影焊点圈 set_line_width 0.25→0.2）；手绘管件本体仍 0.55mm、垫片邻件方块 0.6mm、管口 gap 连接段与圆圈标记/盒框等辅助线不变
 
 ### END-POSITION 与接图点
 - END-POSITION-OPEN/CLOSED 是文件声明的止点，置信高于连通图行走（模型内 field weld 两端容差内重合，否则 spool 边界无 landmark）；非盲信，经 _is_run_terminus()；END-CONNECTION-* 为跨管线接续跳过；接图点由 continuation 阶段画（图上要的是下一张图名）

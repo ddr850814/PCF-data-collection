@@ -2509,11 +2509,11 @@ def _draw_phantom_mate(canvas: _Canvas, proj: Projector, doc: PcfDocument,
             ln = _v2_len(d)
             if ln > 1e-6:
                 end = _v2_add(at, _v2_scale(d, min(ln, _PHANTOM_STUB_MM) / ln))
-                canvas.dashed(at, end, width=0.35)
+                canvas.dashed(at, end, width=0.2)
             continue
         if cls == "WELD" or comp.type.upper().startswith("WELD"):
             # 幻影焊点：虚线小圆（ISOGEN 幻影焊缝画法）
-            canvas.pdf.set_line_width(0.25)
+            canvas.pdf.set_line_width(0.2)
             with canvas.pdf.local_context():
                 canvas.pdf.set_dash_pattern(dash=0.9, gap=0.7)
                 canvas.pdf.ellipse(at[0] - 0.7, at[1] - 0.7, 1.4, 1.4, style="D")
@@ -2540,7 +2540,7 @@ def _draw_phantom_mate(canvas: _Canvas, proj: Projector, doc: PcfDocument,
             if _draw_symbol_2pt(canvas, comp.skey, e0, e1, proj=proj,
                                 run3=run3, wp=at3, across=across,
                                 proportional=proj.proportional,
-                                width=0.3, dashed=True,
+                                width=0.2, dashed=True,
                                 anchor_exit=near_last):
                 continue
             # ASC 库缺符号时的手写虚线回退：弯头画两腿折线，三通/支管台
@@ -2555,14 +2555,14 @@ def _draw_phantom_mate(canvas: _Canvas, proj: Projector, doc: PcfDocument,
                 ln = _v2_len(ref)
                 u_out = _v2_scale(ref, 1.0 / ln) if ln > 1e-9 else u
                 corner = _v2_add(at, _v2_scale(u_out, leg))
-                canvas.dashed(corner, at, width=0.3)
+                canvas.dashed(corner, at, width=0.2)
                 far = (e0 if _v2_len(_v2_sub(e1, raw_c)) > _v2_len(_v2_sub(e0, raw_c))
                        else e1)
                 d = _v2_sub(far, raw_c)
                 bl = _v2_len(d)
                 v = _v2_scale(d, 1.0 / bl) if bl > 1e-9 else (-u_out[1], u_out[0])
                 canvas.dashed(corner, _v2_add(corner, _v2_scale(v, leg)),
-                              width=0.3)
+                              width=0.2)
             elif cls in ("TEE", "OLET") and comp.centre_points:
                 # 与实线同款自然腿长（恒定示意尺寸）：原回退直接画 σ 缩
                 # 放真实几何，断点两侧压缩比 0.003~1.0 时虚线三通从不足
@@ -2575,10 +2575,10 @@ def _draw_phantom_mate(canvas: _Canvas, proj: Projector, doc: PcfDocument,
                 ln = _v2_len(ref)
                 u_out = _v2_scale(ref, 1.0 / ln) if ln > 1e-9 else u
                 centre = _v2_add(at, _v2_scale(u_out, leg))
-                canvas.dashed(centre, at, width=0.3)
+                canvas.dashed(centre, at, width=0.2)
                 canvas.dashed(centre,
                               _v2_add(centre, _v2_scale(u_out, leg)),
-                              width=0.3)
+                              width=0.2)
                 for bp in (*comp.branch1_points, *comp.branch2_points):
                     d = _v2_sub(pmap(bp.xyz), raw_c)
                     bl = _v2_len(d)
@@ -2586,9 +2586,9 @@ def _draw_phantom_mate(canvas: _Canvas, proj: Projector, doc: PcfDocument,
                          else (-u_out[1], u_out[0]))
                     canvas.dashed(centre,
                                   _v2_add(centre, _v2_scale(v, leg)),
-                                  width=0.3)
+                                  width=0.2)
             else:
-                canvas.dashed(e0, e1, width=0.3)
+                canvas.dashed(e0, e1, width=0.2)
 
 
 def _junction_out_dir(doc: PcfDocument, cont: Continuation,
@@ -2682,7 +2682,7 @@ def _draw_line_tie_in(canvas: _Canvas, proj: Projector, cont: Continuation,
     else:
         out = _junction_out_dir(doc, cont, proj, draw_centre)
         tip = _v2_add(at, _v2_scale(out, _LINE_TIE_STUB_MM))
-        canvas.dashed(at, tip, width=0.35)
+        canvas.dashed(at, tip, width=0.2)
 
     lines = _cont_callout_lines(doc, cont, options)
     if junction_boxes is not None:
