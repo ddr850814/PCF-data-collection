@@ -747,7 +747,7 @@ def _draw_nozzle_tag(canvas: _Canvas, anchor: Vec2, ref: str,
     canvas.line(anchor, edge, width=0.15)
     with canvas.pdf.local_context():
         canvas.pdf.set_fill_color(255, 255, 255)
-        canvas.pdf.set_line_width(0.25)
+        canvas.pdf.set_line_width(0.2)
         canvas.pdf.rect(pos[0] - box_w / 2, pos[1] - box_h / 2,
                         box_w, box_h, style="DF")
     top = pos[1] - box_h / 2 + pad + cap
@@ -3645,7 +3645,7 @@ def _draw_callout_box(canvas: _Canvas, anchor: Vec2, label: str,
     canvas.line(anchor, edge, width=0.15)
     with canvas.pdf.local_context():
         canvas.pdf.set_fill_color(255, 255, 255)
-        canvas.pdf.set_line_width(0.3)
+        canvas.pdf.set_line_width(0.2)
         canvas.pdf.rect(pos[0] - box_w / 2, pos[1] - box_h / 2, box_w, box_h,
                         style="DF")
     canvas.text((pos[0], pos[1] + _CALLOUT_CAP / 2), label, size=_CALLOUT_FONT)

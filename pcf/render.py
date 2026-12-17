@@ -2306,7 +2306,7 @@ def _place_box_callout(canvas: _Canvas, anchor: Vec2, lines: list[str],
 
     with canvas.pdf.local_context():
         canvas.pdf.set_fill_color(255, 255, 255)
-        canvas.pdf.set_line_width(0.3)
+        canvas.pdf.set_line_width(0.2)
         canvas.pdf.rect(pos[0] - w / 2, pos[1] - h / 2, w, h, style="DF")
     top = pos[1] - h / 2 + _CONT_PAD_MM + _CONT_CAP
     for n, line in enumerate(lines):
