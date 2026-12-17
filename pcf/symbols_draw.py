@@ -2140,13 +2140,15 @@ def _slope_tag_runs(comps: list[tuple[Component, str]],
                     ) -> list[tuple[Vec3, Vec3, float]]:
     """坡度管段收集 + 相邻续接合并：返回 (起点, 终点, 陡度)。
 
-    默认每段直管独立标注（标在该段旁边）；仅当与上一条链端点相接
-    （1mm 容差，任一向）且陡度同级（相对差 <5%）时并入该链。不按管
-    线号整组合并——同管线不相邻的坡度段（间隔竖直管/远距离）各标各
-    的，锚点必须落在实际坡度段旁。
+    相邻续接合并：与上一条链端点相接（1mm 容差，任一向）且陡度同级
+    （相对差 <5%）且同管线时并入该链。同管线多条坡度链只标最长一条
+    （2026-12-17 用户定稿）：坡度是管线级属性，标一次即达意，每段都
+    标反而喧宾夺主——组内取三维长度最大者，并列取文档序在前者。不
+    按管线号整组合并——锚点必须落在实际坡度段旁，不相邻的坡度段不
+    续接。
     """
-    runs: list[tuple[Vec3, Vec3, float]] = []
-    for c, _ref in comps:
+    runs: list[tuple[Vec3, Vec3, float, str]] = []
+    for c, ref in comps:
         if classify(c.type, c.skey) != "PIPE" or len(c.end_points) < 2:
             continue
         a, b = c.end_points[0].xyz, c.end_points[1].xyz
@@ -2157,27 +2159,35 @@ def _slope_tag_runs(comps: list[tuple[Component, str]],
         slope = dz / run
         if not (_SLOPE_MIN <= slope < _SLOPE_MAX):
             continue
-        if runs:
-            pa, pb, ps = runs[-1]
+        if runs and runs[-1][3] == ref:
+            pa, pb, ps, pr = runs[-1]
             if abs(slope - ps) / ps < 0.05:
                 if math.hypot(pb[0] - a[0], pb[1] - a[1],
                               pb[2] - a[2]) < 1.0:
-                    runs[-1] = (pa, b, ps)
+                    runs[-1] = (pa, b, ps, pr)
                     continue
                 if math.hypot(pb[0] - b[0], pb[1] - b[1],
                               pb[2] - b[2]) < 1.0:
-                    runs[-1] = (pa, a, ps)
+                    runs[-1] = (pa, a, ps, pr)
                     continue
                 if math.hypot(pa[0] - b[0], pa[1] - b[1],
                               pa[2] - b[2]) < 1.0:
-                    runs[-1] = (pb, a, ps)
+                    runs[-1] = (pb, a, ps, pr)
                     continue
                 if math.hypot(pa[0] - a[0], pa[1] - a[1],
                               pa[2] - a[2]) < 1.0:
-                    runs[-1] = (pb, b, ps)
+                    runs[-1] = (pb, b, ps, pr)
                     continue
-        runs.append((a, b, slope))
-    return runs
+        runs.append((a, b, slope, ref))
+    best: dict[str, int] = {}
+    for i, (a, b, _s, ref) in enumerate(runs):
+        j = best.get(ref)
+        if j is None or math.hypot(b[0] - a[0], b[1] - a[1],
+                                   b[2] - a[2]) > math.hypot(
+                runs[j][1][0] - runs[j][0][0], runs[j][1][1] - runs[j][0][1],
+                runs[j][1][2] - runs[j][0][2]):
+            best[ref] = i
+    return [runs[i][:3] for i in sorted(best.values())]
 
 
 def _draw_slope_tags(canvas: _Canvas, projector: Projector,
