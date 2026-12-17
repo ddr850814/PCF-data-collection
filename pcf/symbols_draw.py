@@ -3271,7 +3271,7 @@ def _draw_instrument_tag(canvas: _Canvas, anchor: Vec2, comp: Component) -> None
     canvas.line(anchor, edge, width=0.15)
     with canvas.pdf.local_context():
         canvas.pdf.set_fill_color(255, 255, 255)
-        canvas.circle(centre, r, width=0.35, fill=True)
+        canvas.circle(centre, r, width=0.2, fill=True)
     line_h = cap + 0.5
     for i, s in enumerate(lines):
         y = centre[1] + (i - (len(lines) - 1) / 2) * line_h + cap / 2
