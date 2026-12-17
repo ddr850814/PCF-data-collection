@@ -1678,7 +1678,8 @@ def _render_document(
     instrument_tags: list[tuple[Vec2, Component]] = []
     gasket_block_tasks: list = []
     # SW 端口 SWF 承插标记任务同链收集：组件循环只收集，延后到垫片方块
-    # 之后统一画（焊点路径先画占集，同缝端口任务在去重集上跳过）
+    # 之后统一画（端口层是唯一贴 SWF 通道，端口/焊缝分离定稿
+    # 2026-12-17）
     swf_tasks: list = []
     # 变径「大X小」就地标签同链收集：标注链最末统一避让放置
     bore_tags: list[tuple[Vec2, Vec2, str, float]] = []
@@ -2096,9 +2097,9 @@ def _render_document(
         if not gtask_cc:
             _draw_gasket_mate_blocks(canvas, projector, doc, gtask_comp,
                                      gtask_eps, gtask_bar)
-    # SW 端口 SWF 承插标记统一延后画（组件循环只收集；焊点路径已在上面
-    # 画过并占集，同缝端口任务在 _draw_swf_block 去重集上跳过——一个承
-    # 插接缝只贴一枚）
+    # SW 端口 SWF 承插标记统一延后画（组件循环只收集）。端口层是唯一
+    # 贴 SWF 的通道（端口/焊缝分离定稿 2026-12-17，焊点路径只画焊点）；
+    # 同一接缝双码贴由 _draw_swf_block 去重集兜底，一个承插接缝只贴一枚
     for swf_at, swf_u, swf_h, swf_run3, swf_wp, srgb in swf_tasks:
         if pcolors:
             canvas.set_draw_color(*(srgb or (0, 0, 0)))

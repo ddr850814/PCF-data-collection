@@ -853,6 +853,35 @@ def _draw_equipment_connections(canvas: _Canvas, proj: Projector,
                              pts[0].xyz, doc, options)
 
 
+def _swf_port_targets(comp: Component,
+                      doc: PcfDocument) -> list[tuple[Point, Point]]:
+    """端口枚举：连接码 SW 的端口，成对返回（宿主最近邻接点, 端口）。
+
+    端口与焊缝分离定稿（用户定稿 2026-12-17）：承插符号只由端口层贴，
+    枚举走组件拓扑（连接码），不依赖 WELD 记录——法兰端口无焊缝照贴、
+    合并图关焊点支管口不失符号。扫描 END/BRANCH1-2/PORT-N 全部端口，
+    PIPE 端不再过滤（PIPE-PIPE 对插承口靠 PIPE 侧 SW 码贴）。朝向按宿
+    主端口内向轴定（用户定稿）：u = 宿主最近邻接点（阀对端/三通中心
+    点）− 端口，口朝宿主（承口件）张、杯身包住插入管；横向 _across_v
+    走同轴。不查缝上邻件——WELD 焊口两端同缝点、短支管参选都会把朝
+    向带歪。同一接缝双码贴由 _SWF_MARKED 去重集兜底。
+    """
+    swf_tol = geometry.model_tolerance(doc)
+    targets: list[tuple[Point, Point]] = []
+    for e3 in (*comp.end_points, *comp.branch1_points,
+               *comp.branch2_points, *comp.port_points):
+        if e3.connection_type != "SW":
+            continue
+        others = [q for q in (*comp.connection_points(),
+                              *comp.centre_points)
+                  if geometry.dist(q.xyz, e3.xyz) > swf_tol]
+        if not others:
+            continue
+        targets.append((
+            min(others, key=lambda q: geometry.dist(q.xyz, e3.xyz)), e3))
+    return targets
+
+
 def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                     doc: PcfDocument,
                     flange_face_pts: dict[int, Vec3] | None = None,
@@ -897,27 +926,11 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
     cont_copy = comp.is_continuation_copy()
     # 链式布局整图缩放：示意腿长同乘 schematic_scale（位置表已缩放）
     leg_mm = _SCHEMATIC_LEG_MM * getattr(proj, "schematic_scale", 1.0)
-    # SW 端口承插标记任务收集：END-POINT 连接码 SW 的端口贴官方 SWF 库
-    # 符号（延后统一画，压过全部组件本体；焊点路径先画占集，此处同缝跳
-    # 过）。口朝宿主（承口件）张、杯身包住插入管：u 取宿主最近邻接点
-    # − 端口（内向轴），横向 _across_v 走同轴。管件自身 SW 端照贴
-    # （承插端口码在 PCF 里落谁头上不定），同一接缝双贴由去重集兜底。
-    if swf_tasks is not None and not cont_copy \
-            and classify(comp.type, comp.skey) != "PIPE":
-        swf_tol = geometry.model_tolerance(doc)
-        for e3 in comp.end_points:
-            if e3.connection_type != "SW":
-                continue
-            # 朝向按宿主端口内向轴定（用户定稿）：u = 宿主最近邻接点
-            # （阀对端/三通中心点）− 端口，口朝宿主（承口件）张、杯身
-            # 包住插入管；横向 _across_v 走同轴。不查缝上邻件——WELD
-            # 焊口两端同缝点、短支管参选都会把朝向带歪。
-            others = [q for q in (*comp.connection_points(),
-                                  *comp.centre_points)
-                      if geometry.dist(q.xyz, e3.xyz) > swf_tol]
-            if not others:
-                continue
-            near = min(others, key=lambda q: geometry.dist(q.xyz, e3.xyz))
+    # SW 端口承插标记任务收集：连接码 SW 的端口贴官方 SWF 库符号（延后
+    # 统一画，压过全部组件本体）。焊点路径不再贴符号（端口/焊缝分离定
+    # 稿 2026-12-17），端口层是唯一通道；同一接缝双码贴由去重集兜底。
+    if swf_tasks is not None and not cont_copy:
+        for near, e3 in _swf_port_targets(comp, doc):
             swf_tasks.append((proj.page(e3.xyz),
                               _v2_sub(proj.page(near.xyz), proj.page(e3.xyz)),
                               flange_bar,
@@ -3329,16 +3342,13 @@ def _draw_olet(canvas: _Canvas, proj: Projector, centre: Vec2, branch: Vec2,
     return face
 
 
-_SW_SPINE_MM = 2.6      # across the run: the socket shoulder
-_SW_ARM_MM = 1.3        # along the run: the socket depth
-
-
 def _draw_weld_symbol(canvas: _Canvas, proj: Projector, weld: Weld,
                       dot: Vec2, dashed: bool = False) -> None:
-    """The symbol for one weld, chosen by joint type.
+    """The symbol for one weld: a filled dot; dashed ring for 示意焊.
 
-    A butt weld is a filled dot (the whole joint is the circumference); a
-    **socket** weld is a square bracket opening towards the inserted member.
+    Socket-weld marks are a port-layer concern（端口/焊缝分离定稿
+    2026-12-17）: the port enumeration (_swf_port_targets) stamps SWF
+    symbols from component connection codes, independent of weld records.
     ``dashed``（空 skey 挂点处的连接焊，用户定稿 2026-12）改画虚线圆环：
     支管焊到主管、模型无主管侧 WELD 记录的示意焊，跨图双写两侧各自编号
     照常。环用 8 段虚线弦近似（dashed 线段通道 PDF/场景/GUI 回放通用，
@@ -3353,32 +3363,7 @@ def _draw_weld_symbol(canvas: _Canvas, proj: Projector, weld: Weld,
         for a, b in zip(pts, pts[1:] + pts[:1]):
             canvas.dashed(a, b, width=0.2, dash=0.45, record=False)
         return
-    if weld.joint != "SW" or weld.insert_toward is None:
-        canvas.dot(dot, r=0.9)
-        return
-
-    # Along-run direction, measured on the page so the NTS warp and skew are
-    # already baked in, pointing at the member that goes into the socket.
-    along = _v2_norm(_v2_sub(proj.page(weld.insert_toward), dot))
-    if along == (0.0, 0.0):
-        canvas.dot(dot, r=0.9)
-        return
-    # 承插缝贴官方 SWF 库符号（口朝承口件张、杯身包住插入管，与端口
-    # 路径同向；_SWF_MARKED 占集与端口延后任务去重）。库缺 SWF 回退
-    # 手绘方括号（老画法，括号仍朝插入件）。
-    if _draw_swf_block(canvas, proj, dot, _v2_scale(along, -1.0),
-                       _SW_SPINE_MM,
-                       _v2_sub(weld.xyz, weld.insert_toward),
-                       weld.insert_toward):
-        return
-    across = _iso_cross_dir(proj, along)
-    half = _SW_SPINE_MM / 2
-    spine_a = _v2_add(dot, _v2_scale(across, half))
-    spine_b = _v2_add(dot, _v2_scale(across, -half))
-    arm = _v2_scale(along, _SW_ARM_MM)
-    canvas.polyline([_v2_add(spine_a, arm), spine_a, spine_b,
-                     _v2_add(spine_b, arm)], width=0.2, record=False,
-                    color=_paint_color(proj, SYMBOL_COLOR))
+    canvas.dot(dot, r=0.9)
 
 
 # --- 传统 Isogen 管架符号 ---------------------------------------------------
