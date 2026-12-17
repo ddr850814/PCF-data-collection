@@ -1269,7 +1269,7 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                              at[1] + (x1 * u[1] + y1 * v[1]) * scale),
                             (at[0] + (x2 * u[0] + y2 * v[0]) * scale,
                              at[1] + (x2 * u[1] + y2 * v[1]) * scale),
-                            width=0.2)
+                            width=0.2, color=SYMBOL_COLOR)
                 else:
                     length, width = 2.0, 1.2
                     tip = (at[0] + u[0] * length / 2, at[1] + u[1] * length / 2)
@@ -1277,7 +1277,9 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                           at[1] - u[1] * length / 2 + v[1] * width / 2)
                     b2 = (at[0] - u[0] * length / 2 - v[0] * width / 2,
                           at[1] - u[1] * length / 2 - v[1] * width / 2)
+                    canvas.pdf.set_fill_color(0, 0, 255)
                     canvas.pdf.polygon([tip, b1, b2], style="F")
+                    canvas.pdf.set_fill_color(0, 0, 0)
         return None
 
     if cls == "PIPE":
@@ -1335,7 +1337,7 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
             if cont_copy:
                 canvas.dashed(a, b, width=0.2)
             else:
-                canvas.line(a, b, width=0.55)
+                canvas.line(a, b, width=0.55, color=RUN_COLOR)
             if not cont_copy and (comp.skey or "").upper().startswith("FP") \
                     and comp.type.upper().replace("_", "-") == "PIPE-FIXED":
                 # 复合管段（FP**，PIPE-FIXED）自带整体法兰端（PJ/RJ 接，
@@ -1372,23 +1374,24 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                 for p, q in zip(chain, chain[1:]):
                     canvas.dashed(p, q, width=0.2)
             else:
-                canvas.polyline(chain, width=0.55)
+                canvas.polyline(chain, width=0.55, color=RUN_COLOR)
             branch = b_end
             if branch is not None and corners:
                 if cont_copy:
                     canvas.dashed(corners[0], branch, width=0.2)
                 else:
-                    canvas.line(corners[0], branch, width=0.55)
+                    canvas.line(corners[0], branch, width=0.55, color=RUN_COLOR)
             return corners[0]
 
     elif cls == "TEE":
         anchor = None
         centre = cps[0] if cps else None
         if cont_copy:
-            def stroke(p, q, _w=0.2, **_kw):
+            def stroke(p, q, **_kw):
                 canvas.dashed(p, q, width=0.2)
         else:
-            stroke = canvas.line
+            def stroke(p, q, **_kw):
+                canvas.line(p, q, color=RUN_COLOR, **_kw)
         if len(eps) >= 2:
             c0 = centre if centre is not None else _v2_mid(eps[0], eps[1])
             if proj.proportional:
@@ -1721,6 +1724,11 @@ def _draw_flso_block(canvas: _Canvas, proj: Projector, at: Vec2, u_in: Vec2,
 
 # 本图已贴 SWF 承插标记的图面点：焊点路径与端口延后任务双入口去重——
 # 同一承插接缝只贴一枚（焊点路径在组件循环后先画占集，端口任务查集跳过）。
+# 全图配色（用户定稿 2026-12-17）：实际存在的符号笔画蓝、直管/弯头/三通
+# 实线笔画红，其余一律黑——幻影/虚线件（跨图副本）也保持黑，只有实线染色。
+SYMBOL_COLOR = (0, 0, 255)
+RUN_COLOR = (255, 0, 0)
+
 _SWF_MARKED: list[Vec2] = []
 
 
@@ -2823,7 +2831,12 @@ def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,
             kept.append(s1)
         if kept:
             sym = kept
-    draw = canvas.dashed if dashed else canvas.line
+    if dashed:
+        # 幻影符号保持黑（幻影零件一律黑，用户定稿 2026-12-17）
+        draw = canvas.dashed
+    else:
+        def draw(a, b, width=width, record=True):
+            canvas.line(a, b, width=width, record=record, color=SYMBOL_COLOR)
     # flow dependent 镜像（CK**/VTM 止回阀族，FLOW 2）：整符 X 轴按跨距
     # 中点翻转（x → stop[0]-x）——内置流向箭头反向，对称轮廓不变，跨度
     # 覆盖 p0→p1 不变，锚点/残差校正全部照旧。
@@ -2921,30 +2934,31 @@ def _draw_valve(canvas: _Canvas, proj: Projector, eps: list[Vec2],
         perp = _iso_cross_dir(proj, axis) if proj is not None else _v2_perp(axis)
         a = _v2_add(end, _v2_scale(perp, half_w))
         b = _v2_add(end, _v2_scale(perp, -half_w))
-        canvas.polyline([a, mid, b, a], width=0.4)
+        canvas.polyline([a, mid, b, a], width=0.4, color=SYMBOL_COLOR)
     subtype = valve_subtype(comp.description, comp.skey)
     if subtype == "BALL":
         with canvas.pdf.local_context():
             canvas.pdf.set_fill_color(255, 255, 255)
-            canvas.circle(mid, 1.1, width=0.35, fill=True)
+            canvas.circle(mid, 1.1, width=0.35, fill=True, color=SYMBOL_COLOR)
     elif subtype == "GLOBE":
         canvas.dot(mid, r=1.0)
     elif subtype == "CHECK":
         axis = _v2_norm(_v2_sub(eps[1], eps[0])) if len(eps) > 1 else (1.0, 0.0)
         perp = _v2_perp(axis)
         tip = _v2_add(mid, _v2_scale(perp, -2.2))
-        canvas.line(mid, tip, width=0.35)
+        canvas.line(mid, tip, width=0.35, color=SYMBOL_COLOR)
         canvas.dot(tip, r=0.5)
     elif subtype == "BUTTERFLY":
         axis = _v2_norm(_v2_sub(eps[1], eps[0])) if len(eps) > 1 else (1.0, 0.0)
         perp = _v2_perp(axis)
         canvas.line(_v2_add(mid, _v2_scale(perp, 1.8)),
-                    _v2_add(mid, _v2_scale(perp, -1.8)), width=0.7)
+                    _v2_add(mid, _v2_scale(perp, -1.8)), width=0.7,
+                    color=SYMBOL_COLOR)
     elif subtype == "PLUG":
         canvas.polyline([
             (mid[0] - 1.1, mid[1] - 1.1), (mid[0] + 1.1, mid[1] - 1.1),
             (mid[0] + 1.1, mid[1] + 1.1), (mid[0] - 1.1, mid[1] + 1.1),
-        ], width=0.35, close=True)
+        ], width=0.35, close=True, color=SYMBOL_COLOR)
     elif subtype == "RELIEF":
         canvas.text((mid[0], mid[1] - 2.4), "PSV", size=5.0)
 

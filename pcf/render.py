@@ -644,6 +644,14 @@ class _Canvas:
         # longer leaders, <1 packs them tighter and tolerates near-touching.
         self.spread = spread
         self.pad = 0.6 * spread
+        # 当前描边色：管线分色模式经 set_draw_color 改写；显式 color 笔画
+        # （实线符号蓝/直管红）画完恢复到此色，管线分色不被一笔吃掉
+        self._stroke_color = (0, 0, 0)
+
+    def set_draw_color(self, r, g, b) -> None:
+        """记录并设置描边色——显式 color 笔画结束恢复到这个色。"""
+        self._stroke_color = (r, g, b)
+        self.pdf.set_draw_color(r, g, b)
 
     def _record_segment(self, a: Vec2, b: Vec2) -> None:
         self.segments.append((a, b))
@@ -662,18 +670,28 @@ class _Canvas:
         with self.pdf.tags(*tags):
             yield
 
-    def line(self, a: Vec2, b: Vec2, width: float = 0.4, record: bool = True) -> None:
+    def line(self, a: Vec2, b: Vec2, width: float = 0.4, record: bool = True,
+             color: tuple[int, int, int] | None = None) -> None:
+        if color is not None:
+            self.pdf.set_draw_color(*color)
         self.pdf.set_line_width(width)
         self.pdf.line(a[0], a[1], b[0], b[1])
+        if color is not None:
+            self.pdf.set_draw_color(*self._stroke_color)
         if record:
             self._record_segment(a, b)
 
     def dashed(self, a: Vec2, b: Vec2, width: float = 0.2, dash: float = 1.2,
-               record: bool = True) -> None:
+               record: bool = True,
+               color: tuple[int, int, int] | None = None) -> None:
+        if color is not None:
+            self.pdf.set_draw_color(*color)
         self.pdf.set_line_width(width)
         with self.pdf.local_context():
             self.pdf.set_dash_pattern(dash=dash, gap=dash * 0.8)
             self.pdf.line(a[0], a[1], b[0], b[1])
+        if color is not None:
+            self.pdf.set_draw_color(*self._stroke_color)
         if record:
             # 双登记：segments 供 place_label/尺寸等通用评分看见虚线（否则
             # 接图盒子落虚线上白底盖线——34a6404 单集曾致回归）；dashed_
@@ -682,22 +700,32 @@ class _Canvas:
             self.dashed_segments.append((a, b))
 
     def polyline(self, pts: list[Vec2], width: float = 0.4, close: bool = False,
-                 record: bool = True) -> None:
+                 record: bool = True,
+                 color: tuple[int, int, int] | None = None) -> None:
+        if color is not None:
+            self.pdf.set_draw_color(*color)
         self.pdf.set_line_width(width)
         for p, q in zip(pts, pts[1:]):
             self.pdf.line(p[0], p[1], q[0], q[1])
         if close and len(pts) > 2:
             self.pdf.line(pts[-1][0], pts[-1][1], pts[0][0], pts[0][1])
+        if color is not None:
+            self.pdf.set_draw_color(*self._stroke_color)
         if record:
             for p, q in zip(pts, pts[1:]):
                 self._record_segment(p, q)
             if close and len(pts) > 2:
                 self._record_segment(pts[-1], pts[0])
 
-    def circle(self, centre: Vec2, r: float, width: float = 0.3, fill: bool = False) -> None:
+    def circle(self, centre: Vec2, r: float, width: float = 0.3, fill: bool = False,
+               color: tuple[int, int, int] | None = None) -> None:
+        if color is not None:
+            self.pdf.set_draw_color(*color)
         self.pdf.set_line_width(width)
         style = "DF" if fill else "D"
         self.pdf.ellipse(centre[0] - r, centre[1] - r, r * 2, r * 2, style=style)
+        if color is not None:
+            self.pdf.set_draw_color(*self._stroke_color)
 
     def dot(self, centre: Vec2, r: float = 0.8) -> None:
         self.pdf.ellipse(centre[0] - r, centre[1] - r, r * 2, r * 2, style="F")
@@ -1394,7 +1422,7 @@ def _draw_pipeline_legend(canvas: _Canvas, colors: dict,
             if row > y + h - 4:
                 break
             with canvas.pdf.local_context():
-                canvas.pdf.set_draw_color(*rgb)
+                canvas.set_draw_color(*rgb)
                 canvas.line((x + 4, row), (x + 24, row), width=1.1)
             canvas.text((x + 28, row + 1), ref, size=7.0, centred=False)
             row += row_h
@@ -1669,7 +1697,7 @@ def _render_document(
             with canvas.tagged(*tag):
                 rgb = pcolors.get(ref or "")
                 if rgb is not None:
-                    canvas.pdf.set_draw_color(*rgb)
+                    canvas.set_draw_color(*rgb)
                     canvas.pdf.set_text_color(*rgb)
                 anchor = _draw_component(canvas, projector, comp, doc,
                                          flange_face_pts, flange_bar_mm,
@@ -1684,7 +1712,7 @@ def _render_document(
             anchors[idx] = anchor
     if pcolors:
         # 公共件（设备管口/接图块/图框/图例）恢复黑色
-        canvas.pdf.set_draw_color(0, 0, 0)
+        canvas.set_draw_color(0, 0, 0)
         canvas.pdf.set_text_color(0, 0, 0)
 
     if equip_recs:
@@ -2062,7 +2090,7 @@ def _render_document(
         # 延后画在恢复黑色之后，按收集时的管线色重上色（否则端口方块
         # 在合并总图配色下恒黑，与本线断色）
         if pcolors:
-            canvas.pdf.set_draw_color(*(grgb or (0, 0, 0)))
+            canvas.set_draw_color(*(grgb or (0, 0, 0)))
         if not gtask_cc:
             _draw_gasket_mate_blocks(canvas, projector, doc, gtask_comp,
                                      gtask_eps, gtask_bar)
@@ -2071,11 +2099,11 @@ def _render_document(
     # 插接缝只贴一枚）
     for swf_at, swf_u, swf_h, swf_run3, swf_wp, srgb in swf_tasks:
         if pcolors:
-            canvas.pdf.set_draw_color(*(srgb or (0, 0, 0)))
+            canvas.set_draw_color(*(srgb or (0, 0, 0)))
         _draw_swf_block(canvas, projector, swf_at, swf_u, swf_h,
                         swf_run3, swf_wp)
     if pcolors:
-        canvas.pdf.set_draw_color(0, 0, 0)
+        canvas.set_draw_color(0, 0, 0)
 
     # ---- 接图/终点盒子延后统一放置（球标后、仪表圈前）------------------------
     # 时序盲区修复：同 cont 循环内盒子先 place、幻影/示意虚线后画，评分时

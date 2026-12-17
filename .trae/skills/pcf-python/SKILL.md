@@ -81,6 +81,7 @@ py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 - 按比例图：孔径正比 2·_bore_half_w，法兰类×B16.5 突面比（1/2"≈1.64→24"≈1.14，C150 全表 21 档最小二乘拟合偏差≤0.05≈0.15mm；锚点 2"→1.53、6"→1.28、12"→1.18）
 - 不按比例图：固定尺寸（法兰杠 3.8/阀 1.9/符号 4.5）；高度 4.5 同时校准轴向自然长度（VB** 800→9.0mm、FLWN 500→4.09mm），改高度连带缩长度、链上留死区，宽度走单独通道
 - 线宽定稿（用户定稿 2026-12-17，原 0.4/0.3/0.4 全改薄）：**符号笔画统一 0.2mm**（_draw_symbol_2pt 默认+全部调用点、流向箭头、管口符号含虚线画法）；**幻影/跨图虚线统一 0.2mm**（render 幻影件手写回退与接图/幻影 stub 0.35、cont_copy 的 ELBOW/TEE/FP/管虚线、GAP）；**焊点虚线圆环 0.2mm**（_draw_weld_symbol dashed 8 弦 0.4→0.2、幻影焊点圈 set_line_width 0.25→0.2）；手绘管件本体仍 0.55mm、垫片邻件方块 0.6mm、管口 gap 连接段与圆圈标记/盒框等辅助线不变
+- 配色定稿（用户定稿 2026-12-17）：**实线符号笔画蓝** SYMBOL_COLOR(0,0,255)（_draw_symbol_2pt 实线分支、流向箭头线条+填充、程序化阀门回退）、**直管/弯头/三通实线红** RUN_COLOR(255,0,0)（PIPE line/ELBOW polyline+腿/TEE stroke），其余一律黑——**幻影/虚线件一律黑**（用户纠偏「幻影零件都是黑色 只改实际存在的」，cont_copy 分支与 render 幻影手写回退全不传色）。实现：_Canvas 的 line/dashed/polyline/circle 加 color 参（set→画→恢复 _stroke_color）；管线分色模式（pipeline_colors）调用点全部改走 canvas.set_draw_color 让恢复目标同步，否则一笔显式色后管线色被重置成黑而丢失；流向箭头填充蓝需 set_fill_color 手动恢复黑
 
 ### END-POSITION 与接图点
 - END-POSITION-OPEN/CLOSED 是文件声明的止点，置信高于连通图行走（模型内 field weld 两端容差内重合，否则 spool 边界无 landmark）；非盲信，经 _is_run_terminus()；END-CONNECTION-* 为跨管线接续跳过；接图点由 continuation 阶段画（图上要的是下一张图名）
