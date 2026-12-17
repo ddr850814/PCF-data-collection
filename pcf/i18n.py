@@ -9,6 +9,11 @@ _lang = "zh"
 _EN = {
     # ---- 标题 / 菜单 / 主面板 ----
     "PCF收集": "PCF Collector",
+    "帮助": "Help",
+    "关于 PCF 收集器": "About PCF Collector",
+    "版本 {v}": "Version {v}",
+    "PCF → 单线轴测图（ISO）渲染器":
+        "PCF → single-line isometric (ISO) drawing renderer",
     "语言": "Language",
     "文件": "File",
     "编码": "Encoding",

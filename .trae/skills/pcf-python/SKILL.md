@@ -33,7 +33,7 @@ py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 ```
 
 - onefile → `dist/PCF收集器.exe`；symbols/ 目录、ttkbootstrap 全量已随 spec 打入；pymupdf/fitz 显式排除
-- 版本号在 `version_info.py`（当前 1.0.0.0，升级时同步四处 filevers/prodvers/FileVersion/ProductVersion）
+- 版本号在 `version_info.py`（当前 1.0.0.0，升级时同步四处 filevers/prodvers/FileVersion/ProductVersion，并同步 `pcf/__init__.py` `__version__`——帮助菜单关于弹窗读后者展示版本与 GitHub 主页）
 
 ## 流程规则（用户定稿 2026-12-10）
 

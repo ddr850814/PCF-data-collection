@@ -12,13 +12,18 @@ import re
 import threading
 import time
 import traceback
+import webbrowser
 import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import filedialog, messagebox, simpledialog
 
 import ttkbootstrap as ttkb
 from ttkbootstrap.constants import *
+from pcf import __version__ as APP_VERSION
 from pcf.i18n import current_lang, detect_lang, set_lang, tr
+
+# 关于弹窗展示的项目主页（与 git remote origin 一致）
+GITHUB_URL = "https://github.com/ddr850814/PCF-data-collection"
 
 try:
     from openpyxl import Workbook
@@ -488,6 +493,9 @@ class PcfApp:
         lang_menu.add_radiobutton(label="English", value="en", variable=self._lang_var,
                                   command=lambda: self._switch_lang("en"))
         menubar.add_cascade(label=tr("语言"), menu=lang_menu)
+        help_menu = tk.Menu(menubar, tearoff=0)
+        help_menu.add_command(label=tr("关于 PCF 收集器"), command=self._show_about)
+        menubar.add_cascade(label=tr("帮助"), menu=help_menu)
         self.root.config(menu=menubar)
 
     # ==================== 跨线程 UI 泵 ====================
@@ -2012,6 +2020,30 @@ class PcfApp:
         ttkb.Button(btns, text=tr("确定"), command=on_ok, bootstyle=SUCCESS).pack(side=RIGHT, padx=4)
         ttkb.Button(btns, text=tr("取消"), command=dlg.destroy, bootstyle=(SECONDARY, OUTLINE)).pack(side=RIGHT)
         dlg.wait_window()
+
+    def _show_about(self):
+        """关于弹窗：软件版本信息与 GitHub 项目地址（链接可点击）"""
+        dlg = ttkb.Toplevel(self.root)
+        dlg.title(tr("关于 PCF 收集器"))
+        dlg.transient(self.root)
+        dlg.resizable(False, False)
+        dlg.grab_set()
+        body = ttkb.Frame(dlg)
+        body.pack(padx=28, pady=(20, 4))
+        ttkb.Label(body, text="PCF 收集器",
+                   font=("TkDefaultFont", 13, "bold")).pack()
+        ttkb.Label(body, text=tr("版本 {v}").format(v=APP_VERSION)).pack(pady=(2, 8))
+        ttkb.Label(body, text=tr("PCF → 单线轴测图（ISO）渲染器"),
+                   bootstyle=SECONDARY).pack()
+        ttkb.Label(body, text="GitHub:", bootstyle=SECONDARY).pack(pady=(12, 0))
+        # ttkbootstrap 无 link 样式：蓝色+下划线+手型光标模拟超链接
+        link = ttkb.Label(body, text=GITHUB_URL, bootstyle=INFO,
+                          font=("TkDefaultFont", 9, "underline"),
+                          cursor="hand2")
+        link.pack()
+        link.bind("<Button-1>", lambda _e: webbrowser.open(GITHUB_URL))
+        ttkb.Button(dlg, text=tr("确定"), command=dlg.destroy,
+                    bootstyle=SUCCESS, width=8).pack(pady=(6, 16))
 
     def _on_render_iso(self):
         """生成轴测图：按管线清单勾选项出图；无清单时提示先打开 PCF 文件夹"""

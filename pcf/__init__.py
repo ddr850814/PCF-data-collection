@@ -115,7 +115,7 @@ from .units import (
 )
 from .welds import Weld, component_spools, derive_welds
 
-__version__ = "0.1.0"
+__version__ = "1.0.0.0"   # 与 version_info.py 的 ProductVersion 同步（关于弹窗展示）
 
 __all__ = [
     "ARCHIVE_SUFFIXES",
