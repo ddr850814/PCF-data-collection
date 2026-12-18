@@ -1962,11 +1962,23 @@ def _render_document(
             for d in members:
                 dim_group[id(d)] = gi
             if len(members) >= 2:
-                d0 = members[0]
-                delta0 = tuple(t - f for f, t in zip(d0.p_from, d0.p_to))
-                if len(_span_axes(projector, d0.p_from, delta0,
-                                  inch_f)) >= 2:
+                # 链 off-axis 判定取组内任一成员（链共线，判定应一致；
+                # 组首只是绘制序，小档首时轴分量投影低于可见阈值会把
+                # 整组误踢出沿线模式——111 兜底档不再生成后 K6 组首换成
+                # 18 小档、93 大档被踢去画单档盒实锤）。任一档跨 ≥2 轴
+                # 即整组走沿线+整段盒。
+                if any(
+                        len(_span_axes(projector, m.p_from,
+                                       tuple(t - f for f, t in
+                                             zip(m.p_from, m.p_to)),
+                                       inch_f)) >= 2
+                        for m in members):
                     skew_members[gi] = members
+        # 注：链组内不再按跨度重排。组内先画档经 _plan_best_dim 的 raw
+        # 方向归线（尺寸线方向=被测线段理想投影方向，精确无散布），定出
+        # 的链线天然精确，后画档归线即整链共线——谁先画方向都准，重排
+        # 失去必要性（曾为小档先定歪线加过跨度降序重排，统一 raw 归线
+        # 后删除）。
         group_line: dict[int, tuple[Vec2, Vec2]] = {}
 
         def canon(k: tuple) -> tuple:

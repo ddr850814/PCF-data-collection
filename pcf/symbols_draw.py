@@ -3355,7 +3355,7 @@ def _draw_olet(canvas: _Canvas, proj: Projector, centre: Vec2, branch: Vec2,
     run that this spool does not have.
 
     Previously this was a 0.55 mm stub line plus a 0.8 mm open circle at the
-    root -- and the weld pass stamps a 0.9 mm *filled* dot at that same
+    root -- and the weld pass stamps a 0.7 mm *filled* dot at that same
     point, so the circle was completely buried and the sheet showed nothing
     but a centreline leaving a dot.
 
@@ -3373,7 +3373,7 @@ def _draw_olet(canvas: _Canvas, proj: Projector, centre: Vec2, branch: Vec2,
         along = _iso_cross_dir(proj, out)
 
     # Stand the boss clear of the weld dot at its root: the weld pass stamps a
-    # 0.9 mm filled dot there, and a box sharing that edge is half swallowed.
+    # 0.7 mm filled dot there, and a box sharing that edge is half swallowed.
     base = _v2_add(centre, _v2_scale(out, _OLET_BASE_MM))
     half = _v2_scale(along, _OLET_HALF_MM)
     rise = _v2_scale(out, _OLET_RISE_MM)
@@ -3400,16 +3400,20 @@ def _draw_weld_symbol(canvas: _Canvas, proj: Projector, weld: Weld,
     照常。环用 8 段虚线弦近似（dashed 线段通道 PDF/场景/GUI 回放通用，
     ellipse 图元无 dash）。Drawn with ``record=False``: weld symbols sit
     on the run and must not perturb dimension placement.
+
+    焊点统一 1.4mm 直径（r=0.7，实心/虚环同尺寸，用户定稿 2026-12-18）：
+    与分页幻影焊点（render.py _draw_phantom_mate 的 1.4mm 虚线圆）一致；
+    预览悬停高亮盖本体 bbox、自动跟随缩到同尺寸。
     """
     if dashed:
-        r = 0.9
+        r = 0.7
         n = 8
         pts = [(dot[0] + r * math.cos(2 * math.pi * i / n),
                 dot[1] + r * math.sin(2 * math.pi * i / n)) for i in range(n)]
         for a, b in zip(pts, pts[1:] + pts[:1]):
             canvas.dashed(a, b, width=0.2, dash=0.45, record=False)
         return
-    canvas.dot(dot, r=0.9)
+    canvas.dot(dot, r=0.7)
 
 
 # --- 传统 Isogen 管架符号 ---------------------------------------------------

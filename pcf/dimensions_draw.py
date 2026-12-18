@@ -23,6 +23,7 @@ from .draw_geom import (Vec2, Vec3, _box_edge_toward, _boxes_overlap,
                         _cap_height_mm, _seg_hits_box, _seg_hits_obb,
                         _segs_close, _segs_cross, _v2_add, _v2_len,
                         _v2_mid, _v2_norm, _v2_perp, _v2_scale, _v2_sub)
+from .projector import _LANDMARK_SNAP_MM
 from .units import coord_to_inch_factor, format_length
 
 if TYPE_CHECKING:
@@ -55,6 +56,9 @@ _MIN_LEG_INCH = 0.25
 # 代价量级 0~20（_score_dim_geometry 单类 1~10），×1000 让"弯头外"几乎
 # 绝对胜出；端点没贴管件（avoid 为空）罚分为 0，退回纯碰撞选边。
 _AVOID_PENALTY = 1000.0
+# 与 symbols_draw._ISO_CROSS_TIE_BAND 同值同义：斜向档延伸线按法兰杠
+# 同规则选「与被测方向叉积最大的轴测轴」，此为判平带（不是浮点 epsilon）。
+_ISO_CROSS_TIE_BAND = 1e-3
 
 
 def _axis_screen_dirs(proj: Projector) -> tuple[Vec2, Vec2, Vec2]:
@@ -278,8 +282,14 @@ def _plan_best_dim(canvas: _Canvas, proj: Projector, p3a: Vec3, p3b: Vec3,
 
     Offset candidates are the world axes NOT spanned by the measured
     segment (both signs), so the leader bars and dimension line stay on an
-    isometric plane. Falls back to the screen perpendicular only for fully
-    skew segments (all three axes spanned, e.g. an overridden diagonal).
+    isometric plane. Non-axis (skew in-plane) runs pick the projected axis
+    most nearly perpendicular to the run -- the flange-bar rule
+    (symbols_draw._iso_cross_dir), elevation first -- so extension bars
+    parallel the flange's upright bar instead of the screen perpendicular,
+    which lies on no iso plane (isometrics are not angle-preserving: the
+    page-perpendicular of a 60-degree plan run lands 8.8 degrees off the
+    flange bar). Screen-perpendicular survives only when no axis candidate
+    remains (axis-aligned run whose other axes are all spanned).
 
     ``prefer`` 是链上相邻档已选的偏移方向：命中它的候选小幅减分——压过
     "推向图面开阔侧"的 ±0.5 偏好、让共享端点的档落在同一条 offset 直线
@@ -300,24 +310,47 @@ def _plan_best_dim(canvas: _Canvas, proj: Projector, p3a: Vec3, p3b: Vec3,
     仍由 _chain_text_alt 换位。
     """
     a, b = proj.page(p3a, snap_nearest=True), proj.page(p3b, snap_nearest=True)
-    if coaxial:
-        # 偏心变径的大小端在平行中心线上，符号布局给小端侧额外横向平移；
-        # 尺寸不能直接连两个实际图面端点（会沿偏心斜弦画）——以大端为锚，
-        # 小端投影回原始管轴：去横向位移、保留轴向位移。
-        raw_a = proj.page(p3a, apply_offset=False)
-        raw_b = proj.page(p3b, apply_offset=False)
-        run = _v2_sub(raw_b, raw_a)
-        run_len = _v2_len(run)
-        if run_len > 1e-9:
-            unit = _v2_scale(run, 1.0 / run_len)
-            ab = _v2_sub(b, a)
+    # raw 方向归线（涵盖原 coaxial trim）：尺寸线方向取两端点 raw 投影
+    # （无 snap、无符号布局位移）的连线方向，b 沿该方向重投影（保留有符
+    # 号轴向分量）。snap（含贴管短路）与符号布局逐点位移让实际页面点带
+    # 0.1-0.3mm 横向散布，短档上两点连线被放大成 ~20° 歪角（H2 唯一
+    # 28mm 档 171.2° 实锤）；raw 投影无这些位移，方向即被测线段的理想
+    # 页面方向（尺寸线平行被测方向）。a 保持 snap 位（端点位置准），b
+    # 只去横向散布。偏心变径（coaxial）原专属此逻辑：大小端中心线平行、
+    # 符号横移致斜弦，重投影回管轴。
+    #
+    # 符号吸附门（T-3001/K2 实锤，2026-12-18）：仪表等符号布局会把跨
+    # 度刻意吸附到轴测轴（纸面 a→b 恰 150°、与符号体精确平行），raw 投
+    # 影却是 168.1°（世界斜向）——此时硬归线会把 b 拖离符号端点、尺寸
+    # 线与画的符号不再平行。判定：raw 本身贴轴（轴族管，归线=纯去噪、
+    # 方向不变）照旧归线；snap 的 a→b 已精确贴轴（|cos|>0.999 ≈2.6°，
+    # 符号吸附是精确轴）= 纸面刻意对齐，尊重纸面位置；其余（NTS 散布/
+    # 法兰修剪/偏心斜弦，均不贴轴）照旧归线。H2/K6 管件（画 raw、snap
+    # 偏离轴 20°）与偏心变径不受影响。
+    raw_a = proj.page(p3a, apply_offset=False)
+    raw_b = proj.page(p3b, apply_offset=False)
+    run = _v2_sub(raw_b, raw_a)
+    run_len = _v2_len(run)
+    if run_len > 1e-9:
+        unit = _v2_scale(run, 1.0 / run_len)
+        dirs = _axis_screen_dirs(proj)
+        raw_on_axis = any(
+            abs(unit[0] * d[0] + unit[1] * d[1]) > 0.999 for d in dirs)
+        ab = _v2_sub(b, a)
+        snap_on_axis = False
+        if _v2_len(ab) > 1e-9:
+            own = _v2_scale(ab, 1.0 / _v2_len(ab))
+            snap_on_axis = any(
+                abs(own[0] * d[0] + own[1] * d[1]) > 0.999 for d in dirs)
+        if raw_on_axis or not snap_on_axis:
             axial = ab[0] * unit[0] + ab[1] * unit[1]
             b = _v2_add(a, _v2_scale(unit, axial))
     if chain_line is not None:
-        # 归线放 coaxial trim 之后：trim 出的端点一并投到链线上，链线
-        # 不再吃符号横移/偏心弦的残余角度。只在本档方向与继承链线近平
-        # 行（|cos|>0.99 ≈ 8°）时归线——拐角折线链跨方向共享端点，硬
-        # 投影会把跨轴分离压缩 cos60°≈0.5，档被压扁改向。
+        # 归线放 raw 归线之后：链组先画档经 raw 归线定的链线方向精确，
+        # 后画档先 raw 归线（与链线自然近平行）再归线到链线锚点空间，
+        # 整链共线共方向。只在本档方向与继承链线近平行（|cos|>0.99
+        # ≈ 8°）时归线——拐角折线链跨方向共享端点，硬投影会把跨轴分
+        # 离压缩 cos60°≈0.5，档被压扁改向。
         anchor, unit = chain_line
         own = _v2_norm(_v2_sub(b, a))
         if abs(own[0] * unit[0] + own[1] * unit[1]) > 0.99:
@@ -329,11 +362,32 @@ def _plan_best_dim(canvas: _Canvas, proj: Projector, p3a: Vec3, p3b: Vec3,
     if screen_axis == (0.0, 0.0):
         return None, 0.0
     dirs = _axis_screen_dirs(proj)
-    cands = [_v2_scale(dirs[i], sign)
-             for i in range(3) if i not in span_axes
-             for sign in (1.0, -1.0)]
-    cands = [d for d in cands
-             if abs(d[0] * screen_axis[0] + d[1] * screen_axis[1]) < 0.95]
+    on_axis = any(abs(screen_axis[0] * d[0] + screen_axis[1] * d[1]) > 0.99
+                  for d in dirs)
+    if on_axis:
+        # 线方向在某轴测轴上（轴族档）：延伸线沿其余轴测轴（轴测图惯例，
+        # 尺寸界线平行轴测轴），过滤掉与线近平行的候选。
+        cands = [_v2_scale(dirs[i], sign)
+                 for i in range(3) if i not in span_axes
+                 for sign in (1.0, -1.0)]
+        cands = [d for d in cands
+                 if abs(d[0] * screen_axis[0] + d[1] * screen_axis[1]) < 0.95]
+    else:
+        # 线方向非轴族（斜向档）：延伸线沿「与被测方向最垂直的轴测轴」，
+        # 与法兰杠横杠同规则（symbols_draw._iso_cross_dir：Z 优先、
+        # 判平带内按固定序取 X/Y）。纸面垂直不在任何轴测平面内——等轴
+        # 测非保角，世界 60° 斜管投到纸面 171.2°、Z 轴投影 90°，纸面垂
+        # 直只有 81.2°：与法兰竖杠差 8.8°（H2/K6 实锤，用户定稿按法兰
+        # 杠对齐）。斜线不与任何轴测轴平行（否则上面 on_axis 已命中），
+        # 而三轴彼此 60° 均布，选中轴与线夹角必 ≥60°，不会近线扎管。
+        cands = []
+        best, best_score = None, 0.0
+        for d in (dirs[2], dirs[0], dirs[1]):
+            score = abs(d[0] * screen_axis[1] - d[1] * screen_axis[0])
+            if score > best_score + _ISO_CROSS_TIE_BAND:
+                best, best_score = d, score
+        if best is not None:
+            cands = [best, _v2_scale(best, -1.0)]
     if not cands:
         perp = _v2_perp(screen_axis)
         cands = [perp, _v2_scale(perp, -1.0)]
@@ -674,17 +728,50 @@ def _span_axes(proj: Projector, p_from: Vec3, delta: Vec3,
     labelled. The page test uses the projector as-is, so the not-to-scale
     warp is included -- it stretches short legs to at least nts_min_mm, which
     is exactly when an offset box becomes worth drawing.
+
+    链式符号压缩门（T-3001/M4、N9 实锤，2026-12-18）：链式布局把符号件摆到
+    符号自然长度（FLBL 盲板 0.82mm），placed 页测在压扁簇内是假信息。腿端
+    页面位由注册点**直接决定**的两种情形都不可信 placed：①腿端本身已注册
+    （M4 立档，46mm 被拒）；②腿端未注册但落在贴管短路半径 _LANDMARK_SNAP_MM
+    内——page() 会把它短路到注册点页面位（N9 斜档腿端距 p_to 5.99 ≤ 10，
+    placed=0.82 即档端距）。这两种都用 raw 投影距离定可见性。真插值的腿
+    端（H2 腿端距注册点 14.22 > 10，placed 是双点平移混合的估计值）维持
+    placed 判定。**raw 通道只在 placed 判定全灭（尺寸原本不可画）时启用**：
+    已有可画轴的尺寸照旧 placed-only——首版对每条腿各自追加 raw 通道，把
+    K2/K4/N522730001 已画出的单轴档升成双轴改走分解盒（K4 18→15+9），
+    图面重构，禁。
     """
     base = proj.page(p_from)
-    axes: list[int] = []
+    candidates: list[tuple[int, tuple[Vec3, float]]] = []
+    placed_axes: list[int] = []
     for i in range(3):
         if abs(delta[i]) * inch_factor < _MIN_LEG_INCH:
             continue
         leg_end = list(p_from)
         leg_end[i] += delta[i]
-        if _v2_len(_v2_sub(proj.page(tuple(leg_end)), base)) >= _MIN_LEG_MM:
-            axes.append(i)
+        leg_end = tuple(leg_end)
+        placed = _v2_len(_v2_sub(proj.page(leg_end), base))
+        if placed >= _MIN_LEG_MM:
+            placed_axes.append(i)
+        else:
+            candidates.append((i, (leg_end, placed)))
+    if placed_axes:
+        return placed_axes
+    axes: list[int] = []
+    for i, (leg_end, _placed) in candidates:
+        if _nearest_registered_mm(proj, leg_end) <= _LANDMARK_SNAP_MM:
+            raw = _v2_len(_v2_sub(
+                proj.page(leg_end, apply_offset=False),
+                proj.page(p_from, apply_offset=False)))
+            if raw >= _MIN_LEG_MM:
+                axes.append(i)
     return axes
+
+
+def _nearest_registered_mm(proj: Projector, p: Vec3) -> float:
+    """World-space distance from ``p`` to the closest chain-layout point."""
+    return min((math.sqrt(sum((a - b) ** 2 for a, b in zip(k, p)))
+                for k in proj.point_offsets), default=math.inf)
 
 
 def _draw_dimension(canvas: _Canvas, proj: Projector, dim: Dimension,
