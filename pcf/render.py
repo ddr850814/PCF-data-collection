@@ -44,7 +44,7 @@ from .dimensions_draw import (_ECC_ALIAS_MM, _axis_screen_dirs,
                               _chain_reducer_groups, _dim_chains,
                               _draw_arrowhead, _draw_dimension,
                               _draw_offset_box, _span_axes)
-from .chain_layout import (_RIDER_EDGE, _RIDER_EXTRA,
+from .chain_layout import (_RIDER_EDGE, _RIDER_EXTRA, _WELD_GAP_BREAK_MM,
                            _SCHEMATIC_LEG_MM, _chain_layout,
                            _natural_run_length)
 from .sheet_tables import (_bom_capacity, _bom_class, _bom_key,
@@ -988,16 +988,6 @@ def render_pdf(
 _NTS_WINDOW_MARGIN = 0.82   # 与 fit()/链式打包同一标注带余量
 _COMP_BOX_MARGIN_MM = 4.5   # 非 PIPE 件图面盒外扩（手轮/球标/法兰杠出头）
 
-# TESO 支管挂点吸附阈值：正常建模挂点偏距全语料 <100mm（8 处实测双峰
-# 分布），超过即拉长焊缝断口（spool 交接坐标系错位，PHWS-22915 实锤
-# 500.9mm）——不吸。吸附会把 BRANCH1 共享世界键上的真实管端（立管底）
-# 拖到主管挂点，立管顶未跟 → 画成 15° 斜线；幻影支管件本不绘制，断口
-# 距离由链布局按真实位移就位如实画出（2026-12 用户定稿：只有幻影件
-# 允许平移，且真实断距不压合）。阈值与 projector._NEAREST_SNAP_MM
-# 同口径（DN≤350 半径量级），500 系断口 500+mm 安全隔离。
-_TESO_SNAP_MM = 200.0
-
-
 def _drawable_comps(doc: PcfDocument) -> list[tuple[Component, str]]:
     """Flat (component, pipeline-reference) list across every pipeline."""
     comps: list[tuple[Component, str]] = []
@@ -1644,18 +1634,39 @@ def _render_document(
     # 模型无主管侧 WELD 记录）改画虚线圆环——跨图双写两侧各自编号照常，
     # 接图短管已由 _tie_in_geometry_present 因挂点件存在而省略。
     stub_pts: list[Vec3] = []
+    # (挂点 CENTRE, 支管端 BRANCH1) 世界点对：挂点焊双写去重用（焊点循环）
+    stub_pairs: list[tuple[Vec3, Vec3]] = []
+    # 断口分流判据（取代旧 200mm 距离门槛；用户定稿 2026-12-18「要确定
+    # 不拉错，而不是设 200 保护」——双峰之间的 AA-36051 斜腿 341mm 曾
+    # 漏网）。命中任一即断口/接缝如实画不吸附：①挂点件自身是接缝双写
+    # 副本（CONTINUATION / MATERIAL-LIST EXCLUDE，PHWS-22915 三通指纹，
+    # 本体材料归对侧）；②BRANCH1 命中长跨焊缝端点（两端距 >300 的 WELD
+    # 记录=跨管线坐标系错位断口，412 图双峰定稿 _WELD_GAP_BREAK_MM）。
+    # 其余挂点示意腿一律吸附拉到主管（吸附会把 BRANCH1 共享世界键上的
+    # 真实管端连坐拖走，所以断口必须挡在键平移之前）。
+    stub_break_pts: list[Vec3] = []
+    for c, _r in comps:
+        if classify(c.type, c.skey) != "WELD":
+            continue
+        w_ends = [p.xyz for p in c.end_points]
+        if (len(w_ends) == 2
+                and geometry.dist(w_ends[0], w_ends[1]) > _WELD_GAP_BREAK_MM):
+            stub_break_pts.extend(w_ends)
     for comp, _ref in comps:
         if not comp.skey or not _skey_draws_nothing(comp.skey):
             continue
         if not comp.centre_points or not comp.branch1_points:
             continue
+        # stub_pts/stub_pairs 无条件收集（虚线圆环判定不受吸附分流影响）
         stub_pts.append(comp.centre_points[0].xyz)
         stub_pts.extend(b.xyz for b in comp.branch1_points)
+        stub_pairs.extend((comp.centre_points[0].xyz, b.xyz)
+                          for b in comp.branch1_points)
+        if comp.is_continuation_copy() or comp.material_excluded():
+            continue
         target = projector.page(comp.centre_points[0].xyz)
         for b in comp.branch1_points:
-            # 挂点偏距超阈=拉长焊缝断口（_TESO_SNAP_MM 双峰依据），不吸：
-            # BRANCH1 与真实管端共享世界键，吸附会连坐拖走真实端点。
-            if geometry.dist(b.xyz, comp.centre_points[0].xyz) > _TESO_SNAP_MM:
+            if any(geometry.dist(b.xyz, p) <= 1e-6 for p in stub_break_pts):
                 continue
             dv = _v2_sub(target, projector.page(b.xyz))
             if _v2_len(dv) <= 1e-6:
@@ -1783,6 +1794,21 @@ def _render_document(
     weld_positions: list[WeldPosition] = []
     weld_dots: list[Vec2] = []
     weld_tol = geometry.model_tolerance(doc)
+    # TEE-STUB 挂点焊图面去重：空 skey 支管台的挂点常双写两条 WELD 记录
+    # （CENTRE/BRANCH1 各一，当一个算）。虚线环只画锚主管挂点（CENTRE）
+    # 侧那条——吸附场景两环同位叠画、断口场景（判据分流不吸附）BRANCH1
+    # 环悬空脱开主管（AA-36051），都只留 CENTRE 环；编号/焊点表/CSV 照
+    # 常双记（定稿 2026-12-18）。
+    stub_skip_keys: set[str] = set()
+    if stub_pairs:
+        stub_tol = weld_tol * 4
+        anchored = [any(geometry.dist(w.xyz, c) <= stub_tol for w in welds)
+                    for c, _b in stub_pairs]
+        for w in welds:
+            for (c, b), has_centre_weld in zip(stub_pairs, anchored):
+                if has_centre_weld and geometry.dist(w.xyz, b) <= stub_tol:
+                    stub_skip_keys.add(weld_key(w))
+                    break
     for weld in welds:
         # 长跨焊缝（两端相距远超容差，PHWR-22915 实锤 500mm）圆心取第
         # 一端点——master 侧接头，焊点坐标本来就在立管上（用户定稿
@@ -1819,10 +1845,13 @@ def _render_document(
             on_stub = stub_pts and any(
                 geometry.dist(weld.xyz, q) <= geometry.model_tolerance(doc) * 4
                 for q in stub_pts)
-            with canvas.tagged("weld", weld.number, wkey,
-                               auto_numbers.get(wkey, weld.number)):
-                _draw_weld_symbol(canvas, projector, weld, dot,
-                                  dashed=on_stub)
+            if not (on_stub and wkey in stub_skip_keys):
+                # 挂点双写 BRANCH1 侧：环由 CENTRE 侧那条画，此条只跳环
+                # （weld_positions 双记不受影响）
+                with canvas.tagged("weld", weld.number, wkey,
+                                   auto_numbers.get(wkey, weld.number)):
+                    _draw_weld_symbol(canvas, projector, weld, dot,
+                                      dashed=on_stub)
         nps = format_bore(weld.bore, doc.units_bore) if weld.bore else "?"
         weld_positions.append(WeldPosition(
             number=weld.number, label=weld.label, joint=weld.joint, nps=nps,
