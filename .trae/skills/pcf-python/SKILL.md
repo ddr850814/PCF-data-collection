@@ -33,6 +33,8 @@ py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 ```
 
 - onefile → `dist/PCF收集器.exe`；symbols/ 目录、ttkbootstrap 全量已随 spec 打入；pymupdf/fitz 显式排除
+- **换 Python 环境必装全套依赖**（2026-12-18 实锤漏装教训）：`py -3.x -m pip install ttkbootstrap openpyxl pillow fpdf2 pymupdf pyinstaller`——fpdf2 是 render.py PDF 后端惰性导入（5 处），漏装则 exe 照常启动但一点出图即 ModuleNotFoundError；镜像卡死换清华源 `-i https://pypi.tuna.tsinghua.edu.cn/simple`
+- UPX：spec `upx=True` 只在 PATH 里能找到 upx 才压缩（静默跳过）；本机 upx.exe 在 `C:\Users\jiazheng\upx\`，打包命令前临时注入 `PATH="$HOME/upx:$PATH"`（Git Bash）——3.15 无压缩 27.9MB，加 UPX 22.4MB
 - 版本号在 `version_info.py`（当前 1.0.0.0，升级时同步四处 filevers/prodvers/FileVersion/ProductVersion，并同步 `pcf/__init__.py` `__version__`——帮助菜单关于弹窗读后者展示版本与 GitHub 主页）
 
 ## 流程规则（用户定稿 2026-12-10）
@@ -68,8 +70,8 @@ py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 - 符号库优先（START→eps[0]、EXIT→eps[1] 双点仿射），手绘仅回退；SAFETY-DISC 归 GASKET 但必须画官方符号，仅普通垫片不画并父标；WT 支管台=主管中心→支管端对齐
 - drop_isolated 扩大到所有 skey（_draw_symbol_2pt 默认 True）：孤立腿（不与任何腿共端点）里只剔竖直短杠（长≤250 符号单位、中心在符号 x 中带 15%~85%）的 tap/接口指示线（RE/RC/II/NC 中位短竖线）；横线/斜线/长线是符号本体笔画不剔——NZFE 管口双长线、FLSW 平行杠、VG 闸阀 bowtie 交叉填充（只剔其中心竖线 1 条）、CK 端部法兰杠、VY 对角线。全语料孤立腿扫描 10 个 skey 甄别定稿：曾试「孤立腿全剔」误伤 32225 闸阀实线 269→259（VG 交叉 10 条被剔）、BR4R 798→795（NZFE/FLSW），收紧后 32225 只少 1 段、BR4R 零差异
 - 法兰常误导出为 COUPLING，派发兼看 description，BOM 只用 classify()
-- 空符号（有意不画 ≠ 查不到回退手绘，两个概念）：_BUILTIN_EMPTY_SYMBOLS 内置 TESO=零长条目（load_symbols setdefault 补缺），_skey_draws_nothing 带缓存判定，_draw_symbol_2pt 入口空符号判定在 span/perp 退化保护**之前** return True；TEE-STUB 双写（两侧 PCF 各记一次、无 ITEM-CODE 纯挂点标记）：空 skey 挂点 BRANCH1-POINT 经 point_offsets 吸附到主管 CENTRE-POINT 页面位置，主管处无 WELD 记录、图上焊点=被吸附搬过去的支管端焊应画虚线圆环（_draw_weld_symbol dashed 8 段弦近似）；合并图剔双写边界客侧副本（只剔有连接的、归属件在本图才剔）
-- **挂点焊双写图面去重（用户定稿 2026-12-18「修复问题」，AA-36051 实锤）**：同一 TEE-STUB 的挂点常双写两条 WELD 记录（CENTRE/BRANCH1 各一，用户定稿规则=两个焊点当一个算）→ 图面画两个虚线圆环；且支管偏距超 `_TESO_SNAP_MM=200` 不吸附时（300 口径斜腿偏距 341mm=241×√2），BRANCH1 侧环悬在腿端离主管线 2.9mm「脱开」、CENTRE 侧环正常压线——图面去重只画一个环、**锚主管挂点（CENTRE）侧那条**：render.py stub_pts 构建处同步收集 stub_pairs=[(centre_xyz, branch_xyz)]，焊点循环里 stub_skip_keys 收「pair 有 CENTRE 侧 WELD 且本焊点 xyz 命中 BRANCH1」的 weld_key，画环判定 on_stub ∧ wkey∈skip 则整个跳环（weld_positions.append 不动——编号/焊点表/CSV 照常双记）；**只在双写时去重**（单 WELD 记录照画，has_centre_weld 门控）；`_TESO_SNAP_MM=200` 不动（护 PHWS-22915 断口吸附禁用）。验证：probe_phantom hook R._Canvas.dashed——AA-36051 两组各 8 段弦六边形环→一组（只剩 151.1,94.1 的 CENTRE 侧）；回归 254 张剥离 CreationDate+/ID 后逐字节零变化（语料扫描确认 0 张含该双写模式，AA 系不在语料集）；render 结果 welds 表 WELD 9/11 双记保留
+- 空符号（有意不画 ≠ 查不到回退手绘，两个概念）：_BUILTIN_EMPTY_SYMBOLS 内置 TESO=零长条目（load_symbols setdefault 补缺），_skey_draws_nothing 带缓存判定，_draw_symbol_2pt 入口空符号判定在 span/perp 退化保护**之前** return True；TEE-STUB 双写（两侧 PCF 各记一次、无 ITEM-CODE 纯挂点标记）：空 skey 挂点 BRANCH1-POINT 经 point_offsets 吸附到主管 CENTRE-POINT 页面位置，挂点焊画法走三态定稿（见下条）；合并图剔双写边界客侧副本（只剔有连接的、归属件在本图才剔）
+- **挂点焊画法三态定稿（用户定稿 2026-12-18「按支管口一侧算」，取代旧"虚线示意环"与"双写只画 CENTRE 侧环"两规则）**：挂点（TEE-STUB/TESO/OLET）处焊点画法只看**支管口（BRANCH1）一侧**有无显式 WELD 记录——①记录在本图=**实心 dot**（welds.py 已废 OLET CENTRE 无条件 set-on 推导焊，39005 焊点 10 实锤：推导焊与支管口真记录并存的错语义）；②记录不在本图（邻图 derive_welds 有，语料 366 图实扫 25 对）=**空心描边环** `canvas.circle(r=0.7,width=0.2)`——无编号、不进焊点表、不可点击，单图渲染无 neighbour_docs 无从判"没有"→保守画环提示；③全套文档都没有（10 对）=**不画**。双写两条 WELD 记录（CENTRE/BRANCH1 各一）仍当一个算：stub_skip_keys 收 CENTRE 侧记录一律跳画、BRANCH1 侧画实心；编号/焊点表/CSV 照常双记。虚线"示意焊"已废（_draw_weld_symbol 只剩实心 dot）；挂点吸附不变（BRANCH1 页面位吸附到 CENTRE，断口分流 stub_break_pts 不吸附）
 - 阀柄独立 skey（01SP/03SP/04SP/10SP）已归一 START=(0,0)，+X 旋到 SPINDLE-DIRECTION 投影、+Y 旋到轮盘平面内管轴方向投影（臂顺管：立管阀臂竖直、平管阀臂顺管；operator 三元组）
 
 ### 复合管系整体法兰端方块（FLSO 同款）

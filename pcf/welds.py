@@ -7,8 +7,10 @@ Real-world PCF exports encode welds three ways, all handled here:
    contains "weld" and whose end-points are at most ~1/4" apart -- the span
    between the end-points *is* the root gap (the dominant Revit-exporter
    dialect).
-3. Set-on branch attachments (TEE-SET-ON / OLET / ELBOLET): the fitting is
-   welded to the header at its CENTRE-POINT.
+3. Set-on branch attachments (TEE-SET-ON / OLET / ELBOLET): NOT derived here.
+   The branch connection weld follows the branch-mouth side (BRANCH1-POINT)
+   only when that side carries an explicit WELD record; its three-state
+   presentation (solid / hollow ring / omitted) is render.py's job.
 
 Optionally, coincident end-points of two weldable components with no weld
 record between them are reported as field-fit welds (FFW).
@@ -254,35 +256,13 @@ def derive_welds(
             continue
 
         if ctype == "OLET" and comp.centre_points:
-            if comp.material_excluded():
-                # 对侧支管台副本（CONTINUATION/EXCLUDE）：其 set-on 焊属于
-                # 归属图（那边有显式 WELD 记录），本图不编号不画点
-                continue
-            centre = comp.centre_points[0]
-            branch_bore = comp.branch1_points[0].bore if comp.branch1_points else comp.bore
-            raw.append(((idx, 0), dict(
-                label="SW", joint="FW", source="set-on",
-                x=centre.x, y=centre.y, z=centre.z, bore=branch_bore, gap=None,
-                pipeline=pipeline_of[idx], description=comp.description, uci=comp.uci,
-                neighbors=_neighbor_names(comps, graph, idx),
-            )))
-
-    # OLET set-on 两遍法去重：文档序里 OLET 可能先于其显式 WELD 记录
-    # 出现，逐条只查"已登记列表"会漏判（同点双编号）。主流程跑完后统一
-    # 判重——set-on 焊点与任何显式/活接头焊同位（容差内）即剔除；
-    # set-on 相互同位保留先到者（与旧单遍口径一致）
-    kept: list[tuple[tuple, dict]] = []
-    fixed_pts = [(kw["x"], kw["y"], kw["z"]) for _, kw in raw
-                 if kw["source"] != "set-on"]
-    for item in raw:
-        kw = item[1]
-        if kw["source"] == "set-on":
-            pt = (kw["x"], kw["y"], kw["z"])
-            if any(geometry.dist(pt, fp) <= tolerance for fp in fixed_pts):
-                continue
-            fixed_pts.append(pt)
-        kept.append(item)
-    raw = kept
+            # 挂点焊三态定稿（用户 2026-12-18「按支管口一侧算」）：挂点处
+            # 画不画、画什么，全由支管口（BRANCH1）一侧有无显式 WELD 记录
+            # 决定——记录在本图 = 实心点（主流程已收录该记录，这里不再在
+            # CENTRE 推导第二道）；记录在邻图 = 渲染端画空心环提示；整套
+            # 都没有 = 不画。旧的 CENTRE 无条件 set-on 推导焊已废（39005
+            # 焊点 10 实锤：推导焊与支管口真记录并存的错语义）。
+            continue
 
     welds_positions = [(kw["x"], kw["y"], kw["z"]) for _, kw in raw]
 

@@ -1630,11 +1630,12 @@ def _render_document(
     # 偏距处（页面上约一个示意腿长）会悬空——把 BRANCH1 吸附到主管挂点
     # CENTRE-POINT 的图面位置：支管直接长到主管中心线，其上的焊点随同
     # 一世界点落到主管上（用户定稿 2026-12）。同点键在 point_offsets 通道
-    # 上叠加（链式/按比例两路都走这段）。挂点处焊点（支管焊主管的连接焊，
-    # 模型无主管侧 WELD 记录）改画虚线圆环——跨图双写两侧各自编号照常，
-    # 接图短管已由 _tie_in_geometry_present 因挂点件存在而省略。
-    stub_pts: list[Vec3] = []
-    # (挂点 CENTRE, 支管端 BRANCH1) 世界点对：挂点焊双写去重用（焊点循环）
+    # 上叠加（链式/按比例两路都走这段）。挂点处焊点画法走三态定稿（用户
+    # 2026-12-18「按支管口一侧算」：本图实心/邻图空心环/全套无不画，见
+    # 焊点循环与空心环段），跨图双写两侧各自编号照常，接图短管已由
+    # _tie_in_geometry_present 因挂点件存在而省略。
+    # (挂点 CENTRE, 支管端 BRANCH1) 世界点对：挂点焊双写去重与空心环三态
+    # 判定用（焊点循环）
     stub_pairs: list[tuple[Vec3, Vec3]] = []
     # 断口分流判据（取代旧 200mm 距离门槛；用户定稿 2026-12-18「要确定
     # 不拉错，而不是设 200 保护」——双峰之间的 AA-36051 斜腿 341mm 曾
@@ -1657,9 +1658,7 @@ def _render_document(
             continue
         if not comp.centre_points or not comp.branch1_points:
             continue
-        # stub_pts/stub_pairs 无条件收集（虚线圆环判定不受吸附分流影响）
-        stub_pts.append(comp.centre_points[0].xyz)
-        stub_pts.extend(b.xyz for b in comp.branch1_points)
+        # stub_pairs 无条件收集（三态判定不受吸附分流影响）
         stub_pairs.extend((comp.centre_points[0].xyz, b.xyz)
                           for b in comp.branch1_points)
         if comp.is_continuation_copy() or comp.material_excluded():
@@ -1794,19 +1793,18 @@ def _render_document(
     weld_positions: list[WeldPosition] = []
     weld_dots: list[Vec2] = []
     weld_tol = geometry.model_tolerance(doc)
-    # TEE-STUB 挂点焊图面去重：空 skey 支管台的挂点常双写两条 WELD 记录
-    # （CENTRE/BRANCH1 各一，当一个算）。虚线环只画锚主管挂点（CENTRE）
-    # 侧那条——吸附场景两环同位叠画、断口场景（判据分流不吸附）BRANCH1
-    # 环悬空脱开主管（AA-36051），都只留 CENTRE 环；编号/焊点表/CSV 照
-    # 常双记（定稿 2026-12-18）。
+    # TEE-STUB 挂点焊画法三态定稿（用户 2026-12-18「按支管口一侧算」，
+    # 取代旧"CENTRE 侧画环/BRANCH1 侧跳环"规则）：挂点常双写两条 WELD
+    # 记录（CENTRE/BRANCH1 各一，当一个算），画法只看支管口（BRANCH1）
+    # 一侧——本图有记录 = BRANCH1 侧那条画实心；记录在邻图/全套没有时
+    # CENTRE 侧记录也不画（画法交给焊点循环后的空心环段）。因此 CENTRE
+    # 侧双写记录一律跳画；编号/焊点表/CSV 照常双记（定稿 2026-12-18）。
     stub_skip_keys: set[str] = set()
     if stub_pairs:
         stub_tol = weld_tol * 4
-        anchored = [any(geometry.dist(w.xyz, c) <= stub_tol for w in welds)
-                    for c, _b in stub_pairs]
         for w in welds:
-            for (c, b), has_centre_weld in zip(stub_pairs, anchored):
-                if has_centre_weld and geometry.dist(w.xyz, b) <= stub_tol:
+            for c, _b in stub_pairs:
+                if geometry.dist(w.xyz, c) <= stub_tol:
                     stub_skip_keys.add(weld_key(w))
                     break
     for weld in welds:
@@ -1841,17 +1839,14 @@ def _render_document(
         wkey = weld_key(weld)
         # 标签附 weld_key：预览单击焊点改号按键定位，重复编号也能区分；
         # 尾附自动号——改号后 GUI 免重渲染即可还原/再改
-        if options.show_welds:
-            on_stub = stub_pts and any(
-                geometry.dist(weld.xyz, q) <= geometry.model_tolerance(doc) * 4
-                for q in stub_pts)
-            if not (on_stub and wkey in stub_skip_keys):
-                # 挂点双写 BRANCH1 侧：环由 CENTRE 侧那条画，此条只跳环
-                # （weld_positions 双记不受影响）
-                with canvas.tagged("weld", weld.number, wkey,
-                                   auto_numbers.get(wkey, weld.number)):
-                    _draw_weld_symbol(canvas, projector, weld, dot,
-                                      dashed=on_stub)
+        if options.show_welds and wkey not in stub_skip_keys:
+            # 三态定稿（用户 2026-12-18「按支管口一侧算」）：挂点 CENTRE
+            # 侧双写记录跳画（stub_skip_keys），BRANCH1 侧画实心；虚线
+            # "示意焊"已废。weld_positions 双记不受影响（编号/焊点表/CSV
+            # 照常）
+            with canvas.tagged("weld", weld.number, wkey,
+                               auto_numbers.get(wkey, weld.number)):
+                _draw_weld_symbol(canvas, projector, weld, dot)
         nps = format_bore(weld.bore, doc.units_bore) if weld.bore else "?"
         weld_positions.append(WeldPosition(
             number=weld.number, label=weld.label, joint=weld.joint, nps=nps,
@@ -1863,6 +1858,41 @@ def _render_document(
             spool=weld.spool, notes=weld.notes,
             sheet=f"p{sheet_no}" if sheet_no else "",
         ))
+
+    # ---- 挂点焊空心环三态 --------------------------------------------------
+    # 三态定稿（用户 2026-12-18「按支管口一侧算」）的后两态：本图 BRANCH1
+    # 侧无 WELD 记录时——①记录在邻图（跨图双写，焊点的家在别处）画空心
+    # 描边环提示：无编号、不进焊点表、不可点击；②邻图也都没有 = 不画。
+    # 单图渲染拿不到整套文档（neighbour_docs 为空），无从判"没有"，保守
+    # 画空心提示。环画在 BRANCH1 页面位（吸附后=主管挂点位，断口分流时
+    # 留在真实支管位）；circle 不进评分集，不扰动布局。环与实心焊点同
+    # 尺寸（r=0.7，1.4mm 直径）。
+    if stub_pairs and options.show_welds:
+        neighbour_weld_pts: list[Vec3] = []
+        if options.neighbour_docs:
+            for nd in options.neighbour_docs.values():
+                if nd is doc:
+                    continue
+                for pipe in nd.pipelines:
+                    for ncomp in pipe.real_components():
+                        if classify(ncomp.type, ncomp.skey) != "WELD":
+                            continue
+                        neps = ncomp.end_points
+                        if len(neps) >= 2:
+                            neighbour_weld_pts.append(
+                                geometry.midpoint(neps[0].xyz, neps[-1].xyz))
+                        elif neps:
+                            neighbour_weld_pts.append(neps[0].xyz)
+                        elif ncomp.co_ords:
+                            neighbour_weld_pts.append(ncomp.co_ords[0].xyz)
+        for c, b in stub_pairs:
+            if any(geometry.dist(w.xyz, b) <= stub_tol for w in welds):
+                continue  # 本图支管口有记录：焊点循环已画实心，不画环
+            if (options.neighbour_docs
+                    and not any(geometry.dist(p, b) <= stub_tol
+                                for p in neighbour_weld_pts)):
+                continue  # 整套文档都无该记录：不画
+            canvas.circle(projector.page(b), 0.7, width=0.2)
 
     # ---- spool labels + field-weld tags (hybrid mode) ----------------------
     if options.spool_key:

@@ -3389,30 +3389,23 @@ def _draw_olet(canvas: _Canvas, proj: Projector, centre: Vec2, branch: Vec2,
 
 
 def _draw_weld_symbol(canvas: _Canvas, proj: Projector, weld: Weld,
-                      dot: Vec2, dashed: bool = False) -> None:
-    """The symbol for one weld: a filled dot; dashed ring for 示意焊.
+                      dot: Vec2) -> None:
+    """The symbol for one weld: a filled dot.
 
     Socket-weld marks are a port-layer concern（端口/焊缝分离定稿
     2026-12-17）: the port enumeration (_swf_port_targets) stamps SWF
     symbols from component connection codes, independent of weld records.
-    ``dashed``（空 skey 挂点处的连接焊，用户定稿 2026-12）改画虚线圆环：
-    支管焊到主管、模型无主管侧 WELD 记录的示意焊，跨图双写两侧各自编号
-    照常。环用 8 段虚线弦近似（dashed 线段通道 PDF/场景/GUI 回放通用，
-    ellipse 图元无 dash）。Drawn with ``record=False``: weld symbols sit
-    on the run and must not perturb dimension placement.
 
-    焊点统一 1.4mm 直径（r=0.7，实心/虚环同尺寸，用户定稿 2026-12-18）：
+    挂点焊三态定稿（用户 2026-12-18「按支管口一侧算」，取代旧虚线环）：
+    挂点处焊点只看支管口（BRANCH1）一侧——记录在本图画实心（本函数）；
+    记录在邻图画空心环 / 全套没有不画（render.py 焊点循环后的空心环段）。
+    旧"虚线圆环示意焊"已废（39005 焊点 10 实锤：推导焊与支管口真记录
+    并存的错语义）。dot 不进评分集：焊点在管线上，不得扰动尺寸布局。
+
+    焊点统一 1.4mm 直径（r=0.7，实心/空心环同尺寸，用户定稿 2026-12-18）：
     与分页幻影焊点（render.py _draw_phantom_mate 的 1.4mm 虚线圆）一致；
     预览悬停高亮盖本体 bbox、自动跟随缩到同尺寸。
     """
-    if dashed:
-        r = 0.7
-        n = 8
-        pts = [(dot[0] + r * math.cos(2 * math.pi * i / n),
-                dot[1] + r * math.sin(2 * math.pi * i / n)) for i in range(n)]
-        for a, b in zip(pts, pts[1:] + pts[:1]):
-            canvas.dashed(a, b, width=0.2, dash=0.45, record=False)
-        return
     canvas.dot(dot, r=0.7)
 
 
