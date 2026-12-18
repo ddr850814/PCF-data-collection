@@ -1019,9 +1019,16 @@ def _overall_dimensions(comps: list[Component], landmarks: list[_Landmark],
 
 def _group_is_dimensioned(dims: list[Dimension],
                           mine: list[_Landmark]) -> bool:
-    """True when some dimension already runs between two of these landmarks."""
-    pts = {lm.point for lm in mine}
-    return any(d.p_from in pts and d.p_to in pts for d in dims)
+    """True when some dimension already runs between two of these landmarks.
+
+    端点按 round(v,3) 归一比对：链尺寸端点是 leg 轴线上的重投影垂足
+    （同轴化），与地标原始坐标带 ~1e-5mm 浮点噪声，精确集合匹配永不
+    命中，会让已分段标满的组再补一条最远两点总尺寸（TR5227-C-3001^2
+    FK6：111 与 18+93 物理重复）。"""
+    pts = {tuple(round(v, 3) for v in lm.point) for lm in mine}
+    return any(tuple(round(v, 3) for v in d.p_from) in pts
+               and tuple(round(v, 3) for v in d.p_to) in pts
+               for d in dims)
 
 
 # ---------------------------------------------------------------------------
