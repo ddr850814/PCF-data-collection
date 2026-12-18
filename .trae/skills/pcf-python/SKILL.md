@@ -169,6 +169,7 @@ py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 - 焊点编号覆写：合并图把各文件覆写表按 weld key 取并集透传
 - 合并图固定 **A1 横向**（不走出图设置）：_PAPERS 加 a1=(841,594)，render_merged_pdf/render_merged_scene 入口强制 paper="a1"；合并减法定稿（用户）：show_dimensions/show_bom/show_welds=False、PDF 无材料表/切管表/球标、**不画管架与流向箭头（用户定稿 2026-12-18 扩展：原只剔管架；流向箭头曾漏剔照画照撑 6mm，用户原则「骑管撑长按画不画决定」——文档级剔除后 chain_layout._plan_rider_support 扫不到自然不撑）**、剔双写 CONTINUATION 边界客侧副本（同 type+skey+连接点数+逐点容差重合且归属件在本图才剔）；管线配色 _PIPELINE_PALETTE 14 色按线着色，原材料表栏位改画管线图例（PDF 带框、预览无框）
 - 合并预览：出图完成后预览画布自动切到合并总显示（pcf_renderer.render_merged_scene，preview=True 纯图面多页场景）；_preview_path 置 None——合并预览无单一文件桶，焊点单击改号禁用（写进误桶会污染单图覆盖表），覆写表并集传入保编号显示与 PDF 一致
+- **系统图 PCF（用户定稿 2026-12-18）**：判定=is_system_pcf（文件头 `SYSTEM-ISOMETRIC-REFERENCE <图名>` 字段，样本 HQSH_Iso_System/test.pcf 第 7 行；单文件自带多条管线、管线间厂区坐标几何共点衔接无 END-CONNECTION 声明）。预览（render_preview_scene）与批量出图（串行/并行 worker 的 _render_system_sheet）一律按合并样式：A1、减法（_merged_subtract 从 _build_merged_document 提取共用：剔管架/流向箭头/双写副本，必须 deepcopy 副本防写穿 render_set 缓存）、管线配色、直通（neighbour_docs={stem:doc}）、只出 PDF 不写 CSV/sidecar；GUI 扫描标 system 清单管线号列加「[系统图]」后缀（编码切换重读同步）。系统图**允许参与跨文件合并**（用户定稿：与其他图合并也是可以的）——merge_documents 直接并入多管线文档，无特殊分支
 
 ### 球标与 GUI
 - **GUI 启动用 pyw**（`pyw -3 -X utf8 pcf_app.py`）：py 控制台启动附黑窗，黑窗被关/回收会连带杀 GUI——「打开文件夹时闪退且无任何日志」即此假象，非代码 bug；崩溃取证常驻：main() 里 faulthandler + root.report_callback_exception 写 `%TEMP%\pcf_app_crash.log`（启动清空），UI 泵异常同落盘且回调异常弹窗提示

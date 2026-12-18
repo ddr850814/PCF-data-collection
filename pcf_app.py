@@ -574,19 +574,26 @@ class PcfApp:
 
         def work():
             refs = []
+            systems = []
+            import pcf_renderer
             for p in paths:
                 try:
                     refs.append(_read_pipeline_reference(p, value))
                 except OSError:
                     refs.append("")
+                try:
+                    systems.append(pcf_renderer.is_system_pcf(p, value))
+                except OSError:
+                    systems.append(False)
 
             def apply():
                 if (gen != self._gen or req != self._ref_req
                         or rows_version != self._rows_version):
                     return
-                for r, ref in zip(self.pipeline_rows, refs):
+                for r, ref, system in zip(self.pipeline_rows, refs, systems):
                     if ref:
                         r["ref"] = ref
+                    r["system"] = system
                 self._redraw_list()
             self._post(apply)
 
@@ -601,13 +608,21 @@ class PcfApp:
             if not files:
                 raise FileNotFoundError(tr("文件夹中没有 .pcf 文件"))
             rows = []
+            import pcf_renderer
             for i, f in enumerate(files):
                 ref = ""
+                system = False
                 try:
                     ref = _read_pipeline_reference(f, encoding)
                 except OSError:
                     pass
-                rows.append((f, ref))
+                # 系统图（SYSTEM-ISOMETRIC-REFERENCE）：预览/批量出图走合并
+                # 样式（后端判定），清单列显示后缀
+                try:
+                    system = pcf_renderer.is_system_pcf(f, encoding)
+                except OSError:
+                    pass
+                rows.append((f, ref, system))
                 self._post(lambda c=i + 1, t=len(files): self.status_var.set(
                     tr("扫描管线 {c}/{t}").format(c=c, t=t)))
 
@@ -623,7 +638,7 @@ class PcfApp:
                 self._persist_settings()
                 self.pipeline_rows.clear()
                 seen_stems = {}
-                for f, ref in rows:
+                for f, ref, system in rows:
                     stem = os.path.splitext(os.path.basename(f))[0]
                     pdf = os.path.join(folder, "drawings", stem + ".pdf")
                     mtime = self._pdf_is_stale(f, pdf)
@@ -632,7 +647,7 @@ class PcfApp:
                     checked = stem not in seen_stems
                     self.pipeline_rows.append({
                         "path": f, "name": stem, "ref": ref or stem, "folder": folder,
-                        "checked": checked,
+                        "checked": checked, "system": system,
                         "pdf": pdf if os.path.isfile(pdf) else None,
                         "pdf_stale": mtime,
                         "missing": False,
@@ -713,11 +728,13 @@ class PcfApp:
         for i, r in self._visible_rows():
             has = tr("缺") if r.get("missing") else (
                 tr("更新") if r.get("pdf_stale") else ("✓" if r["pdf"] else ""))
+            # 系统图在管线号列加后缀：预览/出图将走合并样式（A1/减法/配色）
+            ref_text = r["ref"] + (tr(" [系统图]") if r.get("system") else "")
             iid = str(i)
             self._row_iids[iid] = i
             self.pipe_tree.insert("", tk.END, iid=iid,
                                   values=("☑" if r["checked"] else "☐",
-                                          r["ref"], r["name"], has))
+                                          ref_text, r["name"], has))
             if r.get("missing"):
                 self.pipe_tree.item(iid, tags=("missing",))
             elif r.get("pdf_stale"):

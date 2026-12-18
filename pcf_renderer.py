@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import csv
 import os
+import re
 import threading
 from pathlib import Path
 
@@ -59,6 +60,35 @@ def csv_output_encoding(encoding: str) -> str:
     if encoding in ("auto", "utf-8"):
         return "utf-8-sig"
     return encoding
+
+
+def is_system_pcf(path, encoding: str = "auto") -> bool:
+    """PCF 是否为系统图：文件头声明 SYSTEM-ISOMETRIC-REFERENCE 字段。
+
+    系统图 = 单文件自带多条管线（管线段之间靠厂区坐标几何共点衔接，
+    无 END-CONNECTION-PIPELINE 声明，用户样本 HQSH_Iso_System/test.pcf
+    实锤）。这类文件预览/出图一律走合并样式（A1、减法、管线配色），
+    且不允许再参与跨文件合并（用户定稿 2026-12-18）。
+
+    只扫文件前 64KB（字段在 ISOGEN 头部段，实际样本在第 7 行）；解码链
+    与 pcf.parser 一致，残缺文件回退 latin-1 不中断扫描。
+    """
+    with open(path, "rb") as fh:
+        raw = fh.read(65536)
+    if encoding == "auto":
+        from pcf.parser import _decode_pcf
+        try:
+            text, _ = _decode_pcf(raw, "auto")
+        except (UnicodeError, LookupError):
+            text = raw.decode("latin-1", errors="replace")
+    else:
+        try:
+            text = raw.decode(encoding, errors="replace")
+        except LookupError:
+            text = raw.decode("latin-1", errors="replace")
+        if text.startswith("\ufeff"):
+            text = text[1:]
+    return re.search(r"(?m)^SYSTEM-ISOMETRIC-REFERENCE\b", text) is not None
 
 
 def _safe_cell(value):
@@ -324,6 +354,20 @@ def render_preview_scene(pcf_path, north_axis=None, quadrant=None, paper=None,
     docs, cont_map = render_set(pcf_path, encoding=encoding)
     stem = Path(pcf_path).stem
     doc = docs.get(stem) or load(pcf_path, encoding=encoding)
+    if is_system_pcf(pcf_path, encoding):
+        # 系统图预览直通合并样式（用户定稿 2026-12-18）：A1、不出尺寸/
+        # 焊点、管线配色；减法与合并图同源。deepcopy 防写穿 render_set
+        # 缓存（_merged_subtract 会改 pipeline.components）。
+        from copy import deepcopy
+
+        doc = _merged_subtract(deepcopy(doc))
+        options.paper = "a1"
+        options.show_dimensions = False
+        options.show_welds = False
+        options.pipeline_colors = _pipeline_colors(doc)
+        options.continuations = []
+        options.neighbour_docs = {stem: doc}
+        return render_scene(doc, options)
     options.continuations = cont_map.get(stem, [])
     options.neighbour_docs = docs
     return render_scene(doc, options)
@@ -467,6 +511,13 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
             break
         try:
             report(f"渲染 {path.name}", i + 1)
+            # 系统图：单文件按合并样式出图（A1/减法/配色，只出 PDF）
+            if is_system_pcf(path, encoding):
+                summaries.append(_render_system_sheet(
+                    path, doc, common,
+                    weld_number_overrides.get(str(path))
+                    if weld_number_overrides else None))
+                continue
             options = _prepare_options(path, common,
                                        cont_map.get(path.stem, []),
                                        neighbour_docs)
@@ -500,42 +551,14 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
     return summaries
 
 
-def _build_merged_document(entries, encoding="auto", progress_cb=None):
-    """合并出图/合并预览共用：加载 → 按管线过滤 → deepcopy → merge_documents。
+def _merged_subtract(doc):
+    """合并样式的文档减法：剔管架/流向箭头 + 剔双写边界的客侧副本。
 
-    entries: [(Path, 管线号列表或 None=整文件)]。返回 (合并文档, 文件列表,
-    MergeResult)。合并走 pcf.merge_documents（料号冲突自动重编号）；文档
-    优先取 render_set 缓存（省掉整套磁盘重解析，预览点过的目录合并出图
-    即时开画），拿到的是缓存本体——料号重编与管线过滤都必须写 deepcopy
-    副本，否则写穿缓存拖垮后续预览/单图出图。
+    合并构建（_build_merged_document）与系统图单文件出图（用户定稿
+    2026-12-18：SYSTEM-ISOMETRIC-REFERENCE 文件预览/批量出图一律按合并
+    样式）共用。必须在 deepcopy 副本上执行——render_set 缓存本体不可
+    写穿。
     """
-    from copy import deepcopy
-
-    from pcf import merge_documents
-
-    report = progress_cb or (lambda *a: None)
-    entries = [(Path(p), refs) for p, refs in entries]
-    files = [p for p, _ in entries]
-    merged_docs = []
-    for i, (path, refs) in enumerate(entries):
-        report(f"解析 {path.name}", i, len(files))
-        src = _cached_doc(path, encoding)
-        if src is None:
-            src = load(path, encoding=encoding)
-        doc = deepcopy(src)
-        if refs is not None:
-            wanted = {r.upper() for r in refs}
-            doc.pipelines = [pl for pl in doc.pipelines
-                             if pl.reference.upper() in wanted]
-            if not doc.pipelines:
-                raise ValueError(f"{path.name}: 未找到选中的管线 {sorted(wanted)}")
-        merged_docs.append(doc)
-    if len(merged_docs) < 2:
-        raise ValueError("合并出图至少需要两个 PCF 文件")
-
-    report("合并文档...", len(files), len(files))
-    result = merge_documents(merged_docs)
-    doc = result.document
     # 合并总图不画管架与流向箭头（用户定稿 2026-12-18 扩展：原只剔管架）：
     # 系统图看走向/焊点/接图关系，支架/支座在多线同廊的合并图上成片穿插
     # 只会压住管线；流向箭头同理并入。文档级剔除——骑管撑长（chain_layout
@@ -578,6 +601,45 @@ def _build_merged_document(entries, encoding="auto", progress_cb=None):
         pipeline.components = [
             c for c in pipeline.components
             if not (c.is_continuation_copy() and _owner_present(c))]
+    return doc
+
+
+def _build_merged_document(entries, encoding="auto", progress_cb=None):
+    """合并出图/合并预览共用：加载 → 按管线过滤 → deepcopy → merge_documents。
+
+    entries: [(Path, 管线号列表或 None=整文件)]。返回 (合并文档, 文件列表,
+    MergeResult)。合并走 pcf.merge_documents（料号冲突自动重编号）；文档
+    优先取 render_set 缓存（省掉整套磁盘重解析，预览点过的目录合并出图
+    即时开画），拿到的是缓存本体——料号重编与管线过滤都必须写 deepcopy
+    副本，否则写穿缓存拖垮后续预览/单图出图。
+    """
+    from copy import deepcopy
+
+    from pcf import merge_documents
+
+    report = progress_cb or (lambda *a: None)
+    entries = [(Path(p), refs) for p, refs in entries]
+    files = [p for p, _ in entries]
+    merged_docs = []
+    for i, (path, refs) in enumerate(entries):
+        report(f"解析 {path.name}", i, len(files))
+        src = _cached_doc(path, encoding)
+        if src is None:
+            src = load(path, encoding=encoding)
+        doc = deepcopy(src)
+        if refs is not None:
+            wanted = {r.upper() for r in refs}
+            doc.pipelines = [pl for pl in doc.pipelines
+                             if pl.reference.upper() in wanted]
+            if not doc.pipelines:
+                raise ValueError(f"{path.name}: 未找到选中的管线 {sorted(wanted)}")
+        merged_docs.append(doc)
+    if len(merged_docs) < 2:
+        raise ValueError("合并出图至少需要两个 PCF 文件")
+
+    report("合并文档...", len(files), len(files))
+    result = merge_documents(merged_docs)
+    doc = _merged_subtract(result.document)
     return doc, files, result
 
 
@@ -692,6 +754,49 @@ def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
         "pdf": str(pdf_path), "pcf": [str(p) for p in files],
         "welds": len(rendered.welds), "bom": len(rendered.bom),
         "cuts": len(rendered.cut_pieces), "warnings": warnings,
+    }
+
+
+def _render_system_sheet(path: Path, doc, common: dict,
+                         weld_override=None) -> dict:
+    """系统图（SYSTEM-ISOMETRIC-REFERENCE）单文件按合并样式出图。
+
+    用户定稿 2026-12-18：系统图读进预览/批量出图一律按合并出图样式——
+    A1 横向、不出尺寸/材料表/切管表/球标，管线配色；文档减法与合并总图
+    同源（_merged_subtract：剔管架/流向箭头/双写副本）。doc 是调用方解析
+    本体（串行 loaded 或并行 worker 的 _PAR_CTX），减法必须写 deepcopy
+    副本防写穿。只出 PDF 不写 CSV/sidecar（同合并出图约定：明细走单线
+    出图）。返回与普通单图同结构的批量摘要。
+    """
+    from copy import deepcopy
+
+    doc = _merged_subtract(deepcopy(doc))
+    # 系统图管线间几何共点衔接、无 END-CONNECTION 声明：直通语义下邻图
+    # 就是本文件自身（同合并图 neighbour_docs={stem: merged} 口径）
+    options = _prepare_options(path, common, [], {path.stem: doc})
+    # 合并样式覆盖（与 render_merged_pdf 同一定稿，纸型不走出图设置）
+    options.paper = "a1"
+    options.show_dimensions = False
+    options.show_bom = False
+    options.show_welds = False
+    options.pipeline_colors = _pipeline_colors(doc)
+    if weld_override:
+        options.weld_number_overrides = weld_override
+
+    out = Path(common["out_dir"])
+    pdf_path = out / (path.stem + ".pdf")
+    # 原子落盘：同合并出图，崩溃残留只会是 .tmp
+    pdf_tmp = pdf_path.with_name(pdf_path.name + ".tmp")
+    try:
+        rendered = render_pdf(doc, pdf_tmp, options)
+        pdf_tmp.replace(pdf_path)
+    finally:
+        if pdf_tmp.exists():
+            pdf_tmp.unlink()
+    return {
+        "pcf": str(path), "pdf": str(pdf_path),
+        "welds": len(rendered.welds), "bom": len(rendered.bom),
+        "cuts": len(rendered.cut_pieces), "warnings": list(rendered.warnings),
     }
 
 
@@ -850,6 +955,9 @@ def _par_render_one(path_str: str, common: dict, weld_override) -> dict:
         doc = _PAR_CTX["docs"].get(path.stem)
         if doc is None:
             raise RuntimeError(_PAR_CTX["parse_errors"].get(path_str, "解析失败"))
+        # 系统图：单文件按合并样式出图（与串行路径同一定稿）
+        if is_system_pcf(path, common.get("encoding", "auto")):
+            return _render_system_sheet(path, doc, common, weld_override)
         options = _prepare_options(path, common,
                                    _PAR_CTX["cont_map"].get(path.stem, []),
                                    _PAR_CTX["docs"])
