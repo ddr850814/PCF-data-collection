@@ -46,6 +46,17 @@ _RIDER_EXTRA_MM = 6.0
 # 9~16、坡口 gap、联管节 ≤146），折叠回入口位不产生位错。全语料
 # 412 图实测分布：105~146 与 500 之间中空，阈值取 300。
 _WELD_GAP_BREAK_MM = 300.0
+
+# 微斜噪声吸附阈值（用户定稿 2026-12-18「真斜管按真实投影角画」）：
+# _sym_dir 主轴占比 ≥ 阈值 = 近轴微斜（建模尾差/坐标舍入/3° 级网格旋转），
+# 吸附轴投影防微斜分量灌进链向拉歪尺寸线（2105-DWC-31016 阀组尺寸链
+# 33°/152° 实锤，2026-12-16「图形要对」）；< 阈值 = 真斜跑，按弦线真实
+# 投影角画、不再掰正到正交轴（39005 N4 20° 斜跑 0.9396 实锤）。全语料
+# 366 图实测分布：真斜簇 ≤0.985（0.866/0.908/0.9218/0.9396/0.9848 同文
+# 件成组出现=真实管线斜向），噪声簇 ≥0.9939，(0.985,0.994) 中空——
+# 0.99 落在空档。偏心变径例外（_sym_dir ecc=True 通道）：两端点自带垂
+# 直偏心量、弦线歪斜不是真走向，沿用 0.9 宽吸附画回主轴。
+_SKEW_SNAP_RATIO = 0.99
 _RIDER_EXTRA: dict[int, float] = {}   # id(pipe 组件) → 撑长量 (page mm)
 # id(骑管组件) → (管端点 s, f, 沿线比例 t)：绘制锚点 = proj.page 两端插值，
 # 键用模型骑点坐标（跨图 id 复用安全），比例模式残留键永不命中。
@@ -171,7 +182,8 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
 
     管件固定尺寸（符号自然长度；弯头/三通腿 _SCHEMATIC_LEG_MM）、
     直管按真实长度单调分档，逐件拼接：上一件出口面 = 下一件入口面，
-    永不断开；每段方向 = 该管段世界轴向的无 warp 投影（轴测 30° 族），
+    永不断开；每段方向 = 该管段世界方向的无 warp 投影（轴向段为轴测
+    30° 族；真斜跑按真实投影角画、微斜噪声吸轴，见 _SKEW_SNAP_RATIO），
     弯头按模型转角转。坐标不参与图面定位，只提供方向；尺寸/坐标文字
     仍取模型真值。多连通组竖排打包；整体超幅时等比缩放并返回警告。
 
@@ -200,15 +212,18 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
         n = _v2_len(d)
         return (d[0] / n, d[1] / n) if n > 1e-9 else None
 
-    def _sym_dir(a: Vec3, b: Vec3) -> Vec2 | None:
-        # 直通符号件（阀/法兰/变径…）走向取主轴投影：偏心变径两端点带垂直偏心量，
-        # 直接投影弦线会画歪符号；主轴占比 <90% 是真斜管（45° 平面走向），保留弦线。
+    def _sym_dir(a: Vec3, b: Vec3, ecc: bool = False) -> Vec2 | None:
+        # 走向 = 主轴投影（吸附）或弦线投影（真斜跑按真实投影角画，阈值
+        # 与语料分布依据见 _SKEW_SNAP_RATIO）。偏心变径（ecc=True）两端
+        # 点带垂直偏心量——弦线歪斜不是真走向，沿用 0.9 宽吸附摆回主轴
+        # （偏心量由 _eccentric_small_side_offsets 通道另补）；阀/法兰/同心
+        # 变径等直通件 EP 与管严格共线，弦线即真方向不受影响。
         w = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
         ln = math.sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2])
         if ln <= 1e-9:
             return None
         k = max(range(3), key=lambda i: abs(w[i]))
-        if abs(w[k]) / ln < 0.9:
+        if abs(w[k]) / ln < (0.9 if ecc else _SKEW_SNAP_RATIO):
             return _pdir(a, b)
         b2 = list(a)
         b2[k] += w[k]
@@ -231,15 +246,6 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
         if _v2_len(_v2_sub(q, hit)) < 0.5:
             return None
         return hit
-
-    def _needs_axis_snap(c: Component) -> bool:
-        # 主轴吸附的受益者只有端点带径向偏心的件（偏心变径）：弦线含偏心
-        # 歪斜才需要摆回主轴。其余双端件（阀/法兰/仪表/同心变径）EP 与管
-        # 严格共线、弦线即真方向，默认走弦线——旧版按 0.9 占比对全体吸附
-        # 误伤真斜管件（WT-39005 法兰 0.94、TRIM-R1202 镜像仪表 0.913、
-        # TPT-15002 球阀 0.917 三案实锤，原 FLANGE/GASKET/VALVE/直通仪
-        # 表的逐件豁免名单由此整体废除）。
-        return reducer_is_eccentric(c.type, c.skey)
 
     def _cps(c: Component) -> list[Vec3]:
         pts = [p.xyz for p in c.connection_points()]
@@ -387,11 +393,11 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
             return
         if cls == "PIPE" and others:
             far = max(others, key=lambda c: geometry.dist(s, c))
-            # 微斜管（主轴占比 ≥90%）吸附轴投影、真斜管（45° 平面走向）
-            # 保留弦线——同 _sym_dir 语义：斜管沿弦投影摆会把 8% 级微斜
-            # 分量灌进链向（页面 33° 而非轴 30°），尺寸线跟着端点连线
-            # 歪斜（2105-DWC-31016 XV-31003A/球阀尺寸链 33°/152° 实锤，
-            # 用户定稿 2026-12-16「图形要对」）。
+            # 同 _sym_dir 分层语义（阈值与依据见 _SKEW_SNAP_RATIO）：微斜噪
+            # 声（占比 ≥0.99）吸附轴投影，防 8% 级微斜分量灌进链向拉歪尺寸
+            # 线（31016 阀组 33°/152° 实锤）；真斜跑（<0.99）保留弦线——按
+            # 真实投影角画、不再掰正到正交轴（用户定稿 2026-12-18，39005
+            # N4 20° 斜跑实锤）。
             d = _sym_dir(s, far) or _pdir(s, far) or din
             req = _v2_add(p_in, _v2_scale(
                 d, _chain_pipe_len(geometry.dist(s, far), pipe_scale)
@@ -595,12 +601,14 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
             if not others:
                 return
             far = max(others, key=lambda c: geometry.dist(s, c))
-            # 统一微斜吸附（_sym_dir：主轴占比 ≥0.9 吸附轴投影、真斜
-            # <0.9 自身回弦线）——偏心变径的偏心歪斜与微斜管的 8% 级
-            # 斜分量都吸回轴，真斜管（45° 平面走向）保留弦线。旧法仅
-            # _needs_axis_snap 件吸附，微斜直通件弦线（页面 33° 而非
-            # 轴 30°）灌进链向，尺寸线跟端点连线歪（31016 实锤）。
-            d = _sym_dir(s, far) or _pdir(s, far) or din
+            # _sym_dir 分层吸附（阈值见 _SKEW_SNAP_RATIO）；偏心变径走
+            # ecc=True 宽吸附——两端点自带垂直偏心量、弦线歪斜不是真走
+            # 向，摆回主轴后偏心量由 _eccentric_small_side_offsets 通道补
+            # （阀/法兰/同心变径弦线即真方向，微斜噪声吸轴、真斜按真实
+            # 投影角画）。
+            d = _sym_dir(s, far, reducer_is_eccentric(comp.type,
+                                                      comp.skey)) \
+                or _pdir(s, far) or din
             req = _v2_add(p_in, _v2_scale(d, natural))
             if _write(idx, far, req, s):
                 if comp.centre_points:
@@ -990,12 +998,14 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
         if anchor0 is not None:
             s = anchor0
             others0 = [c for c in cps if geometry.dist(c, anchor0) > tol]
-            # 起步方向：偏心变径吸附主轴（弦线含偏心歪斜、回走会把歪方向传
-            # 给挂在组根上的三通/弯头入口腿）；微斜统一吸附（_sym_dir
-            # 内部 ≥0.9 吸轴、真斜回弦），起步方向不再把微斜分量带进链
+            # 起步方向：偏心变径走 ecc 宽吸附主轴（弦线含偏心歪斜、回走会把
+            # 歪方向传给挂在组根上的三通/弯头入口腿）；微斜吸附与真斜回弦
+            # 同 _sym_dir 分层（阈值见 _SKEW_SNAP_RATIO）。
             if others0:
                 tgt = max(others0, key=lambda c: geometry.dist(anchor0, c))
-                din = (_sym_dir(anchor0, tgt) or _pdir(anchor0, tgt))
+                din = (_sym_dir(anchor0, tgt,
+                                reducer_is_eccentric(comp.type, comp.skey))
+                       or _pdir(anchor0, tgt))
             else:
                 din = (1.0, 0.0)
             din = din or (1.0, 0.0)
@@ -1010,7 +1020,8 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
             else:
                 s, f = cps[0], None
             # 同上：微斜吸附起步，真斜回弦
-            din = (_sym_dir(s, f) or _pdir(s, f)
+            din = (_sym_dir(s, f, reducer_is_eccentric(comp.type, comp.skey))
+                   or _pdir(s, f)
                    if f is not None else (1.0, 0.0))
         # 拐点件起步：行进方向取 s→中心（s→f 是弦线，方向错）；微斜吸附
         # （真斜腿回弦）。拐点本质是端口镜像——两端口各沿自身腿向等距汇
