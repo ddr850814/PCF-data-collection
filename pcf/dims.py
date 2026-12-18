@@ -962,7 +962,14 @@ def _overall_dimensions(comps: list[Component], landmarks: list[_Landmark],
     furthest landmarks dimensioned (the renderer shows a non-axis-aligned pair as
     a dashed offset box: overall length *and* offset). Runs per connected group,
     never across disjoint spools; a ship-loose item with <2 landmarks gets nothing.
-    """
+
+    用户定稿 2026-12-18（TR5227-C-3001^2FK6）：overall 档承载虚线投影盒
+    （正投影盒/分解盒盒体与轴分量标注都挂在该档上），每个合格组必出、
+    永不跳过。旧版有个"已标注则跳过"检查，但链档端点是 leg 垂足重投影
+    点、与地标原始坐标带 ~1e-5mm 浮点差，检查在浮点上从不命中——行为
+    恰为"必出"。曾按字面把它修成命中（round(3) 归一），K6 的 111 档
+    消失、虚线盒随之瓦解、93 沿线文本弃画（用户实锤），故显式删除该
+    检查并把"必出"写成定稿，不再依赖浮点巧合。"""
     graph = geometry.ConnectivityGraph(comps, off_tol)
     out: list[Dimension] = []
     seen = {d.id for d in dims}
@@ -977,8 +984,6 @@ def _overall_dimensions(comps: list[Component], landmarks: list[_Landmark],
                 if all(lo[i] - off_tol <= lm.point[i] <= hi[i] + off_tol
                        for i in range(3))]
         if len(mine) < 2:
-            continue
-        if _group_is_dimensioned(dims, mine):
             continue
         a, b = max(
             ((p, q) for i, p in enumerate(mine) for q in mine[i + 1:]),
@@ -1015,20 +1020,6 @@ def _overall_dimensions(comps: list[Component], landmarks: list[_Landmark],
             coaxial=True,
         ))
     return out
-
-
-def _group_is_dimensioned(dims: list[Dimension],
-                          mine: list[_Landmark]) -> bool:
-    """True when some dimension already runs between two of these landmarks.
-
-    端点按 round(v,3) 归一比对：链尺寸端点是 leg 轴线上的重投影垂足
-    （同轴化），与地标原始坐标带 ~1e-5mm 浮点噪声，精确集合匹配永不
-    命中，会让已分段标满的组再补一条最远两点总尺寸（TR5227-C-3001^2
-    FK6：111 与 18+93 物理重复）。"""
-    pts = {tuple(round(v, 3) for v in lm.point) for lm in mine}
-    return any(tuple(round(v, 3) for v in d.p_from) in pts
-               and tuple(round(v, 3) for v in d.p_to) in pts
-               for d in dims)
 
 
 # ---------------------------------------------------------------------------
