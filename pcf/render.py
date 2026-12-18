@@ -1984,6 +1984,43 @@ def _render_document(
         def canon(k: tuple) -> tuple:
             return ecc_alias.get(k, k)
 
+        # 整段盒已表达跨度的沿线档抑制（用户定稿 2026-12-18）：斜管段组
+        # 画整段正投影盒后，盒分量（X/Y/Z 各腿）即该跨度的完整标注；若
+        # 组内某档两端恰=盒两端（典型=首尾总长档，trim-V11002B/L4 的 128
+        # 与盒 37/53/111 同跨度并存实锤），沿线再标一遍是重复——从绘制
+        # 与端点共享计数里剔除。分段档（端点各异）不受影响；单档斜管本
+        # 就走逐档盒、不在 skew_members，天然不命中。匹配用原始 end_key
+        #（盒端点=组内档端点）：过 canon 会被端面别名圈误归——仪表EP1
+        # 距终点 22mm 落进总长档端面别名圈，106 档被误当成盒跨度而丢失
+        #（FL4 实锤）。同一端点的多来源声明可差 ~0.0005mm（FL4 终点
+        # 143/142 实锤），round(3) 键会失配——用 fit_tol 容差配对。
+        box_spans: list[tuple[Vec3, Vec3]] = []
+        for members in skew_members.values():
+            d0 = members[0]
+            u = tuple(t - f for f, t in zip(d0.p_from, d0.p_to))
+            ul = math.sqrt(u[0] ** 2 + u[1] ** 2 + u[2] ** 2)
+            if ul < 1e-9:
+                continue
+            u = (u[0] / ul, u[1] / ul, u[2] / ul)
+            pts = [p for d in members for p in (d.p_from, d.p_to)]
+            ts = [sum((p[i] - pts[0][i]) * u[i] for i in range(3))
+                  for p in pts]
+            p_lo = pts[ts.index(min(ts))]
+            p_hi = pts[ts.index(max(ts))]
+            delta = tuple(t - f for f, t in zip(p_lo, p_hi))
+            if len(_span_axes(projector, p_lo, delta, inch_f)) < 2:
+                continue  # 没画盒的组（跨轴不足）不抑制任何沿线档
+            box_spans.append((p_lo, p_hi))
+
+        def _same_pt(a: Vec3, b: Vec3) -> bool:
+            return all(abs(x - y) <= fit_tol for x, y in zip(a, b))
+
+        def _in_box_span(d: Dimension) -> bool:
+            pf, pt = d.p_from, d.p_to
+            return any((_same_pt(pf, lo) and _same_pt(pt, hi))
+                       or (_same_pt(pt, lo) and _same_pt(pf, hi))
+                       for lo, hi in box_spans)
+
         # outside 短跨文本站位（用户定稿 2026-12）：预扫描端点共享——
         # 经偏心别名归一后被 ≥2 档共享的端与邻档连接，不再是本档的
         # "起点/末端"。按实际自由端站位：a 端自由站 a 端（near）；a 端
@@ -1992,12 +2029,16 @@ def _render_document(
         # leader 文本本就嵌线中点不站端。文本位置不进偏移侧评分。
         end_use: dict[tuple, int] = {}
         for d in draw_dims:
+            if _in_box_span(d):
+                continue
             for k in (canon(end_key(d.p_from)), canon(end_key(d.p_to))):
                 end_use[k] = end_use.get(k, 0) + 1
 
         for dim in ordered:
             kf, kt = end_key(dim.p_from), end_key(dim.p_to)
             ckf, ckt = canon(kf), canon(kt)
+            if _in_box_span(dim):
+                continue
             prefer = (chain_dirs.get(kf)
                       or chain_dirs.get(ckf)
                       or chain_dirs.get(kt)
