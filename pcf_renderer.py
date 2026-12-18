@@ -353,7 +353,9 @@ def render_preview_scene(pcf_path, north_axis=None, quadrant=None, paper=None,
 
     docs, cont_map = render_set(pcf_path, encoding=encoding)
     stem = Path(pcf_path).stem
-    doc = docs.get(stem) or load(pcf_path, encoding=encoding)
+    # 嵌套同名 stem 时 docs 表互相覆盖：目标文档必须按路径精确取
+    # （_cached_doc 走 by_path 侧表，命中即缓存本体，预览渲染只读）
+    doc = _cached_doc(pcf_path, encoding) or load(pcf_path, encoding=encoding)
     if is_system_pcf(pcf_path, encoding):
         # 系统图预览直通合并样式（用户定稿 2026-12-18）：A1、不出尺寸/
         # 焊点、管线配色；减法与合并图同源。deepcopy 防写穿 render_set
@@ -420,6 +422,12 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
         csv_encoding = csv_output_encoding(encoding)
     if failures is None:
         failures = []
+    if weld_number_overrides:
+        # GUI 端键来自 os.path.join(Tk 正斜杠根目录, 文件) 的混合分隔符形
+        # 态，本函数查找键是 str(Path(...)) 全反斜杠——不规范化时（Windows）
+        # 改号表永远查不到，批量出图静默回落自动编号
+        weld_number_overrides = {
+            os.path.normpath(k): v for k, v in weld_number_overrides.items()}
     files = collect_pcf_files(pcf_paths)
     # 图纸号=文件名 stem 是续接表/邻图表/输出文件名的唯一标识：不同目录的
     # 同名文件会使文档表互相覆盖、PDF/CSV 同名互写（并行时主文档都会错配），
@@ -515,7 +523,7 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
             if is_system_pcf(path, encoding):
                 summaries.append(_render_system_sheet(
                     path, doc, common,
-                    weld_number_overrides.get(str(path))
+                    weld_number_overrides.get(os.path.normpath(str(path)))
                     if weld_number_overrides else None))
                 continue
             options = _prepare_options(path, common,
@@ -523,7 +531,9 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
                                        neighbour_docs)
             # 焊点编号覆盖随出图生效（PDF 焊点表 + welds CSV 同源 result.welds）
             if weld_number_overrides:
-                options.weld_number_overrides = weld_number_overrides.get(str(path)) or None
+                options.weld_number_overrides = (
+                    weld_number_overrides.get(os.path.normpath(str(path)))
+                    or None)
 
             pdf_path = out / (path.stem + ".pdf")
             dims_file = sidecar_path(pdf_path)
@@ -1001,8 +1011,11 @@ def _render_parallel(files, common, weld_number_overrides, report,
     report(f"启动 {workers} 个渲染进程，解析整套文档...", 0)
     overrides_by_path = {}
     if weld_number_overrides:
-        overrides_by_path = {s: weld_number_overrides.get(s) or None
-                             for s in path_strs}
+        # 入口已 normpath 化表键；查找键同步规范化（str(Path) 全反斜杠
+        # 本已规范，normpath 幂等保险）
+        overrides_by_path = {
+            s: weld_number_overrides.get(os.path.normpath(s)) or None
+            for s in path_strs}
 
     by_pcf: dict[str, dict] = {}
     cancelled = False

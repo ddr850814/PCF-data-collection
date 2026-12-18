@@ -1434,8 +1434,11 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                                      own_id=id(comp))
                 stroke(centre, tip, width=0.55)
                 if not cont_copy:
-                    run_bore = max((p.bore for p in comp.end_points),
-                                   default=None)
+                    # bore 可为 None（END-POINT 缺孔径的脏数据）：混入 None
+                    # 的 max() 直接 TypeError，三通整件被组件级 except 吞掉
+                    run_bore = max(
+                        (p.bore for p in comp.end_points
+                         if p.bore is not None), default=None)
                     tag = _bore_tag_text((run_bore, bb), doc.units_bore)
                     if tag:
                         # 标在三通中心点旁、文字顺主管向（run 轴）；
@@ -2930,7 +2933,10 @@ def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,
         # 标尺 sy。
         op_skey, sp2, spy = operator
         from .asc_symbols import find_symbol_full
-        op_sym = find_symbol_full(op_skey)[0] if op_skey else None
+        # find_symbol_full 未命中返回 None（柄 skey 不在库时）：直接下标
+        # [0] 会 TypeError，整个阀门被组件级 except 吞成丢件
+        found = find_symbol_full(op_skey) if op_skey else None
+        op_sym = found[0] if found else None
         dl = (sp2[0] * sp2[0] + sp2[1] * sp2[1]) ** 0.5
         if op_sym and dl > 1e-9:
             ex = (sp2[0] / dl, sp2[1] / dl)          # 符号 +X=阀杆伸出方向

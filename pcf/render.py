@@ -1083,9 +1083,12 @@ def _measure_chain(doc: PcfDocument, comps: list[tuple[Component, str]],
         if cls == "SUPPORT" or comp.type.upper().replace("_", "-").startswith(
                 "FLOW-ARROW"):
             riders.add(ci)
-        is_pipe = cls == "PIPE" and len(pts) >= 2
+        # axis 直取 END-POINT（CO-ORDS 回退给不出稳定的管轴对）：残缺 PCF
+        # 只有 CO-ORDS 时 connection_points 仍给 ≥2 点，但 end_points 为空
+        # ——不判 len(eps) 会 IndexError 崩整链
+        eps = comp.end_points
+        is_pipe = cls == "PIPE" and len(eps) >= 2
         if is_pipe:
-            eps = comp.end_points
             axis = (eps[0].xyz, eps[1].xyz)
             # 零长/极短轴切不开（切点必须在管内部），不作为候选
             if geometry.dist(axis[0], axis[1]) <= 1e-3:
@@ -1143,7 +1146,13 @@ def _render_pdf_nts(doc: PcfDocument, options: RenderOptions, backend, pdf,
         pdf.add_page()
         return _render_document(doc, options, backend, page_w, page_h,
                                 pdf_path=output_path)
-    measured = _measure_chain(doc, comps, draw_region, options)
+    try:
+        measured = _measure_chain(doc, comps, draw_region, options)
+    except Exception as exc:
+        # 链式测量崩（残缺 PCF 等）：与"链式失败"同路回退整页（含 warp
+        # 兜底缩），保证出图不中断；单页路径的回退在链式失败时已有先例
+        warnings.append(f"chain measure error: {exc}")
+        measured = None
     if measured is None:
         # 链式失败（极少数拓扑）：回退旧整页路径（含 warp 兜底缩）
         pdf.add_page()
@@ -1205,8 +1214,18 @@ def _render_pdf_nts(doc: PcfDocument, options: RenderOptions, backend, pdf,
                     return cell
             return segs[-1][2] if t > 0.5 else segs[0][2]
 
-        subdocs, cells, cut_notes, placed_cuts = split_pages(
-            doc, [c[0] for c in cuts], page_of)
+        try:
+            subdocs, cells, cut_notes, placed_cuts = split_pages(
+                doc, [c[0] for c in cuts], page_of)
+        except Exception as exc:
+            # 切管执行崩（切点不落管内/子文档文本往返失败）：回退整页，
+            # 出图不中断（与下方"归格不一致"回退同款）
+            pdf.add_page()
+            result = _render_document(doc, options, backend, page_w, page_h,
+                                      pdf_path=output_path)
+            result.warnings.append(
+                f"page split error ({exc}); sheet rendered whole")
+            return result
         warnings.extend(f"page split: {n}" for n in cut_notes)
         if cells != [p.cell for p in plans]:
             # 归格与切片计划不一致（不应发生）：回退整页，保证出图不中断

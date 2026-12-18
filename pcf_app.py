@@ -1398,19 +1398,22 @@ class PcfApp:
         return max(0.0, math.hypot(x - tx, y - ty) - item.size * 0.35)
 
     def _pick_scene_item(self, e):
-        """画布像素 → 页 mm，按屏幕 6px 阈值找最近场景图元索引。
-        抗锯齿路径下矢量在位图里，无法靠 Tk 条目命中，统一几何拾取。"""
+        """画布像素 → 页 mm，按屏幕 6px 阈值找当前页最近场景图元。
+        抗锯齿路径下矢量在位图里，无法靠 Tk 条目命中，统一几何拾取。
+        NTS 多页场景必须取当前页 items——pages[0] 即首页、顶层
+        scene.items 只是第 1 页的图元，直接遍历会拿首页坐标算命中。"""
         scene = getattr(self, "_preview_scene", None)
         view = getattr(self, "_preview_view", None)
         if scene is None or view is None:
             return None
         k, ox, oy = view
         x, y = (e.x - ox) / k, (e.y - oy) / k
+        page = (scene.pages or [scene])[getattr(self, "_preview_page", 0)]
         best, best_d = None, 6.0 / k
-        for idx, item in enumerate(scene.items):
+        for item in page.items:
             dist = self._scene_item_dist(item, x, y)
             if dist < best_d:
-                best, best_d = idx, dist
+                best, best_d = item, dist
         return best
 
     def _reset_preview_view(self):
@@ -1636,10 +1639,9 @@ class PcfApp:
         scene = getattr(self, "_preview_scene", None)
         if scene is None:
             return
-        idx = self._pick_scene_item(e)
-        if idx is None:
+        item = self._pick_scene_item(e)
+        if item is None:
             return
-        item = scene.items[idx]
         if item.tags and item.tags[0] == "weld":
             self._edit_weld_number(item.tags)      # 单击焊点：改号对话框
             return
@@ -1698,12 +1700,14 @@ class PcfApp:
             return
         self._clear_weld_hover()
         ov = self._weld_overrides.get(path, {})
-        for item in scene.items:
-            if item.tags and item.tags[0] == "weld":
-                key = item.tags[2]
-                auto = item.tags[3] if len(item.tags) > 3 else item.tags[1]
-                # 覆盖表值与自动号均为 int，与渲染端 tags 类型契约一致
-                item.tags = ("weld", ov.get(key, auto), key, auto)
+        # 多页场景逐页刷新（pages[0] 即顶层 scene 自身，无重复遍历）
+        for page in (scene.pages or [scene]):
+            for item in page.items:
+                if item.tags and item.tags[0] == "weld":
+                    key = item.tags[2]
+                    auto = item.tags[3] if len(item.tags) > 3 else item.tags[1]
+                    # 覆盖表值与自动号均为 int，与渲染端 tags 类型契约一致
+                    item.tags = ("weld", ov.get(key, auto), key, auto)
         # 手动改号标记随之增删（不重渲染整图）
         c = self.preview_canvas
         c.delete("weldmark")
@@ -1723,17 +1727,23 @@ class PcfApp:
 
     def _on_export_weld_numbers(self):
         """勾选管线的编号覆盖表导出为一个 JSON（{管线名: {weld_key: 编号}}），
-        只含改过的点不含自动编号；与勾选出图共用同一工作集"""
+        只含改过的点不含自动编号；与勾选出图共用同一工作集。嵌套目录里
+        同名 stem 的行用完整路径作键——按管线名键会让同名互相覆盖、导入
+        时也无法分发回正确文件"""
         checked = [r for r in self.pipeline_rows if r["checked"]]
         if not checked:
             messagebox.showinfo(tr("导出编号"), tr("请先在管线清单勾选要导出的管线"),
                                 parent=self.root)
             return
+        name_counts = {}
+        for r in checked:
+            name_counts[r["name"]] = name_counts.get(r["name"], 0) + 1
         bundle = {}
         for r in checked:
             cur = self._weld_overrides.get(r["path"]) or {}
             if cur:
-                bundle[r["name"]] = dict(cur)
+                key = (r["path"] if name_counts[r["name"]] > 1 else r["name"])
+                bundle[key] = dict(cur)
         if not bundle:
             messagebox.showinfo(tr("导出编号"), tr("勾选的管线里没有改过的焊点编号"),
                                 parent=self.root)
@@ -1776,16 +1786,34 @@ class PcfApp:
                 err="empty object"), parent=self.root)
             return
         if all(isinstance(v, dict) for v in data.values()):
-            # 嵌套批量格式：管线名 → 焊点表，分发回清单里同名管线
-            by_name = {r["name"]: r["path"] for r in self.pipeline_rows}
-            applied, unmatched = 0, 0
+            # 嵌套批量格式：绝对路径键精确匹配（同名导出形态），管线名键
+            # 只在清单内唯一时分发——同名多条时信息不足以定位，跳过并计数
+            by_path = {os.path.normpath(r["path"]): r["path"]
+                       for r in self.pipeline_rows}
+            by_name = {}
+            for r in self.pipeline_rows:
+                by_name.setdefault(r["name"], []).append(r["path"])
+            applied, unmatched, ambiguous, invalid = 0, 0, 0, 0
             for pipe, ov in data.items():
-                path = by_name.get(pipe)
+                path = None
+                if os.path.isabs(pipe):
+                    path = by_path.get(os.path.normpath(pipe))
+                if path is None:
+                    cands = by_name.get(pipe) or []
+                    if len(cands) == 1:
+                        path = cands[0]
+                    elif len(cands) > 1:
+                        ambiguous += 1
+                        continue
                 if path is None:
                     unmatched += 1
                     continue
-                self._weld_overrides[path] = {
-                    str(k): int(v) for k, v in ov.items()}
+                try:
+                    self._weld_overrides[path] = {
+                        str(k): int(v) for k, v in ov.items()}
+                except ValueError:
+                    invalid += 1
+                    continue
                 applied += 1
             if not applied:
                 messagebox.showinfo(tr("导入编号"),
@@ -1795,6 +1823,10 @@ class PcfApp:
             msg = tr("导入 {m} 条管线的焊点编号").format(m=applied)
             if unmatched:
                 msg += tr("，忽略未知管线 {n} 条").format(n=unmatched)
+            if ambiguous:
+                msg += tr("，跳过同名歧义管线 {n} 条").format(n=ambiguous)
+            if invalid:
+                msg += tr("，跳过非整数编号 {n} 条").format(n=invalid)
             self.status_var.set(msg)
         else:
             # 平铺旧格式：需当前预览管线作落点
@@ -1804,7 +1836,13 @@ class PcfApp:
                                     tr("请先在管线清单点选一条管线出预览"),
                                     parent=self.root)
                 return
-            overrides = {str(k): int(v) for k, v in data.items()}
+            try:
+                overrides = {str(k): int(v) for k, v in data.items()}
+            except ValueError:
+                messagebox.showerror(tr("导入编号"),
+                                     tr("编号值必须为整数"),
+                                     parent=self.root)
+                return
             self._weld_overrides[path] = overrides
             self.status_var.set(
                 tr("导入 {n} 条焊点编号").format(n=len(overrides)))
