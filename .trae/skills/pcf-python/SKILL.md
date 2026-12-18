@@ -167,7 +167,7 @@ py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 - **必须 deepcopy 再合并**：merge_documents 会改写传入文档组件的 ITEM-CODE，而 GUI render_set 按目录缓存整套文档并与预览共享——不拷贝会写穿缓存，后续预览/单图出图带上被重编的料号
 - 合并后管线间 END-CONNECTION 声明的对侧就在本图，按「管线直通」画实线连通、不出 SEE ISO 接图块（单文件多管线 test.pcf 同语义）；BOM 同料号自动并数量，焊点编号全系统连续；合并图名 = 首文件-次文件…合并（>3 个截断加"等"）
 - 焊点编号覆写：合并图把各文件覆写表按 weld key 取并集透传
-- 合并图固定 **A1 横向**（不走出图设置）：_PAPERS 加 a1=(841,594)，render_merged_pdf/render_merged_scene 入口强制 paper="a1"；合并减法定稿（用户）：show_dimensions/show_bom/show_welds=False、PDF 无材料表/切管表/球标、不画管架、剔双写 CONTINUATION 边界客侧副本（同 type+skey+连接点数+逐点容差重合且归属件在本图才剔）；管线配色 _PIPELINE_PALETTE 14 色按线着色，原材料表栏位改画管线图例（PDF 带框、预览无框）
+- 合并图固定 **A1 横向**（不走出图设置）：_PAPERS 加 a1=(841,594)，render_merged_pdf/render_merged_scene 入口强制 paper="a1"；合并减法定稿（用户）：show_dimensions/show_bom/show_welds=False、PDF 无材料表/切管表/球标、**不画管架与流向箭头（用户定稿 2026-12-18 扩展：原只剔管架；流向箭头曾漏剔照画照撑 6mm，用户原则「骑管撑长按画不画决定」——文档级剔除后 chain_layout._plan_rider_support 扫不到自然不撑）**、剔双写 CONTINUATION 边界客侧副本（同 type+skey+连接点数+逐点容差重合且归属件在本图才剔）；管线配色 _PIPELINE_PALETTE 14 色按线着色，原材料表栏位改画管线图例（PDF 带框、预览无框）
 - 合并预览：出图完成后预览画布自动切到合并总显示（pcf_renderer.render_merged_scene，preview=True 纯图面多页场景）；_preview_path 置 None——合并预览无单一文件桶，焊点单击改号禁用（写进误桶会污染单图覆盖表），覆写表并集传入保编号显示与 PDF 一致
 
 ### 球标与 GUI

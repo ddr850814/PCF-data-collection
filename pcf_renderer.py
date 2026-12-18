@@ -536,14 +536,18 @@ def _build_merged_document(entries, encoding="auto", progress_cb=None):
     report("合并文档...", len(files), len(files))
     result = merge_documents(merged_docs)
     doc = result.document
-    # 合并总图不画管架（用户定稿）：系统图看走向/焊点/接图关系，支架/支座
-    # 在多线同廊的合并图上成片穿插只会压住管线。文档级剔除——布局/尺寸/
-    # BOM 汇总同步不含管架，单线出图不受影响。
+    # 合并总图不画管架与流向箭头（用户定稿 2026-12-18 扩展：原只剔管架）：
+    # 系统图看走向/焊点/接图关系，支架/支座在多线同廊的合并图上成片穿插
+    # 只会压住管线；流向箭头同理并入。文档级剔除——骑管撑长（chain_layout
+    # _plan_rider_support）按组件扫描，不画即不撑，布局/尺寸/BOM 汇总同步
+    # 不含；单线出图不经此路径不受影响。
     from pcf.skeys import classify
     for pipeline in doc.pipelines:
         pipeline.components = [
             c for c in pipeline.components
-            if classify(c.type, c.skey) != "SUPPORT"]
+            if classify(c.type, c.skey) != "SUPPORT"
+            and not (c.type or "").upper().replace("_", "-").startswith(
+                "FLOW-ARROW")]
     # 剔除双写边界的客侧副本（用户定稿 2026-12）：CONTINUATION 副本代表
     # "对侧图的边界件"按虚线示意——合并把对侧合进来后，归属侧实件已在本
     # 图（同坐标双写），副本虚线与实线重叠成多余杂线。判定：副本与某个
