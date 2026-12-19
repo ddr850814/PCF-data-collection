@@ -2590,10 +2590,11 @@ def _neighbour_mates(doc: PcfDocument, cont: Continuation,
                      options: RenderOptions) -> list[Component]:
     """邻图在接点上的紧邻零件（分图幻影件的素材，每图至多一两件）。"""
     tol = geometry.model_tolerance(doc) * 4
-    # 本图 CONTINUATION 副本（导出器双写的对侧边界件）：已按虚线画出，
-    # 同 UCI 的邻图零件不再重复画幻影
+    # 本图 CONTINUATION/EXCLUDE 副本（导出器双写的对侧边界件）：已按虚
+    # 线画出，同 UCI 的邻图零件不再重复画幻影
     local_copies = {c.uci for c in doc.real_components()
-                    if c.is_continuation_copy() and c.uci}
+                    if (c.is_continuation_copy() or c.material_excluded())
+                    and c.uci}
     out: list[Component] = []
     seen: set[int] = set()
     for name in cont.sheets:
@@ -2818,7 +2819,8 @@ def _tie_in_geometry_present(doc: PcfDocument, cont: Continuation) -> bool:
         cls = classify(comp.type, comp.skey)
         if cls in ("WELD", "BOLT", "GASKET", "SUPPORT", "MESSAGE"):
             continue
-        if not (comp.is_continuation_copy() or cls in ("OLET", "TEE", "CROSS")):
+        if not (comp.is_continuation_copy() or comp.material_excluded()
+                or cls in ("OLET", "TEE", "CROSS")):
             continue
         if any(geometry.dist(p.xyz, cont.point) <= tol
                for p in comp.all_points()):

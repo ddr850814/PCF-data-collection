@@ -922,8 +922,12 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
     else:
         flange_bar = flange_bar_mm
         flange_widen = 1.0
-    # 对侧边界件副本（CONTINUATION）：整件画虚线示意（ISOGEN 客侧边界画法）
-    cont_copy = comp.is_continuation_copy()
+    # 对侧边界件副本（CONTINUATION）与不报材料件（MATERIAL-LIST EXCLUDE，
+    # 双写边界客侧副本的法兰副料只带此标记不带 CONTINUATION）同画法：
+    # 整件黑虚线示意（用户定稿 2026-12-19）——EXCLUDE 语料实测与 CONT
+    # 同源（距离拆分导出的客侧副本），旧版只计料不虚线造成边界段"虚线
+    # 管+实线法兰"首尾不一致。
+    cont_copy = comp.is_continuation_copy() or comp.material_excluded()
     # 链式布局整图缩放：示意腿长同乘 schematic_scale（位置表已缩放）
     leg_mm = _SCHEMATIC_LEG_MM * getattr(proj, "schematic_scale", 1.0)
     # SW 端口承插标记任务收集：连接码 SW 的端口贴官方 SWF 库符号（延后
@@ -1834,7 +1838,8 @@ def _draw_gasket_mate_blocks(canvas: _Canvas, proj: Projector,
             d = min(geometry.dist(q.xyz, e3.xyz) for q in opts)
             if mate is None or d < mate_d:
                 mate, mate_d = o, d
-        if mate is None or mate_d > tol or mate.is_continuation_copy():
+        if (mate is None or mate_d > tol or mate.is_continuation_copy()
+                or mate.material_excluded()):
             continue
         if classify(mate.type, mate.skey) not in ("ELBOW", "TEE"):
             continue
@@ -2166,7 +2171,7 @@ def _slope_tag_runs(comps: list[tuple[Component, str]],
     for c, _ref in comps:
         if classify(c.type, c.skey) != "PIPE" or len(c.end_points) < 2:
             continue
-        if c.is_continuation_copy():
+        if c.is_continuation_copy() or c.material_excluded():
             continue   # 对侧图纸边界件在本图只是虚线示意副本（VT522730011：
             # 坡度三角贴 12mm 黑虚线画，视觉上与实体主链呈 60° 像"垂直"），
             # 坡度随实体段标在邻图——同仪表位号圈"幻影副本不标"惯例
@@ -2387,7 +2392,7 @@ def _spec_break_sites(comps: list[tuple[Component, str]],
     graph = geometry.ConnectivityGraph(components, tol)
     sites: list[tuple[Vec3, Vec3, Vec3, str, str]] = []
     for idx, (comp, _ref) in enumerate(comps):
-        if comp.is_continuation_copy():
+        if comp.is_continuation_copy() or comp.material_excluded():
             continue
         if classify(comp.type, comp.skey) not in _SPEC_BREAK_KINDS:
             continue

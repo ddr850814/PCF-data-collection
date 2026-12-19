@@ -647,17 +647,18 @@ def _merged_subtract(doc):
             if classify(c.type, c.skey) != "SUPPORT"
             and not (c.type or "").upper().replace("_", "-").startswith(
                 "FLOW-ARROW")]
-    # 剔除双写边界的客侧副本（用户定稿 2026-12）：CONTINUATION 副本代表
-    # "对侧图的边界件"按虚线示意——合并把对侧合进来后，归属侧实件已在本
-    # 图（同坐标双写），副本虚线与实线重叠成多余杂线。判定：副本与某个
-    # 非副本实件同类型且连接点容差重合 → 剔除；对侧未合入的副本（无归属
-    # 件匹配）保留——它仍是对外部图的虚线示意。单线出图不经此路径不动。
+    # 剔除双写边界的客侧副本（用户定稿 2026-12）：CONTINUATION/EXCLUDE 副
+    # 本代表"对侧图的边界件"按虚线示意——合并把对侧合进来后，归属侧实
+    # 件已在本图（同坐标双写），副本虚线与实线重叠成多余杂线。判定：副
+    # 本与某个非副本实件同类型且连接点容差重合 → 剔除；对侧未合入的副本
+    # （无归属件匹配）保留——它仍是对外部图的虚线示意。单线出图不经此
+    # 路径不动。
     from pcf import geometry as _geo
     _tol = _geo.model_tolerance(doc)
     _owners: list[tuple[str, int, list]] = []
     for pipeline in doc.pipelines:
         for c in pipeline.components:
-            if c.is_continuation_copy():
+            if c.is_continuation_copy() or c.material_excluded():
                 continue
             _owners.append((c.type.upper(), c.skey,
                             [p.xyz for p in c.connection_points()]))
@@ -676,7 +677,8 @@ def _merged_subtract(doc):
     for pipeline in doc.pipelines:
         pipeline.components = [
             c for c in pipeline.components
-            if not (c.is_continuation_copy() and _owner_present(c))]
+            if not ((c.is_continuation_copy() or c.material_excluded())
+                    and _owner_present(c))]
     return doc
 
 
