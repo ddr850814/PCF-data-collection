@@ -21,9 +21,12 @@ Vec3 = tuple[float, float, float]
 # 接续标注/尺寸），跨格接头改走组件接续（outs 里 pipe_idx=-1 的条目）。
 _MIN_SEG_MM = 18.0
 
-# 链式塌缩叠画判定阈值（打包图面 mm）：平行同向直管页距与投影重叠长度
-# 同时越限才判叠画对——法兰/焊缝两侧相邻共线段重叠长度为 0，不会误伤。
+# 链式塌缩叠画判定阈值（打包图面 mm）：平行线段页距与投影重叠长度同时
+# 越限才判叠画对——法兰/焊缝两侧相邻共线段重叠长度为 0，不会误伤。
+# <0.8 精确塌缩叠画；0.8~3.5 并排过近，尺寸标注在两线间放不下也拆
+# （全语料实测 0.8~3.5 带 24 对，3.5 以上标注放得下不拆）。
 _COLLAPSE_DIST_MM = 0.8
+_COLLAPSE_NEAR_MM = 3.5
 _COLLAPSE_OVERLAP_MM = 1.0
 _COLLAPSE_MIN_SEG_MM = 2.0
 
@@ -54,11 +57,12 @@ def collapse_pairs(info: SheetInfo, skip: frozenset[int] = frozenset()
     """打包位表上检测"链式塌缩叠画"的平行线段对，返回 (i, j) 组件列表。
 
     两条平行线之间的连接腿被链式布局压到符号最小腿长后，原始投影本不
-    重叠的两条管会精确叠画（页距≈0，如 BR4S-39001 旁路平行段）。判定
-    线段 = 直管轴 + 符号件腿段（弯头/三通/真拐点件/支管台的接点↔拐点
-    中心，由 _measure_chain 建入 leg_axes），弯头腿贴直管这类叠画同样
-    命中。分页规划据此把重叠对强制拆到不同页（分图避让）。skip：双写
-    副本/排除件等画虚线的组件索引，不参与判定。
+    重叠的两条管会精确叠画（页距≈0，如 BR4S-39001 旁路平行段）；页距
+    0.8~3.5mm 的并排过近对（两线间放不下尺寸标注）一并强拆。判定线段
+    = 直管轴 + 符号件腿段（弯头/三通/真拐点件/支管台的接点↔拐点中心，
+    由 _measure_chain 建入 leg_axes），弯头腿贴直管这类叠画同样命中。
+    分页规划据此把重叠对强制拆到不同页（分图避让）。skip：双写副本/
+    排除件等画虚线的组件索引，不参与判定。
     """
     leg_axes = info.leg_axes
     segs_by_comp: dict[int, list] = {}
@@ -92,7 +96,7 @@ def collapse_pairs(info: SheetInfo, skip: frozenset[int] = frozenset()
         ub = (dxc / lc, dyc / lc)
         if abs(ua[0] * ub[0] + ua[1] * ub[1]) < 0.999:
             return False
-        return (_seg_gap(seg_a, seg_b) < _COLLAPSE_DIST_MM
+        return (_seg_gap(seg_a, seg_b) < _COLLAPSE_NEAR_MM
                 and _seg_overlap(seg_a, seg_b, ua) >= _COLLAPSE_OVERLAP_MM)
 
     ids = sorted(segs_by_comp)
