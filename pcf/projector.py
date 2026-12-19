@@ -94,12 +94,11 @@ class Projector:
         # 倾斜对齐），其余点不动——轴投影恒 30/90/150，链式方向/尺寸/
         # 接图经 raw 自动消费。
         self.skew_shifts: dict[Vec3, float] = {}
-        # skew_shifts 最近邻回退：位移表只有连接/中心点，符号绘制的派生
-        # 点（法兰配合面、承插三角锚点、阀柄等）与链点常差几 mm，查表
-        # miss 得 0 会让方向向量两端位移不等、符号画歪。miss 时继承最近
-        # 表点位移（6mm 限幅，远端派生点不受影响），桶索引+惰性缓存，
-        # 表重建时失效。
-        self._skew_near: dict | None = None
+        # skew_shifts 插值回退：位移表只有连接/中心点，符号绘制与尺寸用
+        # 的派生点（法兰配合面、承插锚点、分解盒角点、投影垂足等）常落表
+        # 外，查表 miss 得 0 会让方向向量两端位移不等、符号/尺寸画歪。miss
+        # 时按最近两表点投影插值继承（见 _skew_shift_for），惰性缓存，表重
+        # 建时失效。
         self._skew_shift_cache: dict[Vec3, float | None] = {}
         # Page transform, set by fit():
         self.scale = 1.0
@@ -155,36 +154,44 @@ class Projector:
         return xy
 
     def _skew_shift_for(self, p: Vec3) -> float | None:
-        """Skew displacement for a world point, nearest-table fallback.
+        """Skew displacement for a world point, 2-nearest interpolation fallback.
 
-        表内命中直接返回；miss（派生点/符号缩进缝点）继承最近表点位移，
-        距离超 6mm 不继承（轴向端点/原点等远处派生点保持纯等轴测）。
+        表内命中直接返回；miss（派生点：符号锚点、斜段分解盒角点、投影垂足
+        等）取最近两表点沿连线按投影比例插值——与 page() 的 offset_nearest
+        同口径：对角斜链上（线性场）插值精确，链外常量区一致继承、方向差
+        自洽。曾用 6mm 限幅回退：离表点 >6mm 的派生点（31016 斜段盒角点
+        距最近表点 150mm）丢常量偏移，与邻近映射点差 22mm，尺寸线歪 4~11°。
         """
         s = self.skew_shifts.get(p)
         if s is not None or not self.skew_shifts:
             return s
-        cached = self._skew_shift_cache.get(p)
-        if cached is not None or (p in self._skew_shift_cache):
-            return cached
-        near = self._skew_near
-        if near is None:
-            near = {}
-            for k in self.skew_shifts:
-                near.setdefault((round(k[0] / 6.0), round(k[1] / 6.0),
-                                 round(k[2] / 6.0)), []).append(k)
-            self._skew_near = near
-        cx, cy, cz = (round(p[0] / 6.0), round(p[1] / 6.0), round(p[2] / 6.0))
-        best: Vec3 | None = None
-        best_d2 = 36.0        # 6mm 限幅的平方
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                for dz in (-1, 0, 1):
-                    for k in near.get((cx + dx, cy + dy, cz + dz), ()):
-                        d2 = ((k[0] - p[0]) ** 2 + (k[1] - p[1]) ** 2
-                              + (k[2] - p[2]) ** 2)
-                        if d2 < best_d2:
-                            best, best_d2 = k, d2
-        out = self.skew_shifts[best] if best is not None else None
+        if p in self._skew_shift_cache:
+            return self._skew_shift_cache[p]
+        best_d = second_d = None
+        best_k = second_k = None
+        for k in self.skew_shifts:
+            dd = ((k[0] - p[0]) ** 2 + (k[1] - p[1]) ** 2
+                  + (k[2] - p[2]) ** 2)
+            if best_d is None or dd < best_d:
+                second_d, second_k = best_d, best_k
+                best_d, best_k = dd, k
+            elif second_d is None or dd < second_d:
+                second_d, second_k = dd, k
+        out: float | None = None
+        if best_k is not None:
+            v1 = self.skew_shifts[best_k]
+            out = v1
+            if second_k is not None and second_d <= best_d * 25.0 + 1e-9:
+                v2 = self.skew_shifts[second_k]
+                seg = (second_k[0] - best_k[0], second_k[1] - best_k[1],
+                       second_k[2] - best_k[2])
+                denom = seg[0] ** 2 + seg[1] ** 2 + seg[2] ** 2
+                if denom > 1e-12:
+                    rel = ((p[0] - best_k[0]) * seg[0]
+                           + (p[1] - best_k[1]) * seg[1]
+                           + (p[2] - best_k[2]) * seg[2]) / denom
+                    rel = max(0.0, min(1.0, rel))
+                    out = v1 + (v2 - v1) * rel
         self._skew_shift_cache[p] = out
         return out
 
@@ -734,8 +741,7 @@ def _apply_view_skew(projector: "Projector",
         s = field.get(rep[orig])
         if s is not None:
             projector.skew_shifts[orig] = s
-    # 表已重建：最近邻桶与派生点缓存随之失效
-    projector._skew_near = None
+    # 表已重建：派生点插值缓存随之失效
     projector._skew_shift_cache = {}
 
 
