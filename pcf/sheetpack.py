@@ -21,6 +21,70 @@ Vec3 = tuple[float, float, float]
 # 接续标注/尺寸），跨格接头改走组件接续（outs 里 pipe_idx=-1 的条目）。
 _MIN_SEG_MM = 18.0
 
+# 链式塌缩叠画判定阈值（打包图面 mm）：平行同向直管页距与投影重叠长度
+# 同时越限才判叠画对——法兰/焊缝两侧相邻共线段重叠长度为 0，不会误伤。
+_COLLAPSE_DIST_MM = 0.8
+_COLLAPSE_OVERLAP_MM = 1.0
+_COLLAPSE_MIN_SEG_MM = 2.0
+
+
+def _seg_gap(sa, sb):
+    """两条线段的最小距离（页面 mm）。"""
+    def pt_seg(p, a, b):
+        abx, aby = b[0] - a[0], b[1] - a[1]
+        apx, apy = p[0] - a[0], p[1] - a[1]
+        l2 = abx * abx + aby * aby
+        t = max(0.0, min(1.0, (apx * abx + apy * aby) / l2)) if l2 > 1e-18 else 0.0
+        return math.hypot(apx - abx * t, apy - aby * t)
+    return min(pt_seg(sa[0], sb[0], sb[1]), pt_seg(sa[1], sb[0], sb[1]),
+               pt_seg(sb[0], sa[0], sa[1]), pt_seg(sb[1], sa[0], sa[1]))
+
+
+def _seg_overlap(sa, sb, unit_a):
+    """平行两段沿 unit_a 方向的投影重叠长度（页面 mm）。"""
+    def along(p):
+        return p[0] * unit_a[0] + p[1] * unit_a[1]
+    ta = sorted((along(sa[0]), along(sa[1])))
+    tb = sorted((along(sb[0]), along(sb[1])))
+    return max(0.0, min(ta[1], tb[1]) - max(ta[0], tb[0]))
+
+
+def collapse_pairs(info: SheetInfo, skip: frozenset[int] = frozenset()
+                   ) -> list[tuple[int, int]]:
+    """打包位表上检测"链式塌缩叠画"的平行同向直管对，返回 (i, j) 列表。
+
+    两条平行线之间的连接腿被链式布局压到符号最小腿长后，原始投影本不
+    重叠的两条管会精确叠画（页距≈0，如 BR4S-39001 旁路平行段）。分页
+    规划据此把重叠对强制拆到不同页（分图避让）。skip：双写副本/排除件
+    等画虚线的组件索引，不参与判定。
+    """
+    segs = []
+    for i, axis in enumerate(info.pipe_axes):
+        if i in skip or axis is None or not info.pipes[i]:
+            continue
+        pa, pb = info.pos.get(axis[0]), info.pos.get(axis[1])
+        if pa is None or pb is None:
+            continue
+        length = math.hypot(pb[0] - pa[0], pb[1] - pa[1])
+        if length < _COLLAPSE_MIN_SEG_MM:
+            continue
+        segs.append((i, pa, pb, length))
+    pairs = []
+    for a in range(len(segs)):
+        i, pa, pb, length = segs[a]
+        ua = ((pb[0] - pa[0]) / length, (pb[1] - pa[1]) / length)
+        for b in range(a + 1, len(segs)):
+            j, pc, pd, other = segs[b]
+            ub = ((pd[0] - pc[0]) / other, (pd[1] - pc[1]) / other)
+            if abs(ua[0] * ub[0] + ua[1] * ub[1]) < 0.999:
+                continue
+            if _seg_gap((pa, pb), (pc, pd)) >= _COLLAPSE_DIST_MM:
+                continue
+            if _seg_overlap((pa, pb), (pc, pd), ua) < _COLLAPSE_OVERLAP_MM:
+                continue
+            pairs.append((i, j) if i < j else (j, i))
+    return pairs
+
 
 @dataclass
 class SheetInfo:
@@ -177,13 +241,18 @@ def _partition_groups(groups: list[list[int]], boxes: list,
                       uw: float, uh: float,
                       info: SheetInfo | None = None,
                       capacity_rows: int | None = None,
-                      show_cut_table: bool = True) -> list[tuple[int, int]] | None:
+                      show_cut_table: bool = True,
+                      bounds: set[int] | None = None
+                      ) -> list[tuple[int, int]] | None:
     """连续区间 DP：先用最少页数装下，再最小化各页零件数方差。
 
     info/capacity_rows 给定时，页 BOM 行数（unique 行 key + 切割表行数）
     超容量的多节点区间不可行——材料表满的页自动再拆；单节点区间不受
     BOM 约束（单节点自身超容量无法靠整件划分解决，保底整页塞，由绘制
     侧截断兜底），避免把链式整体打回网格回退。
+
+    bounds：强制分界位置集合——位置 p 表示组 p-1 与组 p 之间必须断页
+    （塌缩叠画对的分图避让）。任何区间不得跨越分界，页数下限随之抬高。
     """
     weights = [len(g) for g in groups]
     m = len(groups)
@@ -212,7 +281,9 @@ def _partition_groups(groups: list[list[int]], boxes: list,
         box = None
         keys: set = set()
         npipes = 0
-        for j in range(i + 1, m + 1):
+        # 区间不得跨越强制分界：右端最多到 i 之后最近的分界位置
+        limit = min((f for f in bounds or () if f > i), default=m)
+        for j in range(i + 1, limit + 1):
             box = _union(box, group_boxes[j - 1])
             keys |= group_keys[j - 1]
             npipes += group_pipes[j - 1]
@@ -260,10 +331,14 @@ def _partition_groups(groups: list[list[int]], boxes: list,
 
 def _chain_plan(info: SheetInfo, usable: tuple[float, float, float, float],
                 conn_tol: float, capacity_rows: int | None = None,
-                show_cut_table: bool = True):
+                show_cut_table: bool = True,
+                must_separate: list[tuple[int, int]] = ()):
     """链式连续均匀分页；不能按整件划分时返回 None，由网格切片兜底。
 
     capacity_rows 给定时区间 DP 同时受 BOM 行容量约束（_partition_groups）。
+    must_separate：必须拆到不同页的组件对（塌缩叠画对）——整图本装得进
+    一页时也照常走分页，把重叠对翻译成组间强制分界；同组/异链等无法
+    用整件分界满足的对记 note 放行。
     """
     if conn_tol <= 1e-9:
         return None
@@ -273,10 +348,11 @@ def _chain_plan(info: SheetInfo, usable: tuple[float, float, float, float],
     if not present:
         return None
     _, _, uw, uh = usable
+    notes: list[str] = []
     whole = None
     for i in present:
         whole = _union(whole, boxes[i])
-    if whole is not None and _fits(whole, uw, uh):
+    if whole is not None and _fits(whole, uw, uh) and not must_separate:
         return None                 # 单页路径保持不变
 
     adj: dict[int, set[int]] = {i: set() for i in present}
@@ -386,14 +462,50 @@ def _chain_plan(info: SheetInfo, usable: tuple[float, float, float, float],
 
     comp_cell: list[tuple[int, int]] = [(-1, -1)] * n
     pages: list[PagePlan] = []
-    for groups in component_groups:
+    seqs_by_comp: list[list[list[list[int]]]] = []
+    comp_pos: dict[int, tuple[tuple[int, int], int]] = {}
+    for ci, groups in enumerate(component_groups):
         sequences = _decompose_groups(groups, adj, boxes, uw, uh)
         if sequences is None:
+            if must_separate:
+                notes.append(
+                    "collapsed overlap pair needs pipe-cut fallback; "
+                    "split skipped")
             return None
-        for sequence in sequences:
+        seqs_by_comp.append(sequences)
+        for si, sequence in enumerate(sequences):
+            for gi, group in enumerate(sequence):
+                for i in group:
+                    comp_pos[i] = ((ci, si), gi)
+
+    # 重叠对翻译成序列内强制分界：异链/异分量已天然异页，直接跳过；
+    # 同组无法靠整件分界满足，记 note 放行；其余取两组之间中点位置断页
+    bounds_by_seq: dict[tuple[int, int], set[int]] = {}
+    for i, j in must_separate:
+        pi = comp_pos.get(i)
+        pj = comp_pos.get(j)
+        if pi is None or pj is None or pi[0] != pj[0]:
+            continue
+        ki, gi = pi
+        gj = pj[1]
+        lo, hi = (gi, gj) if gi < gj else (gj, gi)
+        if lo == hi:
+            notes.append(
+                "collapsed overlap pair shares one chain node; split skipped")
+            continue
+        bounds_by_seq.setdefault(ki, set()).add((lo + hi + 1) // 2)
+
+    for ci, sequences in enumerate(seqs_by_comp):
+        for si, sequence in enumerate(sequences):
+            seq_bounds = bounds_by_seq.get((ci, si))
             intervals = _partition_groups(sequence, boxes, uw, uh,
-                                          info, capacity_rows, show_cut_table)
+                                          info, capacity_rows, show_cut_table,
+                                          bounds=seq_bounds)
             if intervals is None:
+                if seq_bounds:
+                    notes.append(
+                        "forced sheet split infeasible for collapsed "
+                        "overlap pair; split skipped")
                 return None
             for start, end in intervals:
                 ids = sorted(i for group in sequence[start:end] for i in group)
@@ -437,7 +549,7 @@ def _chain_plan(info: SheetInfo, usable: tuple[float, float, float, float],
                     seen.add(key)
                     by_cell[cell_me].outs.append((w0, cell_ot, -1, inb))
 
-    return pages, [], comp_cell, {}, []
+    return pages, [], comp_cell, {}, notes
 
 
 def _move_riders(info: SheetInfo, comp_cell: list[tuple[int, int]],
@@ -491,6 +603,7 @@ def plan(info: SheetInfo,
          capacity_rows: int,
          show_cut_table: bool = True,
          conn_tol: float = 0.0,
+         must_separate: list[tuple[int, int]] = (),
          ) -> tuple[list[PagePlan], list[tuple[Vec3, int, float]],
                     list[tuple[int, int]],
                     dict[int, list[tuple[float, float, tuple[int, int]]]],
@@ -499,8 +612,11 @@ def plan(info: SheetInfo,
 
     链式路径把 capacity_rows 作为区间 DP 的 BOM 行容量约束（材料表满的
     页自动再拆）；超容量仅对单节点页等无法整件划分的情形兜底警告。
+    must_separate：塌缩叠画对（collapse_pairs 产物），整件划分阶段强制
+    拆到不同页（分图避让）。
     """
-    chained = _chain_plan(info, usable, conn_tol, capacity_rows, show_cut_table)
+    chained = _chain_plan(info, usable, conn_tol, capacity_rows,
+                          show_cut_table, must_separate)
     if chained is not None:
         pages, cuts, comp_cell, seg_cells, notes = chained
         _move_riders(info, comp_cell, pages)

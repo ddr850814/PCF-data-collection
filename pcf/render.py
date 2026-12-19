@@ -29,7 +29,9 @@ from .cutlist import CutPiece, bend_arc_len, build_cutlist
 from .dims import (DEFAULT_OFFSET_MM, Dimension, flange_face,
                    infer_dimensions, load_sidecar, merge_with_sidecar)
 from .model import Component, PcfDocument, Point
-from .sheetpack import PagePlan, SheetInfo, plan as _plan_sheets
+from .sheetpack import (PagePlan, SheetInfo,
+                        collapse_pairs as _collapse_pairs,
+                        plan as _plan_sheets)
 from .skeys import (classify, connection_from_skey, is_annotation_symbol,
                     is_slip_on_flange, is_weld_coupling, looks_like_flange,
                     mirror_from_skey, reducer_is_eccentric, type_from_skey,
@@ -1155,8 +1157,12 @@ def _render_pdf_nts(doc: PcfDocument, options: RenderOptions, backend, pdf,
     usable = _usable_window(draw_region)
     capacity = _bom_capacity(draw_region[3], options.show_cut_table)
     tol = geometry.model_tolerance(doc)
+    # 双写副本/排除件画虚线，塌缩叠画判定不看它们，避免对虚线件强拆
+    skip = frozenset(i for i, (comp, _ref) in enumerate(comps)
+                     if comp.is_continuation_copy() or comp.material_excluded())
     plans, cuts, comp_cell, seg_cells, notes = _plan_sheets(
-        info, usable, capacity, options.show_cut_table, conn_tol=tol)
+        info, usable, capacity, options.show_cut_table, conn_tol=tol,
+        must_separate=_collapse_pairs(info, skip))
     warnings.extend(notes)
 
     total = len(plans)
