@@ -348,12 +348,15 @@ def _plan_best_dim(canvas: _Canvas, proj: Projector, p3a: Vec3, p3b: Vec3,
     if chain_line is not None:
         # 归线放 raw 归线之后：链组先画档经 raw 归线定的链线方向精确，
         # 后画档先 raw 归线（与链线自然近平行）再归线到链线锚点空间，
-        # 整链共线共方向。只在本档方向与继承链线近平行（|cos|>0.99
-        # ≈ 8°）时归线——拐角折线链跨方向共享端点，硬投影会把跨轴分
-        # 离压缩 cos60°≈0.5，档被压扁改向。
+        # 整链共线共方向。只在本档方向与继承链线近平行（|cos|>0.998
+        # ≈ 3.6°）时归线——拐角折线链跨方向共享端点，硬投影会把跨轴分
+        # 离压缩 cos60°≈0.5，档被压扁改向；局部 shear 下立管段（90°）
+        # 与 45° 斜链（84.96°）同链时，原 0.99（≈8°）门槛把斜链尺寸也
+        # 吸到 90° 竖线、不跟主管倾斜（31109 632+318 链实锤），3.6° 仍
+        # 覆盖 NTS 散布 0.6~2.8° 的吸收需求。
         anchor, unit = chain_line
         own = _v2_norm(_v2_sub(b, a))
-        if abs(own[0] * unit[0] + own[1] * unit[1]) > 0.99:
+        if abs(own[0] * unit[0] + own[1] * unit[1]) > 0.998:
             ta = (a[0] - anchor[0]) * unit[0] + (a[1] - anchor[1]) * unit[1]
             tb = (b[0] - anchor[0]) * unit[0] + (b[1] - anchor[1]) * unit[1]
             a = _v2_add(anchor, _v2_scale(unit, ta))
