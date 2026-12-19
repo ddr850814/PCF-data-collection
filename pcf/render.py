@@ -47,8 +47,8 @@ from .dimensions_draw import (_ECC_ALIAS_MM, _axis_screen_dirs,
                               _draw_arrowhead, _draw_dimension,
                               _draw_offset_box, _span_axes)
 from .chain_layout import (_RIDER_EDGE, _RIDER_EXTRA, _WELD_GAP_BREAK_MM,
-                           _SCHEMATIC_LEG_MM, _chain_layout,
-                           _natural_run_length)
+                           _SCHEMATIC_LEG_MM, _centre_off_line,
+                           _chain_layout, _natural_run_length)
 from .sheet_tables import (_bom_capacity, _bom_class, _bom_key,
                            _bom_panel_pages, _bom_row_key,
                            _build_bom, _draw_bom_panel,
@@ -1065,6 +1065,7 @@ def _measure_chain(doc: PcfDocument, comps: list[tuple[Component, str]],
     pts_list: list = []
     pipes: list[bool] = []
     pipe_axes: list = []
+    leg_axes: list = []
     bom_keys: list = []
     riders: set[int] = set()
     for ci, (comp, _ref) in enumerate(comps):
@@ -1090,6 +1091,17 @@ def _measure_chain(doc: PcfDocument, comps: list[tuple[Component, str]],
             pipe_axes.append(axis)
         else:
             pipe_axes.append(None)
+        # 腿段表：符号件流道腿（接点↔拐点中心），供塌缩叠画判定覆盖
+        # 弯头/三通腿贴直管这类叠画；真拐点口径与 chain_layout 摆位分支一致
+        if comp.centre_points and (cls in ("ELBOW", "TEE", "CROSS", "OLET")
+                                   or (len(comp.end_points) >= 2
+                                       and _centre_off_line(comp) > 1.0
+                                       and cls not in ("SUPPORT", "REDUCER",
+                                                       "MULTIPORT"))):
+            c3 = comp.centre_points[0].xyz
+            leg_axes.append([(ep.xyz, c3) for ep in comp.connection_points()])
+        else:
+            leg_axes.append(None)
         if pts:
             x0 = min(pos[k][0] for k in pts)
             x1 = max(pos[k][0] for k in pts)
@@ -1107,7 +1119,7 @@ def _measure_chain(doc: PcfDocument, comps: list[tuple[Component, str]],
         bom_keys.append(_bom_row_key(comp, materials, pipe_codes))
     sheet_info = SheetInfo(boxes=boxes, pts=pts_list, pipes=pipes,
                            pipe_axes=pipe_axes, bom_keys=bom_keys, pos=pos,
-                           riders=frozenset(riders))
+                           riders=frozenset(riders), leg_axes=leg_axes)
     return delta, sheet_info
 
 

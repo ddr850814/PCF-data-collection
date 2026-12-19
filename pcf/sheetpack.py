@@ -51,39 +51,58 @@ def _seg_overlap(sa, sb, unit_a):
 
 def collapse_pairs(info: SheetInfo, skip: frozenset[int] = frozenset()
                    ) -> list[tuple[int, int]]:
-    """打包位表上检测"链式塌缩叠画"的平行同向直管对，返回 (i, j) 列表。
+    """打包位表上检测"链式塌缩叠画"的平行线段对，返回 (i, j) 组件列表。
 
     两条平行线之间的连接腿被链式布局压到符号最小腿长后，原始投影本不
-    重叠的两条管会精确叠画（页距≈0，如 BR4S-39001 旁路平行段）。分页
-    规划据此把重叠对强制拆到不同页（分图避让）。skip：双写副本/排除件
-    等画虚线的组件索引，不参与判定。
+    重叠的两条管会精确叠画（页距≈0，如 BR4S-39001 旁路平行段）。判定
+    线段 = 直管轴 + 符号件腿段（弯头/三通/真拐点件/支管台的接点↔拐点
+    中心，由 _measure_chain 建入 leg_axes），弯头腿贴直管这类叠画同样
+    命中。分页规划据此把重叠对强制拆到不同页（分图避让）。skip：双写
+    副本/排除件等画虚线的组件索引，不参与判定。
     """
-    segs = []
+    leg_axes = info.leg_axes
+    segs_by_comp: dict[int, list] = {}
     for i, axis in enumerate(info.pipe_axes):
-        if i in skip or axis is None or not info.pipes[i]:
+        if i in skip:
             continue
-        pa, pb = info.pos.get(axis[0]), info.pos.get(axis[1])
-        if pa is None or pb is None:
-            continue
-        length = math.hypot(pb[0] - pa[0], pb[1] - pa[1])
-        if length < _COLLAPSE_MIN_SEG_MM:
-            continue
-        segs.append((i, pa, pb, length))
-    pairs = []
-    for a in range(len(segs)):
-        i, pa, pb, length = segs[a]
-        ua = ((pb[0] - pa[0]) / length, (pb[1] - pa[1]) / length)
-        for b in range(a + 1, len(segs)):
-            j, pc, pd, other = segs[b]
-            ub = ((pd[0] - pc[0]) / other, (pd[1] - pc[1]) / other)
-            if abs(ua[0] * ub[0] + ua[1] * ub[1]) < 0.999:
-                continue
-            if _seg_gap((pa, pb), (pc, pd)) >= _COLLAPSE_DIST_MM:
-                continue
-            if _seg_overlap((pa, pb), (pc, pd), ua) < _COLLAPSE_OVERLAP_MM:
-                continue
-            pairs.append((i, j) if i < j else (j, i))
-    return pairs
+        segs: list = []
+        if axis is not None and info.pipes[i]:
+            pa, pb = info.pos.get(axis[0]), info.pos.get(axis[1])
+            if pa is not None and pb is not None and \
+                    math.hypot(pb[0] - pa[0], pb[1] - pa[1]) >= _COLLAPSE_MIN_SEG_MM:
+                segs.append((pa, pb))
+        if leg_axes is not None:
+            for a, b in leg_axes[i] or ():
+                pa, pb = info.pos.get(a), info.pos.get(b)
+                if pa is None or pb is None:
+                    continue
+                if math.hypot(pb[0] - pa[0], pb[1] - pa[1]) < _COLLAPSE_MIN_SEG_MM:
+                    continue
+                segs.append((pa, pb))
+        if segs:
+            segs_by_comp[i] = segs
+
+    def _hit(seg_a, seg_b):
+        (pa, pb), (pc, pd) = seg_a, seg_b
+        dxa, dya = pb[0] - pa[0], pb[1] - pa[1]
+        dxc, dyc = pd[0] - pc[0], pd[1] - pc[1]
+        la = math.hypot(dxa, dya)
+        lc = math.hypot(dxc, dyc)
+        ua = (dxa / la, dya / la)
+        ub = (dxc / lc, dyc / lc)
+        if abs(ua[0] * ub[0] + ua[1] * ub[1]) < 0.999:
+            return False
+        return (_seg_gap(seg_a, seg_b) < _COLLAPSE_DIST_MM
+                and _seg_overlap(seg_a, seg_b, ua) >= _COLLAPSE_OVERLAP_MM)
+
+    ids = sorted(segs_by_comp)
+    pairs: set[tuple[int, int]] = set()
+    for x, i in enumerate(ids):
+        for j in ids[x + 1:]:
+            if any(_hit(sa, sb) for sa in segs_by_comp[i]
+                   for sb in segs_by_comp[j]):
+                pairs.add((i, j))
+    return sorted(pairs)
 
 
 @dataclass
@@ -96,6 +115,8 @@ class SheetInfo:
     bom_keys: list[tuple | None]   # BOM 行 key（None=不进 BOM）
     pos: dict[Vec3, tuple[float, float]] = field(default_factory=dict)  # 打包位表
     riders: frozenset[int] = frozenset()  # 管架/流向箭头索引（归页跟随依附管段）
+    leg_axes: list[list[tuple[Vec3, Vec3]] | None] | None = None
+    # 符号件流道腿段（接点↔拐点中心，世界坐标），与组件索引对齐；None=旧调用方未建
 
 
 @dataclass
