@@ -2286,9 +2286,9 @@ def _draw_slope_tags(canvas: _Canvas, projector: Projector,
             base1 = (ox - ux * 2.5, oy - uy * 2.5)      # 低端：短边立这端，
             base2 = (ox + ux * 2.5, oy + uy * 2.5)      # 高端                # 文字随短边落近主管侧
             apex = (base1[0] + vx * 2.5, base1[1] + vy * 2.5)
-            canvas.line(base1, base2, width=0.5)
-            canvas.line(base1, apex, width=0.5)
-            canvas.line(apex, base2, width=0.5)
+            canvas.line(base1, base2, width=0.2)
+            canvas.line(base1, apex, width=0.2)
+            canvas.line(apex, base2, width=0.2)
             n = round(1.0 / slope)
             # 文字斜切到「管长边-短边」平面上（字高方向随短边，baseline 沿长边），
             # 不用纯旋转——纯旋转字高恒竖直，与短边方向不一致。
