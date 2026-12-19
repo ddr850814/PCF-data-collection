@@ -906,8 +906,6 @@ class PcfApp:
         path 显式传入时与场景原子绑定（焊点改号据此定位覆盖表所属文件）"""
         c = self.preview_canvas
         c.delete("all")
-        keep_page = getattr(self, "_preview_page_keep", None)
-        self._preview_page_keep = None   # 一次性：仅本次场景恢复
         cw, ch = max(c.winfo_width(), 80), max(c.winfo_height(), 60)
         if not scene.items:
             # 空场景也要清缓存并绑定 path：否则旧场景残留缓存，窗口
@@ -926,9 +924,7 @@ class PcfApp:
             return
         self._preview_scene = scene
         self._preview_result = result
-        # 象限切换重渲染保留当前页（页数可能随投影变，_draw_scene 再 clamp）
-        self._preview_page = min(keep_page, len(scene.pages or [scene]) - 1) \
-            if keep_page is not None else 0
+        self._preview_page = 0
         self._refresh_preview_item_caches()
         self._hover_title_var.set("")
         self._preview_label = label
@@ -1467,13 +1463,11 @@ class PcfApp:
         if getattr(self, "_preview_scene", None) is None:
             return
         if self._preview_path:          # 单管预览（path 与场景原子绑定）
-            self._preview_page_keep = getattr(self, "_preview_page", 0)
             self._start_live_preview(
                 self._preview_path, getattr(self, "_preview_ref", ""))
             return
         m = self._merged_preview_last
         if m:
-            self._preview_page_keep = getattr(self, "_preview_page", 0)
             self._preview_token = getattr(self, "_preview_token", 0) + 1
             self._start_merged_preview(*m, token=self._preview_token)
 
