@@ -244,23 +244,7 @@ class PcfApp:
                    anchor="w", padding=(6, 0)).pack(fill=X, pady=(0, 4))
 
         # 焊点编号 JSON 导入/导出已挪进「文件」菜单（低频动作收进菜单，
-        # 预览上方不再占一排按钮）
-
-        # NTS 多页翻页栏（同源改造后预览与 PDF 同分页；单页时隐藏）
-        self._page_nav_var = tk.StringVar()
-        self._page_nav = ttkb.Frame(left_frame)
-        ttkb.Button(self._page_nav, text="◀", width=3,
-                    bootstyle=SECONDARY,
-                    command=lambda: self._set_preview_page(
-                        getattr(self, "_preview_page", 0) - 1)
-                    ).pack(side=LEFT)
-        ttkb.Label(self._page_nav, textvariable=self._page_nav_var,
-                   width=10, anchor="center").pack(side=LEFT, padx=6)
-        ttkb.Button(self._page_nav, text="▶", width=3,
-                    bootstyle=SECONDARY,
-                    command=lambda: self._set_preview_page(
-                        getattr(self, "_preview_page", 0) + 1)
-                    ).pack(side=LEFT)
+        # 预览上方不再占一排按钮）；翻页栏挪「操作」行常驻（见 btn_export 后）
 
         self.preview_canvas = tk.Canvas(left_frame, bg="white", highlightthickness=0)
         self.preview_canvas.pack(fill=BOTH, expand=YES)
@@ -331,6 +315,25 @@ class PcfApp:
         self.btn_export = ttkb.Button(btn_frame, text=tr("导出表格"), command=self._on_export,
                                       bootstyle=(DANGER, OUTLINE))
         self.btn_export.pack(side=LEFT, padx=4)
+
+        # NTS 多页翻页栏（同源改造后预览与 PDF 同分页；常驻于导出表格右
+        # 侧——固定占位不进预览区，显隐/翻页不再挤压预览画布高度，用户
+        # 定稿 2026-12-19；单页/无场景禁用置空）
+        self._page_nav_var = tk.StringVar()
+        self._page_nav = ttkb.Frame(btn_frame)
+        self._page_nav.pack(side=LEFT, padx=4)
+        self._page_prev_btn = ttkb.Button(
+            self._page_nav, text="◀", width=3, bootstyle=SECONDARY,
+            command=lambda: self._set_preview_page(
+                getattr(self, "_preview_page", 0) - 1))
+        self._page_prev_btn.pack(side=LEFT)
+        ttkb.Label(self._page_nav, textvariable=self._page_nav_var,
+                   width=10, anchor="center").pack(side=LEFT, padx=6)
+        self._page_next_btn = ttkb.Button(
+            self._page_nav, text="▶", width=3, bootstyle=SECONDARY,
+            command=lambda: self._set_preview_page(
+                getattr(self, "_preview_page", 0) + 1))
+        self._page_next_btn.pack(side=LEFT)
 
         # 绘图面板：PCF -> 轴测图 PDF（基于 pcf2iso）
         render_frame = ttkb.Labelframe(right_frame, text=tr("绘图"), padding=8)
@@ -1067,16 +1070,23 @@ class PcfApp:
         self._draw_scene()
 
     def _update_page_nav(self):
-        """翻页栏可见性与文案：多页显示 SHT n/N，单页/无场景隐藏"""
+        """翻页栏常驻状态：多页显示 SHT n/N 并按边界启用 ◀/▶，单页/无
+        场景禁用置空——控件固定占位在「操作」行，画布高度恒定不变。"""
         scene = getattr(self, "_preview_scene", None)
         pages = scene.pages if (scene is not None and scene.pages) else None
+        page = getattr(self, "_preview_page", 0)
         if pages and len(pages) > 1:
             self._page_nav_var.set(
                 tr("SHT {n} / {t}").format(
-                    n=getattr(self, "_preview_page", 0) + 1, t=len(pages)))
-            self._page_nav.pack(fill=X, pady=(0, 4))
+                    n=page + 1, t=len(pages)))
+            self._page_prev_btn.state(
+                ["!disabled"] if page > 0 else ["disabled"])
+            self._page_next_btn.state(
+                ["!disabled"] if page < len(pages) - 1 else ["disabled"])
         else:
-            self._page_nav.pack_forget()
+            self._page_nav_var.set("")
+            self._page_prev_btn.state(["disabled"])
+            self._page_next_btn.state(["disabled"])
 
     @staticmethod
     def _weld_anchor_px(item, k, ox, oy):
