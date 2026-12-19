@@ -1743,7 +1743,8 @@ def _draw_flso_block(canvas: _Canvas, proj: Projector, at: Vec2, u_in: Vec2,
         canvas.pdf.set_fill_color(255, 255, 255)
         canvas.pdf.polygon([(p[0], p[1]) for p in wipe], style="F")
     # 方块本体：4 边描边（同 FLSO 符号 stroke 形态）；端口符号蓝（用户定稿
-    # 2026-12-17），合并图让位管线色；虚线幻影分支保持黑
+    # 2026-12-17），合并图让位管线色——虚线幻影分支不传色=跟当前描色
+    # （用户定稿 2026-12-19「保持现状」）
     for i in range(4):
         canvas.line(corners[i], corners[(i + 1) % 4], width=width, record=False,
                     color=_paint_color(proj, SYMBOL_COLOR))
@@ -1752,7 +1753,10 @@ def _draw_flso_block(canvas: _Canvas, proj: Projector, at: Vec2, u_in: Vec2,
 # 本图已贴 SWF 承插标记的图面点：焊点路径与端口延后任务双入口去重——
 # 同一承插接缝只贴一枚（焊点路径在组件循环后先画占集，端口任务查集跳过）。
 # 全图配色（用户定稿 2026-12-17）：实际存在的符号笔画蓝、直管/弯头/三通
-# 实线笔画红，其余一律黑——幻影/虚线件（跨图副本）也保持黑，只有实线染色。
+# 实线笔画红，其余一律黑——单图幻影/虚线件（跨图副本）不传色=跟当前描
+# 色（单图当前=黑）。合并图分色循环内当前描色=管线色：边界副本虚线随
+# 之带线色（用户定稿 2026-12-19「保持现状」——虚线带线色可辨归属），
+# 循环外公共虚线（接图短管/邻图幻影/终点盒）画在恢复黑之后恒黑。
 SYMBOL_COLOR = (0, 0, 255)
 RUN_COLOR = (255, 0, 0)
 
