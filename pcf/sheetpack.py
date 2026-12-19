@@ -504,8 +504,11 @@ def _chain_plan(info: SheetInfo, usable: tuple[float, float, float, float],
                     comp_pos[i] = ((ci, si), gi)
 
     # 重叠对翻译成序列内强制分界：异链/异分量已天然异页，直接跳过；
-    # 同组无法靠整件分界满足，记 note 放行；其余取两组之间中点位置断页
-    bounds_by_seq: dict[tuple[int, int], set[int]] = {}
+    # 同组无法靠整件分界满足，记 note 放行。同序列的多条对区间做最少
+    # 刀覆盖（贪心 stabbing）：维持当前刀的可行窗 = 已收区间的位置交
+    # 集，与新区间无交时在窗内取中点放刀再开新窗——刀落在冲突区中部
+    # 而不是每对一个刀位，分页边界呈路线级整段拆分
+    by_seq: dict[tuple[int, int], list[tuple[int, int]]] = {}
     for i, j in must_separate:
         pi = comp_pos.get(i)
         pj = comp_pos.get(j)
@@ -518,7 +521,26 @@ def _chain_plan(info: SheetInfo, usable: tuple[float, float, float, float],
             notes.append(
                 "collapsed overlap pair shares one chain node; split skipped")
             continue
-        bounds_by_seq.setdefault(ki, set()).add((lo + hi + 1) // 2)
+        by_seq.setdefault(ki, []).append((lo, hi))
+    bounds_by_seq: dict[tuple[int, int], set[int]] = {}
+    for ki, spans in by_seq.items():
+        spans.sort()
+        window: list[int] | None = None   # 刀位可行窗 [wlo, whi]，放刀位取中点
+        for lo, hi in spans:
+            if window is None:
+                window = [lo, hi]
+                continue
+            wlo = max(window[0], lo)
+            whi = min(window[1], hi)
+            if wlo <= whi:
+                window = [wlo, whi]
+                continue
+            bounds_by_seq.setdefault(ki, set()).add(
+                (window[0] + window[1] + 1) // 2)
+            window = [lo, hi]
+        if window is not None:
+            bounds_by_seq.setdefault(ki, set()).add(
+                (window[0] + window[1] + 1) // 2)
 
     for ci, sequences in enumerate(seqs_by_comp):
         for si, sequence in enumerate(sequences):
