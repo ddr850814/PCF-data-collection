@@ -1525,6 +1525,9 @@ def _render_document(
                 projector._axis_dirs_cache = None
             if chain_preset.get("skew_shifts"):
                 projector.skew_shifts.update(chain_preset["skew_shifts"])
+                # 表变更：最近邻桶与派生点缓存随之失效
+                projector._skew_near = None
+                projector._skew_shift_cache = {}
         else:
             _apply_view_skew(projector, comps, options)
     chain = None

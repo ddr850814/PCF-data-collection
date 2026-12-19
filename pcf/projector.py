@@ -89,10 +89,18 @@ class Projector:
         # set_skew(). 0.0 = pure isometric.
         self.skew = 0.0
         # 局部 shear（用户定稿 2026-12-16「局部掰开」取代全局 set_skew）：
-        # 世界点 → 相对 page x 位移（mm）。只有真与立管同竖直线叠画的
-        # 反对角管远端获得位移，叠画端（接点）与全图其余点不动——轴投
-        # 影恒 30/90/150，链式方向/尺寸/接图经 raw 自动消费。
+        # 世界点 → 相对 page x 位移（mm）。真与立管同竖直线叠画的反对角
+        # 斜链沿线获得线性位移场（接点端锚 0，链上管段/法兰/阀/仪表同角
+        # 倾斜对齐），其余点不动——轴投影恒 30/90/150，链式方向/尺寸/
+        # 接图经 raw 自动消费。
         self.skew_shifts: dict[Vec3, float] = {}
+        # skew_shifts 最近邻回退：位移表只有连接/中心点，符号绘制的派生
+        # 点（法兰配合面、承插三角锚点、阀柄等）与链点常差几 mm，查表
+        # miss 得 0 会让方向向量两端位移不等、符号画歪。miss 时继承最近
+        # 表点位移（6mm 限幅，远端派生点不受影响），桶索引+惰性缓存，
+        # 表重建时失效。
+        self._skew_near: dict | None = None
+        self._skew_shift_cache: dict[Vec3, float | None] = {}
         # Page transform, set by fit():
         self.scale = 1.0
         self.offset = (0.0, 0.0)
@@ -136,7 +144,7 @@ class Projector:
         方向计算（apply_offset=False 的 _pdir/_sym_dir）与最终落位同享，
         链式摆位据此把叠画 45° 段沿掰开方向摆。
         """
-        shift = self.skew_shifts.get(p) if self.skew_shifts else None
+        shift = self._skew_shift_for(p)
         if self.warp is not None:
             p = self.warp(p)
         e, n = _orient_plan(p[0], p[1], self.north_axis)
@@ -145,6 +153,40 @@ class Projector:
         if shift:
             xy = (xy[0] + shift, xy[1])
         return xy
+
+    def _skew_shift_for(self, p: Vec3) -> float | None:
+        """Skew displacement for a world point, nearest-table fallback.
+
+        表内命中直接返回；miss（派生点/符号缩进缝点）继承最近表点位移，
+        距离超 6mm 不继承（轴向端点/原点等远处派生点保持纯等轴测）。
+        """
+        s = self.skew_shifts.get(p)
+        if s is not None or not self.skew_shifts:
+            return s
+        cached = self._skew_shift_cache.get(p)
+        if cached is not None or (p in self._skew_shift_cache):
+            return cached
+        near = self._skew_near
+        if near is None:
+            near = {}
+            for k in self.skew_shifts:
+                near.setdefault((round(k[0] / 6.0), round(k[1] / 6.0),
+                                 round(k[2] / 6.0)), []).append(k)
+            self._skew_near = near
+        cx, cy, cz = (round(p[0] / 6.0), round(p[1] / 6.0), round(p[2] / 6.0))
+        best: Vec3 | None = None
+        best_d2 = 36.0        # 6mm 限幅的平方
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    for k in near.get((cx + dx, cy + dy, cz + dz), ()):
+                        d2 = ((k[0] - p[0]) ** 2 + (k[1] - p[1]) ** 2
+                              + (k[2] - p[2]) ** 2)
+                        if d2 < best_d2:
+                            best, best_d2 = k, d2
+        out = self.skew_shifts[best] if best is not None else None
+        self._skew_shift_cache[p] = out
+        return out
 
     def fit(self, points: list[Vec3], region: tuple[float, float, float, float]) -> None:
         """Scale/centre the projection into a page-mm region (x, y, w, h)."""
@@ -557,29 +599,195 @@ def _apply_view_skew(projector: "Projector",
             continue
         if abs(d[2]) > _SKEW_FLAT_FRACTION * world_len:
             riser_ends.extend((a, b))
+
+    def _base_e_n(p: Vec3) -> tuple[float, float]:
+        if projector.warp is not None:
+            p = projector.warp(p)
+        e, n = _orient_plan(p[0], p[1], projector.north_axis)
+        return _rotate_quadrant(e, n, projector.quadrant)
+
+    def _base_raw(p: Vec3) -> Vec2:
+        e, n = _base_e_n(p)
+        return projector._project(e, n, p[2])
+
+    def _diag_u(p: Vec3) -> float:
+        e, n = _base_e_n(p)
+        return e - n
+
+    def _is_diag_edge(u: Vec3, v: Vec3) -> bool:
+        # 反对角平段（基础投影页面竖直）才算 shear 场的作用方向：沿它
+        # 位移按 e-n 线性累积；轴向管/立管/分支方向（非该对角线族）不
+        # 累积，常量偏移随上游——轴管恒 30/90/150 的保证。
+        d = geometry.sub(v, u)
+        wlen = geometry.length(d)
+        if wlen < 1e-9 or abs(d[2]) > _SKEW_FLAT_FRACTION * wlen:
+            return False
+        pa, pb = _base_raw(u), _base_raw(v)
+        dx, dy = pb[0] - pa[0], pb[1] - pa[1]
+        return abs(dy) > 1e-9 and abs(dx) <= _SKEW_VERTICAL_TAN * abs(dy)
+
+    # 真叠画的反对角段（页面 x 带与立管同带）：位移锚定在接点端
+    collided: list[tuple[Vec3, Vec3, bool, bool]] = []
     for a, b, mx in verticals:
         if not any(abs(mx - rx) < 3.0 for rx in riser_x):
             continue        # 无 riser 同带：不掰（局部化的意义所在）
         # 接点端=与某 riser 端世界共点（1.0mm 容差：模型接点本应精确
-        # 共点，导出常带亚毫米尾差）；两端都不共点时以 a 为参考掰 b
-        # （保底，与全局 shear 的相对方向一致）
+        # 共点，导出常带亚毫米尾差）；两端都不共点时以 a 为参考（保底）
         a_is_joint = any(geometry.dist(a, r) <= 1.0 for r in riser_ends)
         b_is_joint = any(geometry.dist(b, r) <= 1.0 for r in riser_ends)
-        ref, far = (b, a) if b_is_joint else (a, b)
         if a_is_joint and b_is_joint:
             continue        # 两端都是立管接点（之字形对角串）：整体不动
-        # 远端相对位移：与全局 shear 同式 e,n += k(e-n)/2 的差分——
-        # page x 位移 = k·Δ(e-n)/2·cos30，参考=接点端（原位不动）
-        ea, na = _rotate_quadrant(*_orient_plan(ref[0], ref[1],
-                                                projector.north_axis),
-                                  projector.quadrant)
-        ef, nf = _rotate_quadrant(*_orient_plan(far[0], far[1],
-                                                projector.north_axis),
-                                  projector.quadrant)
-        shift = k * ((ef - nf) - (ea - na)) / 2.0 * _COS30
-        if abs(shift) > 1e-9:
-            projector.skew_shifts[far] = projector.skew_shifts.get(far, 0.0) \
-                + shift
+        collided.append((a, b, a_is_joint, b_is_joint))
+    if not collided:
+        return
+    # 位移 = 锚点位移 + c·Δ(e−n)（c=k·cos30/2）：沿整条反对角斜链（短
+    # 管、弯头腿、法兰、阀门、仪表、斜三通支腿……凡沿该对角线的点）线
+    # 性累积，链上每个零件两端位移差与所在段长成正比——整条链同角倾
+    # 斜、零件对齐；接点（立管端）锚定 0 不动。旧法只登记 run 远端单
+    # 点：符号件端点查表 miss 得 0，链内各段被摆成 84.96/90/101.9/131.4
+    # 各画各的（2105-PL-31109 斜链错位实锤）。非对角线方向（斜三通主
+    # 管、分支）走常量差 0 继承上游，轴管仍抱纯等轴测。
+    c = k * _COS30 / 2.0
+    nodes: list[Vec3] = []
+    for comp, _ref in comps:
+        for p in list(comp.connection_points()) + list(comp.centre_points):
+            nodes.append(p.xyz)
+    if not nodes:
+        return
+    adj, rep = _co_point_graph(nodes)
+    # run 线段补边：ELBOW 的 corner 是弧心构造点，与端点差一个弧半径、
+    # 与谁都不共点——纯共点图在弯头内部断链，场传不到下游。绘制线段
+    # 内部位移连续，两端必须连边。
+    for a, b in runs:
+        ra, rb = rep.get(a), rep.get(b)
+        if ra is None or rb is None or ra == rb:
+            continue
+        if rb not in adj[ra]:
+            adj[ra].append(rb)
+            adj[rb].append(ra)
+    # 组件内补边：法兰/阀/仪表/三通等符号件不在 runs，链路却经它们连续
+    # （31109：弯头→仪表→短管→法兰→阀→法兰→短管→斜三通）。有中心点
+    # 的件（弯头/三通/仪表/阀）按「中心—各接口」腿拓扑成星，不能做全
+    # 互连团——弯头两端 ep 的长弦是空间斜线，会被当非对角边走成零差近
+    # 路（ep0 先被弦边置 0、对角腿的位移灌不进去，31109 弯头出口腿又
+    # 画回 90° 实锤）；无中心点的直通符号件两端点成一条边。
+    for comp, _ref in comps:
+        cps = [rep[p.xyz] for p in comp.connection_points()
+               if p.xyz in rep]
+        mps = [rep[p.xyz] for p in comp.centre_points if p.xyz in rep]
+        edges: list[tuple[Vec3, Vec3]] = []
+        if mps:
+            for m in mps:
+                for p in cps:
+                    if p != m:
+                        edges.append((m, p))
+        else:
+            for i in range(len(cps)):
+                for j in range(i + 1, len(cps)):
+                    if cps[i] != cps[j]:
+                        edges.append((cps[i], cps[j]))
+        for u, v in edges:
+            if v not in adj[u]:
+                adj[u].append(v)
+                adj[v].append(u)
+    field: dict[Vec3, float] = {}
+    seen: set[Vec3] = set()
+    for r0 in adj:
+        if r0 in seen:
+            continue
+        cset: set[Vec3] = {r0}
+        stack = [r0]
+        while stack:
+            x = stack.pop()
+            for y in adj[x]:
+                if y not in cset:
+                    cset.add(y)
+                    stack.append(y)
+        seen |= cset
+        hits = [(a, b, aj, bj) for a, b, aj, bj in collided
+                if rep[a] in cset]
+        if not hits:
+            continue
+        # 锚点=碰撞段自己的接点端（与立管端共点的那头）原位不动；整个
+        # 连通分量里其他立管端（远端别的立管/下降段）不做零源——它们
+        # 跟随链上常量偏移，否则链两端各被钉 0、对角段被夹成歪斜
+        # （2105-DWC-31016 端部弯头腿 103.45° 实锤）。无接点端保底：
+        # 首个碰撞段 a 端不动（旧语义）。
+        srcs = [rep[q] for a, b, aj, bj in hits
+                for q, is_j in ((a, aj), (b, bj)) if is_j]
+        if not srcs:
+            srcs = [rep[hits[0][0]]]
+        for s0 in srcs:
+            field[s0] = 0.0
+        stack = list(srcs)
+        while stack:
+            u = stack.pop()
+            base = field[u]
+            for v in adj[u]:
+                if v in field:
+                    continue        # 闭环：先到先得，断差接受
+                reg = c * (_diag_u(v) - _diag_u(u)) \
+                    if _is_diag_edge(u, v) else 0.0
+                field[v] = base + reg
+                stack.append(v)
+    for orig in nodes:
+        s = field.get(rep[orig])
+        if s is not None:
+            projector.skew_shifts[orig] = s
+    # 表已重建：最近邻桶与派生点缓存随之失效
+    projector._skew_near = None
+    projector._skew_shift_cache = {}
+
+
+def _co_point_graph(nodes: list[Vec3]) -> tuple[dict[Vec3, list[Vec3]],
+                                                dict[Vec3, Vec3]]:
+    """Merge same-place points (1.0 mm tolerance) into an adjacency map.
+
+    Returns (adjacency, representative): keys and values are merged
+    representatives; rep maps every original point to its representative.
+    """
+    reps: list[Vec3] = []
+    rep: dict[Vec3, Vec3] = {}
+    buckets: dict[tuple[int, int, int], list[Vec3]] = {}
+
+    def _cell(p: Vec3) -> tuple[int, int, int]:
+        return (math.floor(p[0]), math.floor(p[1]), math.floor(p[2]))
+
+    for p in nodes:
+        cx, cy, cz = _cell(p)
+        r = None
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    for q in buckets.get((cx + dx, cy + dy, cz + dz), ()):
+                        if geometry.dist(p, q) <= 1.0:
+                            r = rep[q]
+                            break
+                    if r is not None:
+                        break
+                if r is not None:
+                    break
+            if r is not None:
+                break
+        if r is None:
+            reps.append(p)
+            r = p
+            buckets.setdefault((cx, cy, cz), []).append(p)
+        rep[p] = r
+    adj: dict[Vec3, list[Vec3]] = {q: [] for q in reps}
+    for p in nodes:
+        cx, cy, cz = _cell(p)
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    for q in buckets.get((cx + dx, cy + dy, cz + dz), ()):
+                        if q == p or geometry.dist(p, q) > 1.0:
+                            continue
+                        a, b = rep[p], rep[q]
+                        if a != b and b not in adj[a]:
+                            adj[a].append(b)
+                            adj[b].append(a)
+    return adj, rep
 
 
 def _straight_runs(comps: list[tuple[Component, str]]) -> list[tuple[Vec3, Vec3]]:
