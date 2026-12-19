@@ -637,35 +637,21 @@ class PcfApp:
                 self._settings["last_folder"] = folder
                 self._persist_settings()
                 self.pipeline_rows.clear()
-                seen_stems = {}
                 for f, ref, system in rows:
                     stem = os.path.splitext(os.path.basename(f))[0]
-                    pdf = os.path.join(folder, "drawings", stem + ".pdf")
+                    # 输出镜像输入相对路径（严格作用域配套）：同名 stem 落
+                    # 不同子目录时输出各归各的子目录，互不冲突
+                    rel = os.path.splitext(os.path.relpath(f, folder))[0]
+                    pdf = os.path.join(folder, "drawings", rel + ".pdf")
                     mtime = self._pdf_is_stale(f, pdf)
-                    # 同名 stem 是渲染器的硬性歧义（文档表/输出名冲突），
-                    # 每组只默认勾选第一个，其余由用户看清路径后自行决定
-                    checked = stem not in seen_stems
                     self.pipeline_rows.append({
                         "path": f, "name": stem, "ref": ref or stem, "folder": folder,
-                        "checked": checked, "system": system,
+                        "checked": True, "system": system,
                         "pdf": pdf if os.path.isfile(pdf) else None,
                         "pdf_stale": mtime,
                         "missing": False,
                     })
-                    seen_stems.setdefault(stem, []).append(f)
                 self._redraw_list()
-                dupes = {k: v for k, v in seen_stems.items() if len(v) > 1}
-                if dupes:
-                    sample = tr("、").join(sorted(dupes)[:5])
-                    more = "..." if len(dupes) > 5 else ""
-                    messagebox.showwarning(
-                        tr("发现同名 PCF"),
-                        tr("{n} 组同名文件分布在不同子目录：{sample}{more}\n\n"
-                           "同名图纸号会使续接表和 PDF/CSV 输出冲突，整批出图会被拒绝。\n"
-                           "已默认只勾选每组第一个；其余项可选中后单独出图，"
-                           "或先改名/分目录处理。").format(
-                               n=len(dupes), sample=sample, more=more),
-                        parent=self.root)
                 self.status_var.set(
                     tr("管线清单：{n} 条（来源 {folder}）").format(
                         n=len(rows), folder=folder))
@@ -752,7 +738,8 @@ class PcfApp:
         """出图后刷新"图"列与预览（保留勾选状态）"""
         for r in self.pipeline_rows:
             folder = r.get("folder") or os.path.dirname(r["path"])
-            f = os.path.join(folder, "drawings", r["name"] + ".pdf")
+            rel = os.path.splitext(os.path.relpath(r["path"], folder))[0]
+            f = os.path.join(folder, "drawings", rel + ".pdf")
             r["pdf"] = f if os.path.isfile(f) else None
             r["pdf_stale"] = self._pdf_is_stale(r["path"], f) if r["pdf"] else False
             r["missing"] = not os.path.isfile(r["path"])
@@ -2214,8 +2201,10 @@ class PcfApp:
 
             out_dir = os.path.join(folder, "drawings")
             failures = []
+            # mirror_root=扫描根：输出按输入相对结构镜像建子目录（严格
+            # 作用域配套——同名 stem 落不同子目录互不冲突）
             summaries = pcf_renderer.render_pcf_files(
-                pcf_files, out_dir, north_axis=north, quadrant=quadrant,
+                pcf_files, out_dir, mirror_root=folder, north_axis=north, quadrant=quadrant,
                 paper=paper, to_scale=to_scale,
                 spool_key=spool_key, detect_ffw=detect_ffw,
                 nts_min_mm=nts_min, nts_max_mm=nts_max, skew_deg=skew,

@@ -32,6 +32,7 @@ from pcf import (
     sidecar_path,
     write_sidecar,
 )
+from pcf.continuations import _pipeline_refs, reference_names
 
 
 # ========== CSV 导出（与 pcf2iso scripts/_common.py 一致） ==========
@@ -187,6 +188,8 @@ def _render_write_all(doc, options, pdf_path: Path, csv_encoding: str):
 
     任一环节失败直接抛异常交由调用方记 failure——正式文件原地不动，
     不会出现"新 PDF 配旧 CSV"的半更新状态。返回渲染 result。"""
+    # 输出镜像输入目录结构（严格作用域配套）：子目录文件首次落盘时建目录
+    pdf_path.parent.mkdir(parents=True, exist_ok=True)
     pdf_tmp = pdf_path.with_name(pdf_path.name + ".tmp")
     csv_files = (_welds_csv_path(pdf_path), _bom_csv_path(pdf_path),
                  _cuts_csv_path(pdf_path))
@@ -238,6 +241,39 @@ def collect_pcf_files(paths) -> list[Path]:
     return out
 
 
+def _output_subpaths(files, pcf_paths, mirror_root=None) -> dict[str, str]:
+    """每个输入文件 → 输出目录内子路径（.pdf，镜像输入目录结构）。
+
+    mirror_root 给定时全按它算相对路径（GUI 传扫描根文件夹）；否则目
+    录参数按各自参数根镜像（顶层文件=平铺，与旧平铺行为兼容）、散文
+    件参数平铺。不在基准下的文件退回纯文件名。
+    """
+    out: dict[str, str] = {}
+    if mirror_root:
+        base = str(Path(mirror_root))
+        for f in files:
+            try:
+                sub = os.path.relpath(str(f), base)
+            except ValueError:
+                sub = f.name
+            if sub.startswith(".."):
+                sub = f.name
+            out[str(f)] = os.path.splitext(sub)[0] + ".pdf"
+        return out
+    roots = [Path(arg) for arg in pcf_paths if Path(arg).is_dir()]
+    for f in files:
+        sub = f.name
+        for root in roots:
+            try:
+                if f.is_relative_to(root):
+                    sub = os.path.relpath(str(f), str(root))
+                    break
+            except (ValueError, OSError):
+                pass
+        out[str(f)] = os.path.splitext(sub)[0] + ".pdf"
+    return out
+
+
 # ========== 预览用整套图纸缓存（续接标注/幻影件需要邻图数据） ==========
 
 _SET_CACHE: dict = {}
@@ -246,19 +282,17 @@ _SET_CACHE_MAX = 4   # 最多同时保留几个目录的整套数据
 
 
 def _folder_stamp(folder: str) -> tuple:
-    """目录树内全部 .pcf 的（相对路径, mtime）指纹，任一变动即缓存失效。"""
+    """目录内（不含子目录）全部 .pcf 的（文件名, mtime）指纹。
+
+    严格作用域（用户定稿 2026-12-19「续接只找同文件夹」）：缓存作用域
+    =目录本身，子目录文件有各自的作用域与缓存，目录指纹只看本层。
+    """
     try:
         entries = []
-        for root, _, names in os.walk(folder):
-            for name in names:
-                if not name.lower().endswith(".pcf"):
-                    continue
-                p = os.path.join(root, name)
-                try:
-                    entries.append((os.path.relpath(p, folder),
-                                    os.stat(p).st_mtime_ns))
-                except OSError:
-                    pass
+        with os.scandir(folder) as it:
+            for e in it:
+                if e.name.lower().endswith(".pcf") and e.is_file():
+                    entries.append((e.name, e.stat().st_mtime_ns))
         return tuple(sorted(entries))
     except OSError:
         return ()
@@ -280,13 +314,13 @@ def _cached_doc(path, encoding="auto"):
 
 
 def render_set(pcf_path, encoding="auto"):
-    """返回 (neighbour_docs, cont_map)：整套图纸的文档表与续接表。
+    """返回 (neighbour_docs, cont_map)：PCF 所在目录的文档表与续接表。
 
     预览只画单条管线，但 SEE ISO/SHT/坐标续接标注与分图幻影件必须
-    拿到邻图文档才能解析绘制（同 render_pcf_files 的批量路径）。按
-    目录把整套文档与续接表缓存起来，首次点击加载全套、之后即时复
-    用；目录树（含子目录，与 GUI 递归扫描一致）内任一 .pcf 变动自动
-    重建。预览在 GUI 后台线程触发，用锁保证只建一份。
+    拿到邻图文档才能解析绘制（同 render_pcf_files 的批量路径）。严格
+    作用域（用户定稿 2026-12-19「续接只找同文件夹」）：作用域=PCF 所
+    在目录本身，不含子目录——子目录文件有各自的作用域；目录内任一
+    .pcf 变动缓存自动重建。预览在 GUI 后台线程触发，用锁保证只建一份。
     """
     folder = os.path.dirname(os.path.abspath(str(pcf_path)))
     stamp = _folder_stamp(folder)
@@ -296,7 +330,7 @@ def render_set(pcf_path, encoding="auto"):
         if hit is not None and hit[0] == stamp:
             return hit[1], hit[2]
     loaded = []
-    for p in collect_pcf_files([folder]):
+    for p in sorted(Path(folder).glob("*.pcf")):
         try:
             loaded.append((p, load(p, encoding=encoding)))
         except Exception as e:
@@ -384,12 +418,13 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
                      bom_col_ratios=None, cut_col_ratios=None,
                      weld_number_overrides=None,
                      progress_cb=None, failures=None,
-                     workers=None, cancel_event=None) -> list[dict]:
+                     workers=None, cancel_event=None,
+                     mirror_root=None) -> list[dict]:
     """批量渲染 PCF 为轴测图。
 
     参数:
         pcf_paths:   .pcf 文件或目录列表（一次性传入以解析跨图续接）
-        out_dir:     输出目录
+        out_dir:     输出目录（按输入目录结构镜像建子目录）
         north_axis:  哪根 PCF 轴是 plant north（Y/X/Y-decreasing/X-decreasing）
         quadrant:    轴测视角象限（NE/NW/SW/SE，重叠时换象限重画）
         paper:       图纸尺寸（tabloid/a3/letter/a4）
@@ -415,6 +450,14 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
         cancel_event: 可选 threading.Event，GUI 批量出图取消用。串行在
                      文件之间检查；并行取消尚未开始的任务，正在渲染的
                      当前文件会跑完。已完成文件的输出保留，不计为失败
+        mirror_root: 输出镜像基准目录（GUI 传扫描根文件夹）。未传时按
+                     目录参数各自镜像（顶层文件=平铺，与旧行为兼容）、
+                     散文件参数平铺
+
+    续接/邻图解析为严格作用域（用户定稿 2026-12-19「续接只找同文件
+    夹」）：图纸号 stem 只在文件所在目录内是唯一标识——同名 stem 在不
+    同目录是两套独立图纸互不干扰，续接表/邻图表按目录分组建表；跨目
+    录引用按未解析处理（接图点照画，摘要出警告提示邻图上下文缺失）。
 
     返回: 成功文件的摘要列表 [{pcf, pdf, welds, bom, cuts, warnings}, ...]
     """
@@ -429,20 +472,11 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
         weld_number_overrides = {
             os.path.normpath(k): v for k, v in weld_number_overrides.items()}
     files = collect_pcf_files(pcf_paths)
-    # 图纸号=文件名 stem 是续接表/邻图表/输出文件名的唯一标识：不同目录的
-    # 同名文件会使文档表互相覆盖、PDF/CSV 同名互写（并行时主文档都会错配），
-    # 属于歧义输入，直接拒绝并列出冲突，提示重命名
-    by_stem: dict[str, list[str]] = {}
-    for p in files:
-        by_stem.setdefault(p.stem, []).append(str(p))
-    clashes = {k: v for k, v in by_stem.items() if len(v) > 1}
-    if clashes:
-        detail = "; ".join(f"{k}: {', '.join(v)}" for k, v in clashes.items())
-        raise ValueError(
-            f"存在同名 PCF 文件（图纸号冲突，续接标注与输出文件无法区分），"
-            f"请重命名后再出图: {detail}")
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    # 输出子路径：镜像输入目录结构（同名 stem 落不同子目录自然分开，
+    # PDF/CSV 互写消失——严格作用域的输出侧配套）
+    out_rel = _output_subpaths(files, pcf_paths, mirror_root)
 
     total = len(files)
 
@@ -453,7 +487,7 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
     # 出图设置装成一份数据：串行循环与并行 worker 共用同一套参数装配，
     # 防止两条路径参数漂移；全部是可 pickle 的标量/容器，可直接发给子进程
     common = dict(
-        out_dir=str(out.resolve()), csv_encoding=csv_encoding,
+        out_dir=str(out.resolve()), out_rel=out_rel, csv_encoding=csv_encoding,
         encoding=encoding,
         north_axis=north_axis, quadrant=quadrant, paper=paper,
         project=project, job=job, revision=revision, notes=notes,
@@ -496,20 +530,48 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
         for path, doc in loaded:
             warn = _split_warning(path, doc, not common.get("to_scale", False))
             if warn:
-                split_warnings[path.name] = warn
+                split_warnings[str(path)] = warn
     except Exception:
         pass
 
-    cont_map = {}
+    # 严格作用域分组建表（用户定稿 2026-12-19「续接只找同文件夹」）：续
+    # 接表/邻图表按文件所在目录各一套——同名 stem 在不同目录是两套独立
+    # 图纸号空间互不干扰；跨目录引用按未解析处理（出警告）。
+    by_dir: dict[str, list] = {}
+    for p, d in loaded:
+        by_dir.setdefault(str(p.parent), []).append((p, d))
+    cont_by_dir: dict[str, dict] = {}
+    docs_by_dir: dict[str, dict] = {}
     report("解析续接关系...", total)
-    try:
-        cont_map = build_continuation_map([(p.stem, d) for p, d in loaded])
-    except Exception:
-        cont_map = {}  # 续接解析失败不阻塞出图
+    for d, pairs in by_dir.items():
+        try:
+            cont_by_dir[d] = build_continuation_map(
+                [(p.stem, doc) for p, doc in pairs])
+        except Exception:
+            cont_by_dir[d] = {}  # 续接解析失败不阻塞出图
+        docs_by_dir[d] = {p.stem: doc for p, doc in pairs}
 
-    # 整套文档表：分图幻影件需要邻图数据才能把断点对侧的紧邻零件
-    # 画成虚线幻影（见 render.RenderOptions.neighbour_docs）
-    neighbour_docs = {p.stem: d for p, d in loaded}
+    # 全批已知图纸号（stem+管线号）：跨目录引用判定用。对端根本不在
+    # 本批的悬空引用保持既有行为（渲染端逐点警告），这里只报严格作用
+    # 域挡下的"对端在别的文件夹"——那才是文件夹布局造成的、可行动。
+    known_global: set = set()
+    for p, d0 in loaded:
+        known_global.add(p.stem)
+        try:
+            known_global |= _pipeline_refs(d0)
+        except Exception:
+            pass
+
+    def _cont_warning(conts) -> str | None:
+        """跨目录引用警告：对端在本批其他文件夹（严格作用域不跨目录匹配）。"""
+        cross = [c for c in conts if not c.resolved
+                 and any(nm in known_global
+                         for nm in reference_names(c.reference))]
+        if not cross:
+            return None
+        refs = "、".join(sorted({c.label for c in cross}))[:80]
+        return (f"续接点对端在其他文件夹（严格作用域不跨目录匹配）: {refs}"
+                "——接图标注照画，断口对侧幻影/邻图上下文缺失")
 
     summaries = []
     for i, (path, doc) in enumerate(loaded):
@@ -519,6 +581,8 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
             break
         try:
             report(f"渲染 {path.name}", i + 1)
+            d = str(path.parent)
+            conts = cont_by_dir.get(d, {}).get(path.stem, [])
             # 系统图：单文件按合并样式出图（A1/减法/配色，只出 PDF）
             if is_system_pcf(path, encoding):
                 summaries.append(_render_system_sheet(
@@ -526,16 +590,15 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
                     weld_number_overrides.get(os.path.normpath(str(path)))
                     if weld_number_overrides else None))
                 continue
-            options = _prepare_options(path, common,
-                                       cont_map.get(path.stem, []),
-                                       neighbour_docs)
+            options = _prepare_options(path, common, conts,
+                                       docs_by_dir.get(d, {}))
             # 焊点编号覆盖随出图生效（PDF 焊点表 + welds CSV 同源 result.welds）
             if weld_number_overrides:
                 options.weld_number_overrides = (
                     weld_number_overrides.get(os.path.normpath(str(path)))
                     or None)
 
-            pdf_path = out / (path.stem + ".pdf")
+            pdf_path = out / out_rel[str(path)]
             dims_file = sidecar_path(pdf_path)
             if dims_file.is_file():
                 options.dims_sidecar = str(dims_file)  # 已有的人工标注覆写继续生效
@@ -544,8 +607,11 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
                                        csv_encoding)
 
             warnings = list(result.warnings)
-            if path.name in split_warnings:
-                warnings.insert(0, split_warnings[path.name])
+            cont_warn = _cont_warning(conts)
+            if cont_warn:
+                warnings.insert(0, cont_warn)
+            if str(path) in split_warnings:
+                warnings.insert(0, split_warnings[str(path)])
             summaries.append({
                 "pcf": str(path), "pdf": str(pdf_path),
                 "welds": len(result.welds), "bom": len(result.bom),
@@ -794,7 +860,8 @@ def _render_system_sheet(path: Path, doc, common: dict,
         options.weld_number_overrides = weld_override
 
     out = Path(common["out_dir"])
-    pdf_path = out / (path.stem + ".pdf")
+    pdf_path = out / (common.get("out_rel", {}).get(str(path)) or path.name)
+    pdf_path.parent.mkdir(parents=True, exist_ok=True)
     # 原子落盘：同合并出图，崩溃残留只会是 .tmp
     pdf_tmp = pdf_path.with_name(pdf_path.name + ".tmp")
     try:
@@ -940,42 +1007,62 @@ _PAR_CTX: dict = {}
 
 
 def _par_init(file_paths, encoding):
-    """worker 进程初始化：整套文档解析 + 续接表。
+    """worker 进程初始化：整套文档解析 + 按目录分组的续接表（严格作用域）。
 
-    接图标注/幻影件需要全邻图（与串行同语义），所以每个进程独立解析
-    整套文档一次，之后任务只领走单文件的渲染。"""
+    接图标注/幻影件需要邻图（与串行同语义），每个进程独立解析一次。
+    文档表按路径键、续接表/邻图表按文件所在目录各一套（同名 stem 不
+    同目录互不干扰）；之后任务只领走单文件的渲染。"""
     docs = {}
     parse_errors = {}
     for p in file_paths:
         try:
-            docs[Path(p).stem] = load(p, encoding=encoding)
+            docs[str(Path(p))] = load(p, encoding=encoding)
         except Exception as e:
             parse_errors[p] = f"解析失败: {e}"
-    try:
-        cont_map = build_continuation_map(list(docs.items()))
-    except Exception:
-        cont_map = {}  # 续接解析失败不阻塞出图
-    _PAR_CTX.update(docs=docs, cont_map=cont_map, parse_errors=parse_errors)
+    by_dir: dict[str, list] = {}
+    for ps, doc in docs.items():
+        by_dir.setdefault(str(Path(ps).parent), []).append((ps, doc))
+    cont_by_dir = {}
+    docs_by_dir = {}
+    for d, pairs in by_dir.items():
+        try:
+            cont_by_dir[d] = build_continuation_map(
+                [(Path(ps).stem, doc) for ps, doc in pairs])
+        except Exception:
+            cont_by_dir[d] = {}  # 续接解析失败不阻塞出图
+        docs_by_dir[d] = {Path(ps).stem: doc for ps, doc in pairs}
+    # 全批已知图纸号（stem+管线号）：跨目录引用判定（同串行口径）
+    known_global = {Path(ps).stem for ps in docs}
+    for doc in docs.values():
+        try:
+            known_global |= _pipeline_refs(doc)
+        except Exception:
+            pass
+    _PAR_CTX.update(docs=docs, cont_by_dir=cont_by_dir,
+                    docs_by_dir=docs_by_dir, parse_errors=parse_errors,
+                    known_global=known_global)
 
 
 def _par_render_one(path_str: str, common: dict, weld_override) -> dict:
     """并行 worker 任务：渲染单文件 + 写 CSV/sidecar，返回摘要或错误。"""
     path = Path(path_str)
     try:
-        doc = _PAR_CTX["docs"].get(path.stem)
+        doc = _PAR_CTX["docs"].get(str(path))
         if doc is None:
             raise RuntimeError(_PAR_CTX["parse_errors"].get(path_str, "解析失败"))
         # 系统图：单文件按合并样式出图（与串行路径同一定稿）
         if is_system_pcf(path, common.get("encoding", "auto")):
             return _render_system_sheet(path, doc, common, weld_override)
-        options = _prepare_options(path, common,
-                                   _PAR_CTX["cont_map"].get(path.stem, []),
-                                   _PAR_CTX["docs"])
+        d = str(path.parent)
+        conts = _PAR_CTX["cont_by_dir"].get(d, {}).get(path.stem, [])
+        options = _prepare_options(path, common, conts,
+                                   _PAR_CTX["docs_by_dir"].get(d, {}))
         if weld_override:
             options.weld_number_overrides = weld_override
 
         out = Path(common["out_dir"])
-        pdf_path = out / (path.stem + ".pdf")
+        pdf_path = out / (common.get("out_rel", {}).get(str(path))
+                          or path.name)
         dims_file = sidecar_path(pdf_path)
         if dims_file.is_file():
             options.dims_sidecar = str(dims_file)
@@ -986,6 +1073,14 @@ def _par_render_one(path_str: str, common: dict, weld_override) -> dict:
         split_warning = _split_warning(path, doc,
                                        not common.get("to_scale", False))
         warnings = list(result.warnings)
+        cross = [c for c in conts if not c.resolved
+                 and any(nm in _PAR_CTX.get("known_global", ())
+                         for nm in reference_names(c.reference))]
+        if cross:
+            refs = "、".join(sorted({c.label for c in cross}))[:80]
+            warnings.insert(
+                0, f"续接点对端在其他文件夹（严格作用域不跨目录匹配）: {refs}"
+                   "——接图标注照画，断口对侧幻影/邻图上下文缺失")
         if split_warning:
             warnings.insert(0, split_warning)
         return {
