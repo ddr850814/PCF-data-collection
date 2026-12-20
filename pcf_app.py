@@ -2367,9 +2367,10 @@ class PcfApp:
                         pdf=os.path.basename(summary['pdf']), n=summary['welds'])
                     + (tr(", 警告 {n} 条").format(n=len(warns)) if warns else ""))
                 msg = tr("已生成合并轴测图:\n{pdf}\n\n管线 {n} 张, 焊缝 {w} 个, "
-                         "BOM {b} 行").format(
+                         "BOM {b} 行\n\n合并 PCF 已同步输出:\n{m}").format(
                              pdf=summary['pdf'], n=len(paths),
-                             w=summary['welds'], b=summary['bom'])
+                             w=summary['welds'], b=summary['bom'],
+                             m=summary.get('merged_pcf', ''))
                 if warns:
                     msg += (tr("\n\n警告:\n") + "\n".join(warns[:8])
                             + ("\n..." if len(warns) > 8 else ""))

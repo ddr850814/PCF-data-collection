@@ -29,6 +29,7 @@ from pcf import (
     is_sheet_pcf,
     load,
     render_pdf,
+    save,
     sidecar_path,
     write_sidecar,
 )
@@ -717,7 +718,9 @@ def _build_merged_document(entries, encoding="auto", progress_cb=None):
 
     report("合并文档...", len(files), len(files))
     result = merge_documents(merged_docs)
-    doc = _merged_subtract(result.document)
+    # 减法作用在副本上：merge_result.document 保留完整合并数据（含管架/
+    # 流向箭头/边界副本），供合并出图同步导出合并 PCF；渲染视图照旧减法
+    doc = _merged_subtract(deepcopy(result.document))
     return doc, files, result
 
 
@@ -773,7 +776,8 @@ def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
     entries: [(Path, 管线号列表或 None=整文件)]。同一文件夹导出的文件共享
     厂区坐标系，合并后管线间 END-CONNECTION 声明的对侧就在本图——按
     「管线直通」画实线连通，不再出 SEE ISO 接图块；BOM 同料号自动并数量，
-    焊点编号全系统连续。只出 PDF，不写 CSV/sidecar。
+    焊点编号全系统连续。出 PDF 与合并 PCF（完整合并文档），不写 CSV/sidecar
+    （明细走单线出图）。
     """
     # 合并总图固定 A1 横向（用户定稿 2026-12）：系统图幅面不走出图设置——
     # 多线大图的图例栏/图框/标题栏版式按 A1 定版，不设 paper 形参。
@@ -828,8 +832,16 @@ def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
         if pdf_tmp.exists():
             pdf_tmp.unlink()
     warnings = list(rendered.warnings) + list(merge_result.warnings)
+
+    # 合并 PCF 同步落盘（用户 2026-12-20）：出图同时输出合并后的完整 PCF
+    # ——merge_documents 产物（料号冲突已重编、MATERIALS 已重建），不减法：
+    # 管架/流向箭头/边界副本是源文件数据，减法只是合并图的画图视角。供
+    # 后续单线出图/切管/焊点跟踪复用；合并预览（render_merged_scene）不落盘
+    pcf_path = out / (stem + ".pcf")
+    save(merge_result.document, pcf_path)
     return {
         "pdf": str(pdf_path), "pcf": [str(p) for p in files],
+        "merged_pcf": str(pcf_path),
         "welds": len(rendered.welds), "bom": len(rendered.bom),
         "cuts": len(rendered.cut_pieces), "warnings": warnings,
     }
