@@ -464,18 +464,28 @@ def _chain_plan(info: SheetInfo, usable: tuple[float, float, float, float],
                          key=lambda c: ((c[1], c[2]) not in host_nodes,
                                         c[0], c[1], c[2]))
         target = None
-        for _distance, ci, i in ordered:
-            gi = node_group[(ci, i)]
-            group = component_groups[ci][gi]
-            candidate = _union(members_box(group), rider_box)
-            if candidate is None or _fits(candidate, uw, uh):
-                target = (ci, i)
-                break
-        if target is None:
-            # 没有可直接装下的节点时仍跟随最近管线，超窗组随后沿链分解；
-            # 不能在此直接退回网格，否则支架会把连续主管线重新拆断。
+        if host_nodes:
+            # 宿主直管无条件跟随：宿主组超窗时若沿距离表另找「联合盒装得
+            # 下」的组，支架会挂到页面上几何位置很远的小组——联合盒按绝对
+            # 位置取并，9x9 支架能把 13x11 阀组法兰组撑到 240x163「恰好装
+            # 下」（CWS-30002：支架168挂上阀组入口法兰组，阀组被迫单独成
+            # 页）。超窗宿主组随后沿链分解重建，挂载边保证支架随宿主走，
+            # 页面里自然贴近宿主管线
             _distance, ci, i = ordered[0]
             target = (ci, i)
+        else:
+            for _distance, ci, i in ordered:
+                gi = node_group[(ci, i)]
+                group = component_groups[ci][gi]
+                candidate = _union(members_box(group), rider_box)
+                if candidate is None or _fits(candidate, uw, uh):
+                    target = (ci, i)
+                    break
+            if target is None:
+                # 没有可直接装下的节点时仍跟随最近管线，超窗组随后沿链分解；
+                # 不能在此直接退回网格，否则支架会把连续主管线重新拆断。
+                _distance, ci, i = ordered[0]
+                target = (ci, i)
         ci, i = target
         gi = node_group[(ci, i)]
         component_groups[ci][gi].extend(sorted(riders))
