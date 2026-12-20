@@ -838,7 +838,17 @@ def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
     # 管架/流向箭头/边界副本是源文件数据，减法只是合并图的画图视角。供
     # 后续单线出图/切管/焊点跟踪复用；合并预览（render_merged_scene）不落盘
     pcf_path = out / (stem + ".pcf")
-    save(merge_result.document, pcf_path)
+    # 按系统图格式落盘（用户 2026-12-20）：头段声明 SYSTEM-ISOMETRIC-
+    # REFERENCE <合并图名>——产物再载入预览/出图自动走合并样式（A1/减法/
+    # 配色/直通），GUI 清单标「[系统图]」。源文件若自带声明（系统图参与
+    # 合并）先剔除避免双写，统一换成合并图名；插在头段末尾=首条 PIPELINE
+    # 之前，write_document 按 header_lines 原样回写
+    merged_doc = merge_result.document
+    merged_doc.header_lines = [
+        ln for ln in merged_doc.header_lines
+        if not ln.strip().upper().startswith("SYSTEM-ISOMETRIC-REFERENCE")]
+    merged_doc.header_lines.append(f"SYSTEM-ISOMETRIC-REFERENCE {stem}")
+    save(merged_doc, pcf_path)
     return {
         "pdf": str(pdf_path), "pcf": [str(p) for p in files],
         "merged_pcf": str(pcf_path),
