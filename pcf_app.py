@@ -2130,24 +2130,9 @@ class PcfApp:
                                 parent=self.root)
             return
 
-        # 与 render_pcf_files 的同名 stem 硬校验保持一致：在 GUI 先拦截，
-        # 避免后台整批抛错后只显示一个异常对话框
-        stems = {}
-        for r in checked:
-            stems.setdefault(r["name"], []).append(r["path"])
-        clashes = {k: v for k, v in stems.items() if len(v) > 1}
-        if clashes:
-            detail = "\n".join(
-                f"{k}:\n  " + "\n  ".join(v[:3])
-                for k, v in list(clashes.items())[:3])
-            messagebox.showwarning(
-                tr("存在同名 PCF"),
-                tr("勾选清单中有同名图纸号，整批出图会被拒绝：\n\n{detail}\n\n"
-                   "请每组只保留一个勾选项（其余取消勾选），"
-                   "或先重命名/分目录处理。").format(detail=detail),
-                parent=self.root)
-            return
-
+        # 同名图纸号不再在此拦截：续接/邻图严格按文件夹作用域，输出镜像
+        # 输入子目录（drawings/<相对目录>/<stem>.pdf），不同目录的同名
+        # PCF 互不冲突；此处旧的全批重名硬校验已与 render_pcf_files 脱节。
         s = self.render_settings
 
         if not self._render_lock.acquire(blocking=False):

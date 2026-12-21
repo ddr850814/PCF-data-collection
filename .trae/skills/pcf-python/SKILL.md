@@ -173,6 +173,7 @@ PATH="$HOME/upx:$PATH" py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 - junction：同簇 presence 集不相交对两侧页各挂接续，dedupe key=(cell_me, cell_ot, round4 断点)；无 CONNECTION-REFERENCE 冠 "SEE ISO"
 - 管架/箭头归页跟随最近直管轴已归格组件（_move_supports），点位注册与 page_of 同源
 - 幻影件形态：变径 EXIT 对齐断点（anchor_exit）；三通/支管台/弯头按自然腿长 6.75mm 恒定绘制、中心锚断点外侧一腿长；幻影对侧断点 σ 局部压缩比锚定（绕过 offset_nearest）
+- **重叠分图（collapse_pairs）leg_axes 支腿口径与斜管倾斜检查统一**：`_measure_chain` 统一调 `projector._branch_leg_points` 建腿段——①弯头/三通/四通/支管台/真拐点件 centre↔connection_points 原腿段保留；②任意元件的 BRANCH1/2、第 3 个起 END-POINT、无两端点件的 PORT-POINT 星形腿都纳入（不再限旧白名单，阀/仪表/MISC/MULTIPORT 同样覆盖）；③OLET 无 CENTRE 兜底 eps[0]→支腿、无 BRANCH 兜底 eps[1]；空符号 TESO 不建腿；重复腿对去重。判定阈值不变（平行 |dot|≥0.999、页距<3.5mm、重叠≥1.0mm、段长≥2.0mm）；CONT/EXCLUDE 虚线副本仍由 render skip 排除
 
 ### welds
 - 联管节 gap 模型空间测量（页空间被 warp 拉大误判）；焊耦合经焊点派生但中心线须连续

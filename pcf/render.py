@@ -77,7 +77,7 @@ from .symbols_draw import (Callout, _CALLOUT_CLEARANCE_MM, _FLANGE_BANDS,
 from .projector import (Projector, _apply_view_skew, _build_nts_warp,
                         _draws_flat_run_vertically, _NTS_ITERATIONS,
                         _NTS_TINY_INCHES, _orient_plan, _skew_rigid_spans,
-                        _skew_segments, _straight_runs)
+                        _skew_segments, _straight_runs, _branch_leg_points)
 from .draw_geom import (Vec2, Vec3, _boxes_overlap, _box_edge_toward,
                         _cap_height_mm, _seg_hits_box, _seg_hits_obb,
                         _text_aabb, _v2_add, _v2_len, _v2_mid,
@@ -1091,15 +1091,45 @@ def _measure_chain(doc: PcfDocument, comps: list[tuple[Component, str]],
             pipe_axes.append(axis)
         else:
             pipe_axes.append(None)
-        # 腿段表：符号件流道腿（接点↔拐点中心），供塌缩叠画判定覆盖
-        # 弯头/三通腿贴直管这类叠画；真拐点口径与 chain_layout 摆位分支一致
-        if comp.centre_points and (cls in ("ELBOW", "TEE", "CROSS", "OLET")
-                                   or (len(comp.end_points) >= 2
-                                       and _centre_off_line(comp) > 1.0
-                                       and cls not in ("SUPPORT", "REDUCER",
-                                                       "MULTIPORT"))):
-            c3 = comp.centre_points[0].xyz
-            leg_axes.append([(ep.xyz, c3) for ep in comp.connection_points()])
+        # 腿段表：统一支腿口径（与斜管倾斜检查共用 _branch_leg_points）。
+        # ① 弯头/三通/四通/支管台/真拐点件的中心↔各接点流道腿（原有覆盖）；
+        # ② 任意元件的 BRANCH1/2、第 3 个起 END-POINT、无两端点时的
+        #    PORT-POINT 星形支腿（旧白名单外的阀/仪表/MISC/MULTIPORT 也纳入）；
+        # ③ OLET 无 CENTRE 时兜底 eps[0]→支腿、无 BRANCH 兜底 eps[1]；
+        # 空符号（TESO）不画，不建腿。
+        legs: list[tuple[Vec3, Vec3]] = []
+        eps_xyz = [p.xyz for p in eps]
+        centre3 = comp.centre_points[0].xyz if comp.centre_points else None
+        if not _skey_draws_nothing(comp.skey):
+            body_legs = (cls in ("ELBOW", "TEE", "CROSS", "OLET")
+                         or (len(eps) >= 2
+                             and _centre_off_line(comp) > 1.0
+                             and cls not in ("SUPPORT", "REDUCER",
+                                             "MULTIPORT")))
+            if centre3 is not None and body_legs:
+                for ep in comp.connection_points():
+                    if ep.xyz != centre3:
+                        legs.append((ep.xyz, centre3))
+            root = centre3
+            if root is None and cls == "OLET":
+                root = eps_xyz[0] if eps_xyz else None
+            if root is not None:
+                branch_pts = _branch_leg_points(comp, eps_xyz)
+                if cls == "OLET" and not branch_pts and len(eps_xyz) > 1:
+                    branch_pts = [eps_xyz[1]]
+                for q in branch_pts:
+                    if q != root:
+                        legs.append((root, q))
+        if legs:
+            uniq: list[tuple[Vec3, Vec3]] = []
+            seen_l: set[tuple[Vec3, Vec3]] = set()
+            for a, b in legs:
+                key = (a, b) if a <= b else (b, a)
+                if key in seen_l:
+                    continue
+                seen_l.add(key)
+                uniq.append((a, b))
+            leg_axes.append(uniq)
         else:
             leg_axes.append(None)
         if pts:
