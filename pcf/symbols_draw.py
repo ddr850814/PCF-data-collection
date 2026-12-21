@@ -1362,7 +1362,16 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
             if cont_copy:
                 canvas.dashed(a, b, width=0.2)
             else:
-                canvas.line(a, b, width=0.55, color=_paint_color(proj, RUN_COLOR))
+                # 小口径（≤2"）红色细线：两端点口径取最大（缺径回落全件最大）
+                pipe_bore = max(
+                    (p.bore for p in comp.end_points[:2]
+                     if p.bore is not None), default=None)
+                if pipe_bore is None:
+                    pipe_bore = comp.bore
+                canvas.line(
+                    a, b,
+                    width=_leg_line_width(pipe_bore, doc.units_bore),
+                    color=_paint_color(proj, RUN_COLOR))
             if not cont_copy and (comp.skey or "").upper().startswith("FP") \
                     and comp.type.upper().replace("_", "-") == "PIPE-FIXED":
                 # 复合管段（FP**，PIPE-FIXED）自带整体法兰端（PJ/RJ 接，
@@ -1395,24 +1404,50 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                 b_end = (_grown_leg_end(b1s[0], corners[0], natural=leg_mm,
                                         own_id=id(comp))
                          if b1s else None)
+            ep3 = comp.end_points
             if cont_copy:
                 for p, q in zip(chain, chain[1:]):
                     canvas.dashed(p, q, width=0.2)
             else:
-                canvas.polyline(chain, width=0.55,
-                                color=_paint_color(proj, RUN_COLOR))
+                # 逐腿按端点口径定线宽（两腿口径可一大一小；中间段取全件最大）
+                nseg = len(chain) - 1
+                leg_bores = [ep3[0].bore if len(ep3) > 0 else None,
+                             ep3[1].bore if len(ep3) > 1 else None]
+                for si, (p, q) in enumerate(zip(chain, chain[1:])):
+                    if si == 0:
+                        b = leg_bores[0]
+                    elif si == nseg - 1:
+                        b = leg_bores[1]
+                    else:
+                        b = None
+                    if b is None:
+                        b = comp.bore
+                    canvas.line(
+                        p, q,
+                        width=_leg_line_width(b, doc.units_bore),
+                        color=_paint_color(proj, RUN_COLOR))
             branch = b_end
             if branch is not None and corners:
                 if cont_copy:
                     canvas.dashed(corners[0], branch, width=0.2)
                 else:
-                    canvas.line(corners[0], branch, width=0.55,
-                                color=_paint_color(proj, RUN_COLOR))
+                    br_bore = (comp.branch1_points[0].bore
+                               if comp.branch1_points else None)
+                    if br_bore is None:
+                        br_bore = comp.bore
+                    canvas.line(
+                        corners[0], branch,
+                        width=_leg_line_width(br_bore, doc.units_bore),
+                        color=_paint_color(proj, RUN_COLOR))
             return corners[0]
 
     elif cls == "TEE":
         anchor = None
         centre = cps[0] if cps else None
+        ep_bores = [p.bore for p in comp.end_points]
+        run_bore = max((b for b in ep_bores if b is not None), default=None)
+        if run_bore is None:
+            run_bore = comp.bore
         if cont_copy:
             def stroke(p, q, **_kw):
                 canvas.dashed(p, q, width=0.2)
@@ -1423,25 +1458,51 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
             c0 = centre if centre is not None else _v2_mid(eps[0], eps[1])
             if proj.proportional:
                 # 按比例：腿=真实端点（上游画法），不做示意腿长生长
-                stroke(eps[0], eps[1], width=0.55)
+                p0, p1 = eps[0], eps[1]
             else:
-                stroke(_grown_leg_end(eps[0], c0, natural=leg_mm,
-                                      own_id=id(comp)),
-                       _grown_leg_end(eps[1], c0, natural=leg_mm,
-                                      own_id=id(comp)),
-                       width=0.55)
+                p0 = _grown_leg_end(eps[0], c0, natural=leg_mm,
+                                    own_id=id(comp))
+                p1 = _grown_leg_end(eps[1], c0, natural=leg_mm,
+                                    own_id=id(comp))
+            if cont_copy:
+                stroke(p0, p1, width=_RUN_LINE_W)
+            else:
+                # 逐腿按口径选红色细线/常规粗线：两主腿口径可不同，分界取中心
+                lb0 = ep_bores[0] if len(ep_bores) > 0 and ep_bores[0] is not None \
+                    else run_bore
+                lb1 = ep_bores[1] if len(ep_bores) > 1 and ep_bores[1] is not None \
+                    else run_bore
+                w0 = _leg_line_width(lb0, doc.units_bore)
+                w1 = _leg_line_width(lb1, doc.units_bore)
+                if w0 == w1:
+                    stroke(p0, p1, width=w0)
+                else:
+                    mid = _v2_mid(p0, p1)
+                    d = _v2_sub(p1, p0)
+                    dd = d[0] * d[0] + d[1] * d[1]
+                    if dd > 1e-12:
+                        t = ((c0[0] - p0[0]) * d[0]
+                             + (c0[1] - p0[1]) * d[1]) / dd
+                        if 0.001 < t < 0.999:
+                            proj_c = _v2_add(p0, _v2_scale(d, t))
+                            if _v2_len(_v2_sub(c0, proj_c)) <= 0.1:
+                                mid = c0
+                    stroke(p0, mid, width=w0)
+                    stroke(mid, p1, width=w1)
             anchor = c0
         if centre is not None:
             # 变径三通就地标签：支管端旁标 '大X小'（主管口径取端点 bore）
             br_bores = ([p.bore for p in comp.branch1_points]
                         + [p.bore for p in comp.branch2_points])
             for leg_i, (branch, bb) in enumerate(zip((*b1s, *b2s), br_bores)):
+                bw = _leg_line_width(bb if bb is not None else run_bore,
+                                     doc.units_bore)
                 if proj.proportional:
-                    stroke(centre, branch, width=0.55)
+                    stroke(centre, branch, width=bw)
                     continue
                 tip = _grown_leg_end(branch, centre, natural=leg_mm,
                                      own_id=id(comp))
-                stroke(centre, tip, width=0.55)
+                stroke(centre, tip, width=bw)
                 if not cont_copy:
                     # bore 可为 None（END-POINT 缺孔径的脏数据）：混入 None
                     # 的 max() 直接 TypeError，三通整件被组件级 except 吞掉
@@ -1764,6 +1825,29 @@ def _draw_flso_block(canvas: _Canvas, proj: Projector, at: Vec2, u_in: Vec2,
 # 公共虚线（接图短管/邻图幻影/终点盒）画在恢复黑之后恒黑。
 SYMBOL_COLOR = (0, 0, 255)
 RUN_COLOR = (255, 0, 0)
+
+# 小口径（≤2"）直管/三通腿/弯头腿红色细线（定稿 2026-12-21）：INCH 口径
+# ≤2"、MM 口径 ≤50（2"=DN50，按 50 判而不除 25.4 成 50.8），2" 含阈值；
+# 线宽 0.3（定稿 2026-12-21 由 0.2 调为 0.3）。幻影/边界副本 cont_copy 仍走黑色虚线 0.2
+# （各分支先行分流），不参与本规则。
+_SMALL_BORE_MAX_IN = 2.0
+_SMALL_BORE_MAX_MM = 50.0
+_SMALL_BORE_LINE_W = 0.3
+_RUN_LINE_W = 0.55
+
+
+def _is_small_bore(bore: float | None, units_bore: str) -> bool:
+    """该孔径是否 ≤2"（INCH ≤2 / MM ≤50；缺孔径返回 False，按原粗线画）。"""
+    if bore is None:
+        return False
+    if units_bore.startswith("MM"):
+        return bore <= _SMALL_BORE_MAX_MM + 1e-6
+    return bore <= _SMALL_BORE_MAX_IN + 1e-6
+
+
+def _leg_line_width(bore: float | None, units_bore: str) -> float:
+    """直管/管件腿线宽：≤2" 红色细线，其余维持 0.55。"""
+    return _SMALL_BORE_LINE_W if _is_small_bore(bore, units_bore) else _RUN_LINE_W
 
 
 def _paint_color(proj, base):
