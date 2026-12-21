@@ -47,7 +47,7 @@ try:
 except ImportError:
     HAS_AA = False
 
-_SS = 3   # 超采样倍数：按 3× 分辨率画矢量层后 LANCZOS 降采样，得到抗锯齿边缘
+_SS = 2   # 超采样倍数：按 2× 分辨率画矢量层后 LANCZOS 降采样，得到抗锯齿边缘
 
 # PIL TrueType 字体缓存（斜切文字位图渲染用；按像素尺寸+粗细+中西文键）
 _PIL_FONT_CACHE: dict = {}
@@ -996,7 +996,7 @@ class PcfApp:
         PX = lambda v: v * k + ox           # 页 mm → 画布 px
         PY = lambda v: v * k + oy
         if HAS_AA:
-            # 抗锯齿路径：矢量层画进 3× 超采样 PIL 图，LANCZOS 降采样贴底
+            # 抗锯齿路径：矢量层画进超采样 PIL 图，LANCZOS 降采样贴底
             self._draw_scene_vectors_pil(c, page.items, PX, PY, k, cw, ch)
         else:
             for i, item in enumerate(page.items):
@@ -1242,7 +1242,7 @@ class PcfApp:
             start += period
 
     def _draw_scene_vectors_pil(self, c, items, PX, PY, k, cw, ch):
-        """矢量层 → 3× 超采样 PIL 图 → LANCZOS 降采样 → 贴画布底层。
+        """矢量层 → _SS× 超采样 PIL 图 → LANCZOS 降采样 → 贴画布底层。
         水平文字仍用 Tk 系统字体；带矩阵的文字（iso 斜切/旋转）按 CTM
         真仿射变形画进位图——Tk create_text 只有刚性旋转画不出斜切变形
         （用户实锤 2026-12-16「预览里的字只是转动 没有变形」）。"""
