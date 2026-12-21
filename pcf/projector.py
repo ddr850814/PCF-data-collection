@@ -764,16 +764,117 @@ def _apply_view_skew(projector: "Projector",
                 adj[u].append(v)
                 adj[v].append(u)
 
-    def _add_shift(world_pt: Vec3, vec: Vec2) -> None:
-        old = projector.skew_shifts.get(world_pt)
-        if old is None:
-            projector.skew_shifts[world_pt] = vec
-        else:
-            projector.skew_shifts[world_pt] = (old[0] + vec[0],
-                                               old[1] + vec[1])
+    # 唯一无向边集 + 基础页面坐标：供自适应选向做碰撞评分。节点图已把
+    # 管段、弯头腿、多口件星形腿连成线框，未位移边即当前图面障碍。
+    edges: list[tuple[Vec3, Vec3]] = []
+    seen_edges: set[tuple[Vec3, Vec3]] = set()
+    for u, nbrs in adj.items():
+        for v in nbrs:
+            key = (u, v) if u <= v else (v, u)
+            if key not in seen_edges:
+                seen_edges.add(key)
+                edges.append(key)
+    base_page = {r: _base_raw(r) for r in adj}
+    # 页面碰撞带（raw 投影单位，与既有 3.0 叠画带同量级）：位移后斜链
+    # 采样点落在障碍管线该带内按 (band−d)^2 计分，并罚真正交叉。
+    _AVOID_BAND = 4.0
+    _CROSS_PENALTY = 25.0
 
-    # ---- 竖直 Z 族位移场（原有逻辑） ----
-    field: dict[Vec3, float] = {}
+    def _pt_seg_d2(px: float, py: float, ax: float, ay: float,
+                   bx: float, by: float) -> float:
+        vx, vy = bx - ax, by - ay
+        ll = vx * vx + vy * vy
+        t = 0.0 if ll <= 1e-18 else max(
+            0.0, min(1.0, ((px - ax) * vx + (py - ay) * vy) / ll))
+        qx, qy = ax + vx * t, ay + vy * t
+        return (px - qx) ** 2 + (py - qy) ** 2
+
+    def _seg_cross(ax: float, ay: float, bx: float, by: float,
+                   cx: float, cy: float, dx: float, dy: float) -> bool:
+        o1 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+        o2 = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax)
+        o3 = (dx - cx) * (ay - cy) - (dy - cy) * (ax - cx)
+        o4 = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx)
+        return ((o1 > 1e-9 and o2 < -1e-9)
+                or (o1 < -1e-9 and o2 > 1e-9)) and (
+                    (o3 > 1e-9 and o4 < -1e-9)
+                    or (o3 < -1e-9 and o4 > 1e-9))
+
+    def _collision_score(base_delta: dict[Vec3, Vec2], sign: int) -> float:
+        active = {r: (d[0] * sign, d[1] * sign)
+                  for r, d in base_delta.items()
+                  if abs(d[0]) > 1e-12 or abs(d[1]) > 1e-12}
+        if not active:
+            return 0.0
+        obstacles: list[tuple[float, float, float, float,
+                              float, float, float, float]] = []
+        for a, b in edges:
+            if a in active or b in active:
+                continue
+            pa, pb = base_page[a], base_page[b]
+            sa = shift_by_rep.get(a, (0.0, 0.0))
+            sb = shift_by_rep.get(b, (0.0, 0.0))
+            ax, ay = pa[0] + sa[0], pa[1] + sa[1]
+            bx, by = pb[0] + sb[0], pb[1] + sb[1]
+            obstacles.append((min(ax, bx) - _AVOID_BAND,
+                              min(ay, by) - _AVOID_BAND,
+                              max(ax, bx) + _AVOID_BAND,
+                              max(ay, by) + _AVOID_BAND,
+                              ax, ay, bx, by))
+        score = 0.0
+        band2 = _AVOID_BAND * _AVOID_BAND
+        for u, v in edges:
+            if u not in active and v not in active:
+                continue
+            # 一端不动的（接点/锚）放 t=0，采样避开锚点近旁，只看斜出段
+            if u not in active and v in active:
+                s, t = u, v
+            elif v not in active and u in active:
+                s, t = v, u
+            else:
+                s, t = u, v
+            ps, pt = base_page[s], base_page[t]
+            ss = shift_by_rep.get(s, (0.0, 0.0))
+            st = shift_by_rep.get(t, (0.0, 0.0))
+            ds = active.get(s, (0.0, 0.0))
+            dt = active.get(t, (0.0, 0.0))
+            sx, sy = ps[0] + ss[0] + ds[0], ps[1] + ss[1] + ds[1]
+            tx, ty = pt[0] + st[0] + dt[0], pt[1] + st[1] + dt[1]
+            mbox = (min(sx, tx) - _AVOID_BAND, min(sy, ty) - _AVOID_BAND,
+                    max(sx, tx) + _AVOID_BAND, max(sy, ty) + _AVOID_BAND)
+            for frac in (0.25, 0.5, 0.75, 1.0):
+                mx = sx + (tx - sx) * frac
+                my = sy + (ty - sy) * frac
+                for x0, y0, x1, y1, ax, ay, bx, by in obstacles:
+                    if mx < x0 or mx > x1 or my < y0 or my > y1:
+                        continue
+                    d2 = _pt_seg_d2(mx, my, ax, ay, bx, by)
+                    if d2 < band2:
+                        score += (_AVOID_BAND - math.sqrt(d2)) ** 2
+            for x0, y0, x1, y1, ax, ay, bx, by in obstacles:
+                if (max(sx, tx) < x0 or min(sx, tx) > x1
+                        or max(sy, ty) < y0 or min(sy, ty) > y1):
+                    continue
+                if _seg_cross(sx, sy, tx, ty, ax, ay, bx, by):
+                    score += _CROSS_PENALTY
+        return score
+
+    def _choose_skew_sign(base_delta: dict[Vec3, Vec2]) -> int:
+        """± 两个偏移方向里选碰撞少的一侧；同分/无碰撞保持原 + 向。
+
+        完整挪开可能撞别的管/穿别的线：旧实现方向写死，可能把支管掰到
+        有管线一侧。评分用当前累计位移下未移动线框作障碍，两候选都算
+        贴近带内罚分与交叉罚分；负向明显更干净才翻面，零碰撞不变。
+        """
+        if not base_delta:
+            return 1
+        pos = _collision_score(base_delta, 1)
+        neg = _collision_score(base_delta, -1)
+        return -1 if neg < pos - 1e-6 else 1
+
+    shift_by_rep: dict[Vec3, Vec2] = {}
+
+    # ---- 竖直 Z 族位移场（原有逻辑 + 方向自适应） ----
     seen: set[Vec3] = set()
     for r0 in adj:
         if r0 in seen:
@@ -796,12 +897,12 @@ def _apply_view_skew(projector: "Projector",
         # 跟随链上常量偏移，否则链两端各被钉 0、对角段被夹成歪斜
         # （2105-DWC-31016 端部弯头腿 103.45° 实锤）。无接点端保底：
         # 首个碰撞段 a 端不动（旧语义）。
-        srcs = [rep[q] for a, b, aj, bj in hits
-                for q, is_j in ((a, aj), (b, bj)) if is_j]
+        srcs = list(dict.fromkeys(
+            rep[q] for a, b, aj, bj in hits
+            for q, is_j in ((a, aj), (b, bj)) if is_j))
         if not srcs:
             srcs = [rep[hits[0][0]]]
-        for s0 in srcs:
-            field[s0] = 0.0
+        field: dict[Vec3, float] = {s0: 0.0 for s0 in srcs}
         stack = list(srcs)
         while stack:
             u = stack.pop()
@@ -813,15 +914,19 @@ def _apply_view_skew(projector: "Projector",
                     if _is_diag_edge(u, v) else 0.0
                 field[v] = base + reg
                 stack.append(v)
-    for orig in dict.fromkeys(nodes):
-        s = field.get(rep[orig])
-        if s is not None:
-            _add_shift(orig, (s, 0.0))
+        base_delta = {r: (val, 0.0) for r, val in field.items()
+                      if abs(val) > 1e-12}
+        sign = _choose_skew_sign(base_delta)
+        for r, val in field.items():
+            if abs(val) > 1e-12:
+                old = shift_by_rep.get(r, (0.0, 0.0))
+                shift_by_rep[r] = (old[0] + val * sign, old[1])
 
     # ---- X/Y 轴族支腿位移场：以多口件中心为锚，沿支腿下游链传播 ----
     # 位移增量 = t·(页面向量在主轴方向上的投影长度)·法向；只对投影与
     # 主轴共线的边累积，偏折段常量偏移继承，保证支腿整链同角斜出、
-    # 主管一侧完全不动（中心节点不从 uptream 侧穿过）。
+    # 主管一侧完全不动（中心节点不从 uptream 侧穿过）。每事件 ± 两向
+    # 评分择碰撞少者。
     for corner, branch_pt, u_line, n_line in branch_events:
         rc = rep.get(corner)
         rp = rep.get(branch_pt)
@@ -855,17 +960,21 @@ def _apply_view_skew(projector: "Projector",
                     reg = (0.0, 0.0)
                 local[v] = (basev[0] + reg[0], basev[1] + reg[1])
                 stack.append(v)
-        for orig in dict.fromkeys(nodes):
-            v = local.get(rep[orig])
-            if v is not None:
-                _add_shift(orig, v)
+        base_delta = {r: v for r, v in local.items()
+                      if abs(v[0]) > 1e-12 or abs(v[1]) > 1e-12}
+        sign = _choose_skew_sign(base_delta)
+        for r, v in local.items():
+            if abs(v[0]) > 1e-12 or abs(v[1]) > 1e-12:
+                old = shift_by_rep.get(r, (0.0, 0.0))
+                shift_by_rep[r] = (old[0] + v[0] * sign,
+                                   old[1] + v[1] * sign)
 
     # 全节点入表（未位移点显式记 0）：_skew_shift_for 对表外派生点按最近
     # 表点插值继承，若主管等不动点不在表内，会被支管位移点的最近邻污染，
     # 主管也跟着歪。
-    for orig in nodes:
-        if orig not in projector.skew_shifts:
-            projector.skew_shifts[orig] = (0.0, 0.0)
+    for orig in dict.fromkeys(nodes):
+        projector.skew_shifts[orig] = shift_by_rep.get(rep[orig],
+                                                       (0.0, 0.0))
     # 表已重建：派生点插值缓存随之失效
     projector._skew_shift_cache = {}
 
