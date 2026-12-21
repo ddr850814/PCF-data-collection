@@ -131,7 +131,17 @@ def _collect_landmarks(doc: PcfDocument,
 
     def add(point: Vec3, name: str, rank: int) -> None:
         for existing in landmarks:
-            if geometry.dist(existing.point, point) <= tol * 4:
+            d = geometry.dist(existing.point, point)
+            if d <= tol * 4:
+                # 变径端（RED LG/RED SM）与近旁其它地标落在 tol*4 内但不同点：
+                # 两端都留。用户定稿「同心变径体长直接入链」——端被 add() 去
+                # 重吞掉则体长档整档缺失（DWC-35063：RED LG 距 ELL CENTER
+                # 9.2mm，被 rank-0 中心按 tol*4 吞并）。真正同点（d≤EPS）才归并。
+                incoming_red = name in _REDUCER_LANDMARK_NAMES
+                existing_red = existing.name in _REDUCER_LANDMARK_NAMES
+                if incoming_red != existing_red and d > _COINCIDENT_EPS:
+                    landmarks.append(_Landmark(point=point, name=name, rank=rank))
+                    return
                 if rank < existing.rank:
                     # 名字/级别/锚点一起换：名与点必须一致（INSTR 端 rank0
                     # 压过近旁 FLG FACE 时，点不换会得到"名字是 INSTR、位
@@ -641,6 +651,14 @@ def _leg_intervals(leg: _Leg, comps: list[Component],
     return merged
 
 
+# 变径两端地标：用户定稿「同心变径体长尺寸直接加入原尺寸链，与普通管段档
+# 无区别」——密集链消隐时不得被近旁 rank-0 中心（ELL CENTER / BRANCH CL）
+# 顶替或吞并，否则 RED LG/RED SM 从链上消失、体长档整档丢失。
+_REDUCER_LANDMARK_NAMES = ("RED LG", "RED SM")
+# 重合投影判等（mm）：变径端与其它地标在腿上垂足同点时不另起零长档。
+_COINCIDENT_EPS = 1e-3
+
+
 def _thin_by_rank(chain: list[tuple[float, _Landmark]],
                   min_span: float) -> list[tuple[float, _Landmark]]:
     """Collapse crowded landmarks into the better-ranked one beside them.
@@ -655,14 +673,25 @@ def _thin_by_rank(chain: list[tuple[float, _Landmark]],
     under 1% of the model diagonal was how ell centres went missing on long
     lines. Short spans are legible anyway on a not-to-scale sheet, where the
     warp stretches every visible run to at least ``nts_min_mm``.
+
+    Reducer ends (RED LG / RED SM) are never thinned out: the body length is
+    a chain span like any pipe segment (用户定稿), so a nearby stronger
+    centre keeps the reducer end beside it instead of displacing it.
     """
     kept: list[tuple[float, _Landmark]] = []
     for t, lm in chain:
         if kept and t - kept[-1][0] < min_span:
-            if lm.rank < kept[-1][1].rank:
-                kept[-1] = (t, lm)      # a centre displaces a lesser landmark
-            elif lm.rank == kept[-1][1].rank:
-                kept.append((t, lm))    # peers: both are real fittings
+            dt = t - kept[-1][0]
+            prev = kept[-1][1]
+            reducer = lm.name in _REDUCER_LANDMARK_NAMES
+            if lm.rank < prev.rank:
+                if (prev.name in _REDUCER_LANDMARK_NAMES
+                        and dt > _COINCIDENT_EPS):
+                    kept.append((t, lm))    # keep the reducer end beside it
+                else:
+                    kept[-1] = (t, lm)      # a centre displaces a lesser landmark
+            elif lm.rank == prev.rank or (reducer and dt > _COINCIDENT_EPS):
+                kept.append((t, lm))        # peers / reducer ends are real fittings
             continue
         kept.append((t, lm))
     return kept
@@ -684,7 +713,8 @@ def infer_dimensions(doc: PcfDocument,
     box = geometry.bounding_box(pts)
     diag = geometry.dist(box[0], box[1]) if box else 1.0
     min_span = diag * _MIN_DIM_FRACTION
-    off_tol = max(diag * 0.002, geometry.model_tolerance(doc))
+    tol = geometry.model_tolerance(doc)
+    off_tol = max(diag * 0.002, tol)
 
     dims: list[Dimension] = []
     seen: set[str] = set()
@@ -802,12 +832,41 @@ def infer_dimensions(doc: PcfDocument,
             lmk_group[id(lm)] = gid
         return gid
 
+    # 变径端地标只在变径本体所在直线上入链：同心变径两端面同轴，弦向即
+    # 主管轴；弯头拐角旁 9mm 的变径端按 off_tol 会落进拐角另一臂的腿
+    # （垂距 2.7mm < off_tol 16mm），在那条腿上多配出一条投影假档
+    # （DWC-35063 两条 ELL CENTER→RED LG：8.76 横档 vs 9.16 真档）。
+    # 非平行腿不认同心变径端。
+    red_axis: dict[int, tuple[bool, Vec3]] = {}
+    for comp in comps:
+        if classify(comp.type, comp.skey) != "REDUCER":
+            continue
+        ends = _reducer_ends(comp)
+        if len(ends) < 2:
+            continue
+        big, small = ends[0][0], ends[1][0]
+        delta = geometry.sub(big, small)
+        if geometry.length(delta) <= _COINCIDENT_EPS:
+            continue
+        chord = geometry.normalize(delta)
+        ecc = reducer_is_eccentric(comp.type, comp.skey)
+        for end in (big, small):
+            for lm in landmarks:
+                if lm.name in _REDUCER_LANDMARK_NAMES \
+                        and geometry.dist(lm.point, end) <= tol * 4:
+                    red_axis[id(lm)] = (ecc, chord)
+
     for leg in legs:
         on_leg = []
         for lm in landmarks:
             t, off = _off_line(leg, lm.point)
-            if off <= off_tol:
-                on_leg.append((t, lm))
+            if off > off_tol:
+                continue
+            info = red_axis.get(id(lm))
+            if info is not None and not info[0] \
+                    and abs(geometry.dot(leg.unit, info[1])) < 0.9999:
+                continue
+            on_leg.append((t, lm))
         if len(on_leg) < 2:
             continue
         on_leg.sort(key=lambda item: item[0])
@@ -883,63 +942,92 @@ def infer_dimensions(doc: PcfDocument,
                         landmark_from=lm1.name, landmark_to=lm2.name,
                     ))
 
-    dims.extend(_reducer_body_dimensions(comps, legs, dims, off_tol))
+    dims.extend(_reducer_body_dimensions(
+        comps, legs, dims, off_tol, geometry.model_tolerance(doc)))
     dims.extend(_overall_dimensions(comps, landmarks, dims, off_tol, min_span))
     return dims
 
 
 def _reducer_body_dimensions(comps: list[Component], legs: list[_Leg],
                              dims: list[Dimension],
-                             off_tol: float) -> list[Dimension]:
-    """Axial face-to-face length of eccentric reducers the chain walk skips.
+                             off_tol: float, tol: float) -> list[Dimension]:
+    """Face-to-face body length of reducers the chain walk did not dimension.
 
     用户定稿：变径体长是链上的一档——链走到变径处分档、标注保持连续。
-    同心变径两端在同一条 leg 上，链配出 RED LG→RED SM 链档，与本函数的
-    端点重合、id 相同，被 seen 去重，这里自然跳过。偏心变径（用户定稿
-    2026-12：跟 ISOGEN 惯例锚小端轴线、轴向值）链上成对跳过（ecc_ends），
-    由本函数兜底；另有 RED LG 被近旁 rank-0 中心按 min_span 规则顶替的
-    变径（2105-WT-32054，RED LG 距 BRANCH CL 142mm < min_span 340mm，
-    链把小端直接配到支管中心线）。
+    同心变径两端在同一条 leg 上，链配出 RED LG→RED SM 链档，这里按端点
+    近邻去重自然跳过；链走查整腿跳过（腿材料区间 < min_span）或没有 leg
+    （短接管不足 off_tol 不成 leg）时由本函数兜底，体长档不缺席。
+    偏心变径（用户定稿 2026-12：跟 ISOGEN 惯例锚小端轴线、轴向值）链上
+    成对跳过（ecc_ends），同样由本函数兜底。
+
+    对侧边界件副本（CONTINUATION / MATERIAL-LIST EXCLUDE，画虚线示意）
+    不计尺寸，跳过。
 
     The dimension is **axial**: from the small face to the large face
     *projected onto the small end's axis*, the number a fitter measures. The
-    diagonal between the faces is neither. The run direction comes from a leg
-    through either end that is not the reducer's own chord -- the adjacent
-    pipe axis, never the slanted line the eccentric offset would draw.
+    diagonal between the faces is neither. For an eccentric reducer the run
+    direction comes from a leg through either end that is not the reducer's
+    own chord -- the adjacent pipe axis, never the slanted line the
+    eccentric offset would draw; a concentric reducer's faces are coaxial,
+    so the chord itself is the axis.
 
-    No ``min_span`` floor: a reducer body is short by nature and would fail
-    it on any sheet of a decent size. The renderer still declines to draw a
-    callout it has no room for, and says so.
+    No ``off_tol`` / ``min_span`` floor: a reducer body is short by nature
+    (50~130mm) and would fail them on any sheet of a decent size. Only a
+    degenerate (near-zero) chord or axial projection is skipped. The
+    renderer still declines to draw a callout it has no room for, and says so.
     """
     out: list[Dimension] = []
     seen = {d.id for d in dims}
+    near_eps = max(tol * 4, _COINCIDENT_EPS)
+
+    def already_dimensioned(small: Vec3, big: Vec3) -> bool:
+        """链档已量过这两端面（端点取腿上垂足，与原始端面有微差，按近邻判）。"""
+        for d in dims + out:
+            a, b = d.p_from, d.p_to
+            if ((geometry.dist(a, small) <= near_eps
+                 and geometry.dist(b, big) <= near_eps)
+                    or (geometry.dist(a, big) <= near_eps
+                        and geometry.dist(b, small) <= near_eps)):
+                return True
+        return False
+
     for comp in comps:
         if classify(comp.type, comp.skey) != "REDUCER":
+            continue
+        if comp.is_continuation_copy() or comp.material_excluded():
             continue
         ends = _reducer_ends(comp)
         if len(ends) < 2:
             continue
         big, small = ends[0][0], ends[1][0]
         delta = geometry.sub(big, small)
-        if geometry.length(delta) <= off_tol:
+        if geometry.length(delta) <= near_eps:
             continue
         chord = geometry.normalize(delta)
-        # 轴向取邻接管段：小端优先（ISOGEN 锚小端轴），无则取大端（客侧副
-        # 本变径小端悬空，而两侧中心线平行，大端管段同样给出主管轴）；大
-        # 偏心两腿至少一端有管。绝不沿斜弦标注：那不是同轴尺寸。
-        axis = chord
-        for want in (small, big):
-            hit = next((leg.unit for leg in legs
-                        if _off_line(leg, want)[1] <= off_tol
-                        and abs(geometry.dot(leg.unit, chord)) < 0.9999),
-                       None)
-            if hit is not None:
-                axis = hit
-                break
+        eccentric = reducer_is_eccentric(comp.type, comp.skey)
+        if eccentric:
+            # 轴向取邻接管段：小端优先（ISOGEN 锚小端轴），无则取大端（客侧
+            # 副本变径小端悬空，而两侧中心线平行，大端管段同样给出主管轴）；
+            # 大偏心两腿至少一端有管。绝不沿斜弦标注：那不是同轴尺寸。
+            axis = chord
+            for want in (small, big):
+                hit = next((leg.unit for leg in legs
+                            if _off_line(leg, want)[1] <= off_tol
+                            and abs(geometry.dot(leg.unit, chord)) < 0.9999),
+                           None)
+                if hit is not None:
+                    axis = hit
+                    break
+        else:
+            # 同心变径两端面同轴，弦向即轴向（不能找垂向邻管 leg：斜管上的
+            # 同心变径会误取横穿 leg，投出错误的横向尺寸）。
+            axis = chord
         axial = geometry.dot(delta, axis)
-        if abs(axial) <= off_tol:
+        if abs(axial) <= near_eps:
             continue
         far = geometry.add(small, geometry.scale(axis, axial))
+        if already_dimensioned(small, far):
+            continue
         dim_id = _dim_id(small, far)
         if dim_id in seen:
             continue
@@ -947,7 +1035,7 @@ def _reducer_body_dimensions(comps: list[Component], legs: list[_Leg],
         out.append(Dimension(
             id=dim_id, kind="auto", p_from=small, p_to=far,
             landmark_from="RED SM", landmark_to="RED LG",
-            coaxial=True,
+            coaxial=eccentric,
         ))
     return out
 

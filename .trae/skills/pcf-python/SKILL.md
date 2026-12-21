@@ -122,6 +122,7 @@ PATH="$HOME/upx:$PATH" py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 ### 尺寸
 - outside 短跨文本按链上实际自由端站端：a 自由站 near、b 自由站 far、两端被接站 mid 中点外侧引线；换位走 _chain_text_alt；文本位置不进偏移侧评分
 - **长仪表件本体长度进标注链**：直通仪表两头 landmark（"INSTR"、**RANK_CENTRE**）链相邻配对出本体档；rank 必须压过法兰面（否则 4.5mm 端接被吞配出跨本体大档）；add() rank 替换连 point 一起换；角式拐点件/cont_copy 副本不标
+- **变径体长入链（定稿 2026-12-21「同心变径体长直接加入原尺寸链，与普通管段档无区别」）**：_thin_by_rank 不让近旁 rank-0 中心顶替/吞并 RED LG/RED SM（dt≤1e-3 同点投影不另起档）；`_collect_landmarks.add()` 对 tol*4 内**不同点**的变径端与其它地标两端都留（同点才归并，DWC-35063 RED LG 距 ELL CENTER 9.2mm 曾被 rank-0 中心吞并）；变径端只入与弦向平行的腿（否则拐角另一臂以 off_tol 垂距算出假投影档）；链整腿跳过（腿区间<1%对角线）或短管不足 off_tol 不成 leg 时，`_reducer_body_dimensions` 兜底出 RED SM→RED LG 档（无 off_tol/min_span 下限，仅去退化+端点近邻去重；同心轴向取弦向，偏心仍锚小端取邻管轴且 coaxial=True，同心兜底 coaxial=False）；CONTINUATION / MATERIAL-LIST EXCLUDE 幻影副本不标
 - 尺寸线沿投影世界轴；≥4 箭头长才双箭头内置；offset leg 的 spanned 按页空间判定；兜底尺寸按连通组独立跑；垫片只存于法兰连接侧（结构证据优先 rank 表判焊端）
 - **斜管段整段一盒**：共线 off-axis 档组（≥2 档）整段画一个正投影盒（段端点=组内世界端点沿链方向投影取极值，**不能用 members[0]/[-1]**——变径档被重排到组首）；单档组维持分解盒；分解盒只画标注路径用到的边（2 轴 2 条/3 轴 3 条）
 - **尺寸端点贴管短路 `_LANDMARK_SNAP_MM=10`**：贴管 landmark 与最近注册点差半径量级建模口径差（≤10mm 世界距）时直接 return 注册点页面位（σ 会把小差放大甩歪尺寸线）；页面 mm 派生点世界差 ≥100mm 不误短路。**合法非轴族尺寸口径（过滤勿误杀）**：120°=45° 斜管对角真实弦向投影；39.8°/36.1°=偏心变径两端中心 z 差真实几何；42° 微线=符号轮廓边
