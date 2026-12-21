@@ -129,7 +129,7 @@ PATH="$HOME/upx:$PATH" py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 - 斜管分解盒引导边楔形罚分：`_fitting_avoid_dirs` 收集贴端组件的 avoid 腿方向 → `_wedge_penalty`（_AVOID_PENALTY=1000）罚 (-管腿, avoid 腿) 小夹角扇形 ±10° 楔（点积对齐会漏罚）；罚分叠加不打乱 tie-break
 - OBB 判穿 SAT 三轴=OBB 两轴+**线段法向**（draw_geom._seg_hits_obb）
 - 接图点入标注链补桩：`infer_dimensions(doc, extra_ends=…)` 把本页接续点按 LINE END/RANK_END 注入 landmark（分页接缝两侧段落有档）；WELD 本身不产地标
-- **总长档跳过口径**：`_group_is_dimensioned` 端点比对 round(3) 归一（吸收 1μm 投影噪声）；**整段盒在即不标同跨度总长档**（`_in_box_span` 两端 fit_tol=2×model_tolerance 容差配对——须几何容差，round(3) 键相等会因多来源 0.0005mm 差失配；判定禁过 canon 端面别名圈）
+- **总长档跳过口径**：`_group_is_dimensioned` 端点按 `_ENDPOINT_MATCH_TOL=0.1mm` 容差点到点配对（不用 round(3) 精确集合：链档端点是 leg 垂足，与地标差可到 ~0.01mm——2105-PL-12151 第一页分页切管后 ELL CENTER 垂足差 0.0105mm 失配→多出 overall FLG FACE→LINE END 6225 档，斜管整段盒并组后把盒端点从弯头拉到管口）；**整段盒在即不标同跨度总长档**（`_in_box_span` 两端 fit_tol=2×model_tolerance 容差配对——须几何容差，round(3) 键相等会因多来源 0.0005mm 差失配；判定禁过 canon 端面别名圈）
 - 斜向档（线方向非轴族）延伸线取**与被测方向最垂直的轴测轴**±两侧（Z→X→Y 固定序、|cross| 择优、判平带 _ISO_CROSS_TIE_BAND=1e-3）——同法兰杠横杠规则，勿用纸面垂直（等轴测非保角，纸面垂直与法兰杠差 ~8.8°）
 - **尺寸线统一 raw 方向归线**：`_plan_best_dim` coaxial trim 无条件归线——a 保持 snap 位、b 沿两端 raw 投影连线方向重投影（raw 无布局位移=理想方向）；链组先画者定链线、后画者 |cos|>0.99 归线传播；**加符号吸附门**：raw 自身贴轴（|cos|>0.999）照旧归线；snap a→b 已精确贴轴（符号刻意吸附签名）跳过归线尊重纸面位
 - **_span_axes 链式符号压缩门**：placed 页距 <1.5mm 被压符号拒标时追加 raw 投影救援，仅限腿端精确注册或距注册点 ≤_LANDMARK_SNAP_MM(10)，且**全灭前置**（placed 有任一可画轴就照旧返回，防已画单轴档升双轴改走分解盒）；三情形：腿端精确注册/短路半径内/真插值（>10 永不救）

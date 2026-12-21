@@ -1105,21 +1105,34 @@ def _overall_dimensions(comps: list[Component], landmarks: list[_Landmark],
     return out
 
 
+# 链档端点（leg 垂足）与地标原始点的最大允许配对差（mm）：垂足投影在小角
+# 度腿轴上的偏移可到 ~0.01mm（2105-PL-12151 第一页分页切管后 ELL CENTER
+# 垂足差 0.0105mm，round(3)=0.001mm 失配 → 多出 overall 档、被斜管整段盒
+# 并组把盒端点从弯头拉到管口）。真实不同地标间距远大于此值。
+_ENDPOINT_MATCH_TOL = 0.1
+
+
 def _group_is_dimensioned(dims: list[Dimension],
                           mine: list[_Landmark]) -> bool:
     """True when some dimension already runs between two of these landmarks.
 
-    端点比对按 round(3)（1μm）归一：链档端点是 leg 垂足重投影点，与地标
-    原始坐标带 ~1e-5mm 浮点噪声，精确集合匹配在噪声侧永不命中——同构的
-    K2a（端点恰好精确）跳过总长档、K6（端点带噪声）多出与链档物理重复
-    的 overall 总长（用户定稿 2026-12-18：两图口径必须一致，都不标）。
-    round(3) 只吸收投影噪声，真实不同位置的端点（μm 级以上差异）不受
-    影响。"""
-    pts = {tuple(round(v, 3) for v in lm.point) for lm in mine}
-    return any(
-        tuple(round(v, 3) for v in d.p_from) in pts
-        and tuple(round(v, 3) for v in d.p_to) in pts
-        for d in dims)
+    端点按小容差（_ENDPOINT_MATCH_TOL）点到点配对，不用 round(3) 精确集合：
+    链档端点是 leg 垂足重投影点，与地标原始坐标可差 ~0.01mm（超出 1μm），
+    精确匹配失配会触发与链档物理重复的 overall 总长档（用户定稿
+    2026-12-18：同构两图口径必须一致，都不标）。"""
+    tol = _ENDPOINT_MATCH_TOL
+    for d in dims:
+        hit_from = hit_to = False
+        for lm in mine:
+            if (not hit_from and all(abs(d.p_from[i] - lm.point[i]) <= tol
+                                     for i in range(3))):
+                hit_from = True
+            if (not hit_to and all(abs(d.p_to[i] - lm.point[i]) <= tol
+                                   for i in range(3))):
+                hit_to = True
+        if hit_from and hit_to:
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------
