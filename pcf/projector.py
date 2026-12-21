@@ -796,25 +796,56 @@ def _co_point_graph(nodes: list[Vec3]) -> tuple[dict[Vec3, list[Vec3]],
     return adj, rep
 
 
+# 直通件本体：两端 END-POINT 即轴向直线。叠画掰开（_apply_view_skew）里
+# 立管列可能整段由三通/变径/阀/仪表叠焊而成、一根 PIPE 都没有（2105-VT-11655
+# 三通叠成 A 型立管），只认 PIPE+弯头腿会让这类立管列不出现在 riser_x 里，
+# 贴着它的 45° 斜支管挤在一竖线上却检测不到叠画、不掰开。
+_INLINE_BODY_CLASSES = ("TEE", "REDUCER", "VALVE", "INSTRUMENT", "FILTER",
+                        "FLANGE", "COUPLING", "GASKET")
+
+
 def _straight_runs(comps: list[tuple[Component, str]]) -> list[tuple[Vec3, Vec3]]:
     """The straight pipe centrelines the sheet draws, in world coordinates.
 
-    Pipe bodies plus each leg of an elbow -- the elbow's end-to-end chord is
-    deliberately excluded, since on a 90 it is a plan diagonal that is never
-    drawn (the symbol turns at the corner).
+    Pipe bodies, straight inline fitting bodies (tee run / reducer / valve /
+    instrument / ...) plus each leg of an elbow / angle valve / multi-port
+    body -- an elbow's or angle body's end-to-end chord is deliberately
+    excluded, since on a 90 it is a plan diagonal that is never drawn (the
+    symbol turns at the corner).  Multi-port bodies' extra ports / branch
+    points are kept as centre-to-port legs so a flat 45° branch leg projects
+    vertical and collides with a riser can be sheared too (2105-VT-11655).
     """
     runs: list[tuple[Vec3, Vec3]] = []
     for comp, _ref in comps:
         cls = classify(comp.type, comp.skey)
         eps = [p.xyz for p in comp.end_points]
-        if len(eps) < 2:
+        corner = comp.centre_points[0].xyz if comp.centre_points else None
+        if cls == "ELBOW":
+            if corner is not None and len(eps) >= 2:
+                runs.append((eps[0], corner))
+                runs.append((corner, eps[1]))
             continue
-        if cls == "PIPE":
+        if cls != "PIPE" and cls not in _INLINE_BODY_CLASSES:
+            continue
+        # 角式阀/弯角仪表（VALVE-ANGLE / INSTRUMENT-ANGLE）两端点是 90°
+        # 拐角两端口，按拐角中心拆两条腿；两端直接连弦是对角线不是管轴。
+        if "ANGLE" in comp.type.upper():
+            if corner is not None and len(eps) >= 2:
+                runs.append((corner, eps[0]))
+                runs.append((corner, eps[1]))
+            continue
+        if len(eps) >= 2:
             runs.append((eps[0], eps[1]))
-        elif cls == "ELBOW" and comp.centre_points:
-            corner = comp.centre_points[0].xyz
-            runs.append((eps[0], corner))
-            runs.append((corner, eps[1]))
+        elif len(eps) == 1 and corner is not None:
+            runs.append((corner, eps[0]))
+        # 三通/四通阀/三通仪表等：中心到各支腿端点（BRANCH1/2-POINT 与
+        # 第 3 个起的额外 END-POINT）也是可叠画的直腿，纳入 verticals 候选。
+        if corner is not None:
+            branch_pts = ([p.xyz for p in comp.branch1_points]
+                          + [p.xyz for p in comp.branch2_points] + eps[2:])
+            for q in branch_pts:
+                if q != corner:
+                    runs.append((corner, q))
     return runs
 
 
