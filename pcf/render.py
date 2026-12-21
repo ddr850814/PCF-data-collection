@@ -1050,7 +1050,7 @@ def _measure_chain(doc: PcfDocument, comps: list[tuple[Component, str]],
     proj = Projector(options)
     # 45° 平面管前置 shear（须在链式布局前：方向/deltas 以含 shear 投影
     # 为基准；与页遍同条件保证 preset 复用一致）
-    _apply_view_skew(proj, comps, options)
+    _apply_view_skew(proj, comps, options, doc)
     info: dict = {}
     chain = _chain_layout(proj, doc, comps, draw_region, fit=False, collect=info)
     if chain is None or not chain[0]:
@@ -1183,7 +1183,7 @@ def _render_pdf_nts(doc: PcfDocument, options: RenderOptions, backend, pdf,
     proj0 = Projector(options)   # 与测量遍同参投影（raw 基准一致）
     # 与测量遍同参 shear（同 comps 全集判定）：内部切点 delta 的 base 取
     # proj0.raw，不带 shear 会与链内基准错位；页遍 skew 也以此为准下发。
-    _apply_view_skew(proj0, comps, options)
+    _apply_view_skew(proj0, comps, options, doc)
 
     def pos_of(w: Vec3, pipe_idx: int) -> Vec2:
         """世界点 w（在 pipe_idx 轴上）的打包图面位：直查位表，否则轴向插值。"""
@@ -1528,7 +1528,7 @@ def _render_document(
                 # 表变更：派生点插值缓存随之失效
                 projector._skew_shift_cache = {}
         else:
-            _apply_view_skew(projector, comps, options)
+            _apply_view_skew(projector, comps, options, doc)
     chain = None
     floored = False
     chain_on = False
@@ -1621,7 +1621,7 @@ def _render_document(
     # 全图轴恒正），位移注入后重 fit。
     skew_deg = max(0.0, min(20.0, options.skew_deg))
     if not chain_on and skew_deg:
-        _apply_view_skew(projector, comps, options)
+        _apply_view_skew(projector, comps, options, doc)
         projector.fit(all_points, draw_region)
 
     draw_centre = (draw_region[0] + draw_region[2] / 2,

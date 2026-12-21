@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 
 from . import geometry
 from .draw_geom import Vec2, Vec3
-from .model import Component
+from .model import Component, PcfDocument
 from .skeys import classify
 
 if TYPE_CHECKING:
@@ -565,7 +565,8 @@ _SKEW_AXIS_TOL = 0.05
 
 def _apply_view_skew(projector: "Projector",
                      comps: list[tuple[Component, str]],
-                     options: RenderOptions) -> None:
+                     options: RenderOptions,
+                     doc: "PcfDocument | None" = None) -> None:
     """叠画 45° 平面管的局部掰开（用户定稿 2026-12-16「局部 shear」）。
 
     旧全局 set_skew 把整个投影矩阵斜切（全图 X 轴 30°→32.7°、Y 轴
@@ -662,18 +663,69 @@ def _apply_view_skew(projector: "Projector",
     # 与竖直族独立：主轴方向须落在 30°/150° 轴线上；支腿投影须与主轴
     # 共线；3D 真直通（方向平行）不掰。
     _AXIS_DIRS = ((_COS30, 0.5), (_COS30, -0.5))
+    from .symbols_draw import _skey_draws_nothing
+    tol = geometry.model_tolerance(doc) if doc is not None else 1.0
+
+    def _olet_host_axis(centre: Vec3) -> tuple[Vec3, Vec3] | None:
+        """支管台所坐母管的轴向（从同图端点贴合的直段取，口径同
+        _olet_header_points）：OLET 记录自身只有 CENTRE/BRANCH 点、
+        没有母管 END-POINT。"""
+        best: tuple[float, Vec3, Vec3] | None = None
+        for other, _r in comps:
+            if other is comp:
+                continue
+            oe = [p.xyz for p in other.end_points]
+            if len(oe) < 2:
+                continue
+            a, b = oe[0], oe[-1]
+            axis = geometry.sub(b, a)
+            length = geometry.length(axis)
+            if length <= 1e-9:
+                continue
+            t = geometry.dot(geometry.sub(centre, a), axis) / (length * length)
+            if not (-0.01 <= t <= 1.01):
+                continue
+            foot = tuple(a[i] + t * axis[i] for i in range(3))
+            d = geometry.dist(centre, foot)
+            if d <= tol * 4 and (best is None or d < best[0]):
+                best = (d, a, b)
+        return (best[1], best[2]) if best else None
+
     branch_events: list[tuple[Vec3, Vec3, Vec2, Vec2]] = []
     for comp, _ref in comps:
         cls = classify(comp.type, comp.skey)
-        if cls != "TEE" and cls not in _INLINE_BODY_CLASSES:
-            continue
-        if "ANGLE" in comp.type.upper():
-            continue
         eps = [p.xyz for p in comp.end_points]
-        if len(eps) < 2 or not comp.centre_points:
+        if _skey_draws_nothing(comp.skey):
             continue
-        corner = comp.centre_points[0].xyz
-        main_a, main_b = eps[0], eps[1]
+        if cls == "OLET":
+            # 支管台：CENTRE（母管上）→ 各 BRANCH（支腿端）与三通支腿同规则
+            # 纳入轴族叠画检查（空符号挂点 TESO 不画，跳过）。
+            corner = (comp.centre_points[0].xyz if comp.centre_points
+                      else (eps[0] if eps else None))
+            branch_pts = _branch_leg_points(comp, eps)
+            if not branch_pts and len(eps) > 1:
+                branch_pts = [eps[1]]
+            if corner is None or not branch_pts:
+                continue
+            host = _olet_host_axis(corner)
+            if host is None and len(eps) >= 2:
+                host = (eps[0], eps[1])
+            if host is None:
+                continue
+            main_a, main_b = host
+        else:
+            # 任意带 BRANCH1/2（或额外端口）的元件都纳入支腿检查，不再限
+            # TEE/直通件白名单（用户 2026-12-21「不只支管台，branch 都需要」）；
+            # 弯曲件无单一主轴，跳过。
+            if cls == "ELBOW" or "ANGLE" in comp.type.upper():
+                continue
+            if len(eps) < 2 or not comp.centre_points:
+                continue
+            branch_pts = _branch_leg_points(comp, eps)
+            if not branch_pts:
+                continue
+            corner = comp.centre_points[0].xyz
+            main_a, main_b = eps[0], eps[1]
         pa, pb = _base_raw(main_a), _base_raw(main_b)
         mdx, mdy = pb[0] - pa[0], pb[1] - pa[1]
         mlen = math.hypot(mdx, mdy)
@@ -688,8 +740,6 @@ def _apply_view_skew(projector: "Projector",
         if l_main3 < 1e-9:
             continue
         pc = _base_raw(corner)
-        branch_pts = ([p.xyz for p in comp.branch1_points]
-                      + [p.xyz for p in comp.branch2_points] + eps[2:])
         seen_bp: set[Vec3] = set()
         for q in branch_pts:
             if q == corner or q in seen_bp:
@@ -1038,6 +1088,18 @@ _INLINE_BODY_CLASSES = ("TEE", "REDUCER", "VALVE", "INSTRUMENT", "FILTER",
                         "FLANGE", "COUPLING", "GASKET")
 
 
+def _branch_leg_points(comp: Component, eps: list[Vec3]) -> list[Vec3]:
+    """任意件的支腿端点：BRANCH1/2-POINT + 第 3 个起的额外 END-POINT；
+    无两端点件的 PORT-POINT（多口集合管 centre→port 星形画法）也算。"""
+    pts = ([p.xyz for p in comp.branch1_points]
+           + [p.xyz for p in comp.branch2_points])
+    if len(eps) >= 2:
+        pts += eps[2:]
+    else:
+        pts += [p.xyz for p in comp.port_points]
+    return pts
+
+
 def _straight_runs(comps: list[tuple[Component, str]]) -> list[tuple[Vec3, Vec3]]:
     """The straight pipe centrelines the sheet draws, in world coordinates.
 
@@ -1045,39 +1107,56 @@ def _straight_runs(comps: list[tuple[Component, str]]) -> list[tuple[Vec3, Vec3]
     instrument / ...) plus each leg of an elbow / angle valve / multi-port
     body -- an elbow's or angle body's end-to-end chord is deliberately
     excluded, since on a 90 it is a plan diagonal that is never drawn (the
-    symbol turns at the corner).  Multi-port bodies' extra ports / branch
-    points are kept as centre-to-port legs so a flat 45° branch leg projects
-    vertical and collides with a riser can be sheared too (2105-VT-11655).
+    symbol turns at the corner).  Every component's branch legs
+    (BRANCH1/2-POINT, extra END-POINTs, centre-to-PORT-POINT star) are kept so
+    a flat 45° branch leg projecting vertical and colliding with a riser can
+    be sheared too (2105-VT-11655); this is not limited to TEE/OLET classes.
     """
     runs: list[tuple[Vec3, Vec3]] = []
     for comp, _ref in comps:
         cls = classify(comp.type, comp.skey)
         eps = [p.xyz for p in comp.end_points]
         corner = comp.centre_points[0].xyz if comp.centre_points else None
+        if cls == "OLET":
+            # 支管台：母管上 CENTRE → 各支腿端 BRANCH 是可叠画的支腿轴线
+            # （兜底同 OLET 手绘分支：无 CENTRE 取 eps[0]，无 BRANCH 取 eps[1]）。
+            # 空符号挂点（TESO）不画，不纳入。
+            from .symbols_draw import _skey_draws_nothing
+            if _skey_draws_nothing(comp.skey):
+                continue
+            centre = corner if corner is not None else (eps[0] if eps else None)
+            branch_pts = _branch_leg_points(comp, eps)
+            if not branch_pts and len(eps) > 1:
+                branch_pts = [eps[1]]
+            if centre is not None:
+                for q in branch_pts:
+                    if q != centre:
+                        runs.append((centre, q))
+            continue
         if cls == "ELBOW":
             if corner is not None and len(eps) >= 2:
                 runs.append((eps[0], corner))
                 runs.append((corner, eps[1]))
+            if corner is not None:
+                for q in _branch_leg_points(comp, eps):
+                    if q != corner:
+                        runs.append((corner, q))
             continue
-        if cls != "PIPE" and cls not in _INLINE_BODY_CLASSES:
-            continue
-        # 角式阀/弯角仪表（VALVE-ANGLE / INSTRUMENT-ANGLE）两端点是 90°
-        # 拐角两端口，按拐角中心拆两条腿；两端直接连弦是对角线不是管轴。
-        if "ANGLE" in comp.type.upper():
-            if corner is not None and len(eps) >= 2:
-                runs.append((corner, eps[0]))
-                runs.append((corner, eps[1]))
-            continue
-        if len(eps) >= 2:
-            runs.append((eps[0], eps[1]))
-        elif len(eps) == 1 and corner is not None:
-            runs.append((corner, eps[0]))
-        # 三通/四通阀/三通仪表等：中心到各支腿端点（BRANCH1/2-POINT 与
-        # 第 3 个起的额外 END-POINT）也是可叠画的直腿，纳入 verticals 候选。
+        # 本体直段：PIPE + 直通件；角式件按拐角中心拆两腿（不连弦）。
+        if cls == "PIPE" or cls in _INLINE_BODY_CLASSES:
+            if "ANGLE" in comp.type.upper():
+                if corner is not None and len(eps) >= 2:
+                    runs.append((corner, eps[0]))
+                    runs.append((corner, eps[1]))
+            else:
+                if len(eps) >= 2:
+                    runs.append((eps[0], eps[1]))
+                elif len(eps) == 1 and corner is not None:
+                    runs.append((corner, eps[0]))
+        # 任意件的支腿（BRANCH1/2 与额外端口）统一入候选，不再限 TEE/直通件
+        # /OLET 白名单（用户 2026-12-21「不只支管台，branch 都需要」）。
         if corner is not None:
-            branch_pts = ([p.xyz for p in comp.branch1_points]
-                          + [p.xyz for p in comp.branch2_points] + eps[2:])
-            for q in branch_pts:
+            for q in _branch_leg_points(comp, eps):
                 if q != corner:
                     runs.append((corner, q))
     return runs
