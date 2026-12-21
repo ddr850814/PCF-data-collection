@@ -928,6 +928,11 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
     # 同源（距离拆分导出的客侧副本），旧版只计料不虚线造成边界段"虚线
     # 管+实线法兰"首尾不一致。
     cont_copy = comp.is_continuation_copy() or comp.material_excluded()
+    if cont_copy:
+        # 幻影/边界副本一律黑色（定稿 2026-12-21「幻影统一黑色」）：合并图
+        # 分色循环刚设的管线色在此覆盖掉，虚线笔画不传色=跟当前描色即黑
+        canvas.set_draw_color(0, 0, 0)
+        canvas.pdf.set_text_color(0, 0, 0)
     # 链式布局整图缩放：示意腿长同乘 schematic_scale（位置表已缩放）
     leg_mm = _SCHEMATIC_LEG_MM * getattr(proj, "schematic_scale", 1.0)
     # SW 端口承插标记任务收集：连接码 SW 的端口贴官方 SWF 库符号（延后
@@ -1753,10 +1758,10 @@ def _draw_flso_block(canvas: _Canvas, proj: Projector, at: Vec2, u_in: Vec2,
 # 本图已贴 SWF 承插标记的图面点：焊点路径与端口延后任务双入口去重——
 # 同一承插接缝只贴一枚（焊点路径在组件循环后先画占集，端口任务查集跳过）。
 # 全图配色（用户定稿 2026-12-17）：实际存在的符号笔画蓝、直管/弯头/三通
-# 实线笔画红，其余一律黑——单图幻影/虚线件（跨图副本）不传色=跟当前描
-# 色（单图当前=黑）。合并图分色循环内当前描色=管线色：边界副本虚线随
-# 之带线色（用户定稿 2026-12-19「保持现状」——虚线带线色可辨归属），
-# 循环外公共虚线（接图短管/邻图幻影/终点盒）画在恢复黑之后恒黑。
+# 实线笔画红，其余一律黑。幻影/虚线件（跨图边界副本、邻图幻影、接图短管）
+# 一律黑色（定稿 2026-12-21「幻影统一黑色」）：_draw_component 判
+# cont_copy 时先把描色覆盖成黑，合并图分色循环内也不再跟管线色；循环外
+# 公共虚线（接图短管/邻图幻影/终点盒）画在恢复黑之后恒黑。
 SYMBOL_COLOR = (0, 0, 255)
 RUN_COLOR = (255, 0, 0)
 

@@ -402,7 +402,14 @@ def render_preview_scene(pcf_path, north_axis=None, quadrant=None, paper=None,
         options.show_dimensions = False
         options.show_welds = False
         options.pipeline_colors = _pipeline_colors(doc)
-        options.continuations = []
+        # 系统图自身的 END-CONNECTION-PIPELINE 声明照常出 SEE ISO 标注
+        # （CWR.pcf 实锤：虚线三通等边界副本就是接图点）；单文件体系里
+        # 对侧不在集合 → 按未解析处理：只画文字块+坐标，不画邻图幻影
+        try:
+            sys_cont = build_continuation_map([(stem, doc)]).get(stem, [])
+        except Exception:
+            sys_cont = []
+        options.continuations = sys_cont
         options.neighbour_docs = {stem: doc}
         return render_scene(doc, options)
     options.continuations = cont_map.get(stem, [])
@@ -884,9 +891,16 @@ def _render_system_sheet(path: Path, doc, common: dict,
     from copy import deepcopy
 
     doc = _merged_subtract(deepcopy(doc))
-    # 系统图管线间几何共点衔接、无 END-CONNECTION 声明：直通语义下邻图
-    # 就是本文件自身（同合并图 neighbour_docs={stem: merged} 口径）
-    options = _prepare_options(path, common, [], {path.stem: doc})
+    # 系统图自身的 END-CONNECTION-PIPELINE 声明照常出 SEE ISO 标注（CWR.pcf
+    # 实锤：虚线三通等边界副本就是接图点）；对侧不在本文件体系 → 按未解析
+    # 处理：只画文字块+坐标，不画邻图幻影
+    try:
+        sys_cont = build_continuation_map([(path.stem, doc)]).get(path.stem, [])
+    except Exception:
+        sys_cont = []
+    # 系统图管线间几何共点衔接：直通语义下邻图就是本文件自身（同合并图
+    # neighbour_docs={stem: merged} 口径）
+    options = _prepare_options(path, common, sys_cont, {path.stem: doc})
     # 合并样式覆盖（与 render_merged_pdf 同一定稿，纸型不走出图设置）
     options.paper = "a1"
     options.show_dimensions = False
