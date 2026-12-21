@@ -89,17 +89,18 @@ class Projector:
         # set_skew(). 0.0 = pure isometric.
         self.skew = 0.0
         # 局部 shear（用户定稿 2026-12-16「局部掰开」取代全局 set_skew）：
-        # 世界点 → 相对 page x 位移（mm）。真与立管同竖直线叠画的反对角
-        # 斜链沿线获得线性位移场（接点端锚 0，链上管段/法兰/阀/仪表同角
-        # 倾斜对齐），其余点不动——轴投影恒 30/90/150，链式方向/尺寸/
-        # 接图经 raw 自动消费。
-        self.skew_shifts: dict[Vec3, float] = {}
+        # 世界点 → 页面二维位移（mm）。含 Z 竖直族（真与立管同竖直线叠画
+        # 的反对角斜链，页面 x 位移）与 X/Y 轴投影族（30°/150° 线上投影
+        # 共线的分支腿/斜链，沿页面法向位移）；接点端锚 0，链上管段/法兰/
+        # 阀/仪表同角倾斜对齐，其余点不动——轴投影恒 30/90/150，链式方向/
+        # 尺寸/接图经 raw 自动消费。
+        self.skew_shifts: dict[Vec3, Vec2] = {}
         # skew_shifts 插值回退：位移表只有连接/中心点，符号绘制与尺寸用
         # 的派生点（法兰配合面、承插锚点、分解盒角点、投影垂足等）常落表
         # 外，查表 miss 得 0 会让方向向量两端位移不等、符号/尺寸画歪。miss
         # 时按最近两表点投影插值继承（见 _skew_shift_for），惰性缓存，表重
         # 建时失效。
-        self._skew_shift_cache: dict[Vec3, float | None] = {}
+        self._skew_shift_cache: dict[Vec3, Vec2 | None] = {}
         # Page transform, set by fit():
         self.scale = 1.0
         self.offset = (0.0, 0.0)
@@ -139,9 +140,9 @@ class Projector:
     def raw(self, p: Vec3) -> Vec2:
         """Orient + warp a model point into unscaled iso page coordinates.
 
-        局部 shear 位移（skew_shifts，世界键）在投影后叠加到 page x——
+        局部 shear 位移（skew_shifts，世界键→页面二维位移）在投影后叠加——
         方向计算（apply_offset=False 的 _pdir/_sym_dir）与最终落位同享，
-        链式摆位据此把叠画 45° 段沿掰开方向摆。
+        链式摆位据此把叠画 45° 段/斜管支腿沿掰开方向摆。
         """
         shift = self._skew_shift_for(p)
         if self.warp is not None:
@@ -150,10 +151,10 @@ class Projector:
         e, n = _rotate_quadrant(e, n, self.quadrant)
         xy = self._project(e, n, p[2])
         if shift:
-            xy = (xy[0] + shift, xy[1])
+            xy = (xy[0] + shift[0], xy[1] + shift[1])
         return xy
 
-    def _skew_shift_for(self, p: Vec3) -> float | None:
+    def _skew_shift_for(self, p: Vec3) -> Vec2 | None:
         """Skew displacement for a world point, 2-nearest interpolation fallback.
 
         表内命中直接返回；miss（派生点：符号锚点、斜段分解盒角点、投影垂足
@@ -177,7 +178,7 @@ class Projector:
                 best_d, best_k = dd, k
             elif second_d is None or dd < second_d:
                 second_d, second_k = dd, k
-        out: float | None = None
+        out: Vec2 | None = None
         if best_k is not None:
             v1 = self.skew_shifts[best_k]
             out = v1
@@ -191,7 +192,8 @@ class Projector:
                            + (p[1] - best_k[1]) * seg[1]
                            + (p[2] - best_k[2]) * seg[2]) / denom
                     rel = max(0.0, min(1.0, rel))
-                    out = v1 + (v2 - v1) * rel
+                    out = (v1[0] + (v2[0] - v1[0]) * rel,
+                           v1[1] + (v2[1] - v1[1]) * rel)
         self._skew_shift_cache[p] = out
         return out
 
@@ -557,6 +559,8 @@ def _skew_rigid_spans(proj: Projector, segments: list[tuple[Vec3, Vec3]],
 _SKEW_FLAT_FRACTION = 0.05
 # A flat run drawn within ~8.5 degrees of vertical is reading as a riser.
 _SKEW_VERTICAL_TAN = 0.15
+# X/Y 轴投影族（页面 30°/150° 线）判定容差：方向夹角 sin ≤ 0.05（约 2.9°）。
+_SKEW_AXIS_TOL = 0.05
 
 
 def _apply_view_skew(projector: "Projector",
@@ -567,16 +571,24 @@ def _apply_view_skew(projector: "Projector",
     旧全局 set_skew 把整个投影矩阵斜切（全图 X 轴 30°→32.7°、Y 轴
     150°→152°——2105-DWC-31016 尺寸链歪实锤，且触发条件只看"有竖直
     平面管"不管是否真与立管同带）。局部版：只有**真与立管同竖直线
-    叠画**（页面 x 带 |dx|<3 投影单位）的反对角管获得**远端相对 page x
-    位移** k·Δ(e-n)/2·cos30（叠画端=接点原位不动，邻段零污染），其余
-    全图点纯等轴测——链式方向（_pdir/_sym_dir）、尺寸、接图经 raw 自动
-    消费同一位移，45° 段沿掰开方向摆、轴管恒 30/90/150。测量遍与页遍
-    两遍同条件调用（skew_shifts 幂等重算）；SI-14011 类叠画同样消解。
+    叠画**（页面 x 带 |dx|<3 投影单位）的反对角管，以及**投影落在
+    30°/150° 轴线上并与主轴投影共线的多口件支腿**（例如 45° 斜管
+    上的三通支管，用户定稿 2026-12-21 增补 X/Y 方向族）才获得**远端
+    相对页面位移**（叠画端=接点原位不动，邻段零污染），其余全图点
+    纯等轴测——链式方向（_pdir/_sym_dir）、尺寸、接图经 raw 自动消费
+    同一位移，轴管恒 30/90/150。测量遍与页遍两遍同条件调用（每次从
+    空表重建，幂等）；SI-14011 类叠画同样消解。
     """
     skew_deg = max(0.0, min(20.0, options.skew_deg))
     if not skew_deg:
         return
+    # 两遍调用（测量遍/页遍）从空表重建，避免带着上次位移重复累加。
+    projector.skew_shifts.clear()
+    projector._skew_shift_cache = {}
     k = math.tan(math.radians(skew_deg)) / math.sqrt(3.0)
+    # 综合方向族位移的斜率比：与旧竖直族一致（t = tan(skew)/2，
+    # 视觉倾斜角 about 5°）；沿轴线的页面投影长度 × t → 法向位移。
+    t_axis = math.tan(math.radians(skew_deg)) / 2.0
     runs = _straight_runs(comps)
     verticals: list[tuple[Vec3, Vec3, float]] = []   # (a, b, 页面 x)
     riser_x: list[float] = []
@@ -593,8 +605,6 @@ def _apply_view_skew(projector: "Projector",
         if abs(dy) > 1e-9 and abs(dx) <= _SKEW_VERTICAL_TAN * abs(dy):
             # 竖直平面管（45° 反对角）：投影 x 恒定，取任一端
             verticals.append((a, b, pa[0]))
-    if not verticals or not riser_x:
-        return
     _COS30 = math.sqrt(3.0) / 2.0
     # riser 端点世界集：判定叠画段的哪端是接点（与 riser 端共点→不动，
     # 另一端获得位移）
@@ -645,15 +655,71 @@ def _apply_view_skew(projector: "Projector",
         if a_is_joint and b_is_joint:
             continue        # 两端都是立管接点（之字形对角串）：整体不动
         collided.append((a, b, a_is_joint, b_is_joint))
-    if not collided:
+
+    # X/Y 轴投影族（页面 30°/150° 线）：多口件（三通/四通阀/三通仪表…）
+    # 的支腿与主轴投影共线叠画时（如 45° 斜管上的三通，主管与支管在
+    # 默认等轴测下都投影到 30° 线），把支腿一侧沿页面法向掰开。
+    # 与竖直族独立：主轴方向须落在 30°/150° 轴线上；支腿投影须与主轴
+    # 共线；3D 真直通（方向平行）不掰。
+    _AXIS_DIRS = ((_COS30, 0.5), (_COS30, -0.5))
+    branch_events: list[tuple[Vec3, Vec3, Vec2, Vec2]] = []
+    for comp, _ref in comps:
+        cls = classify(comp.type, comp.skey)
+        if cls != "TEE" and cls not in _INLINE_BODY_CLASSES:
+            continue
+        if "ANGLE" in comp.type.upper():
+            continue
+        eps = [p.xyz for p in comp.end_points]
+        if len(eps) < 2 or not comp.centre_points:
+            continue
+        corner = comp.centre_points[0].xyz
+        main_a, main_b = eps[0], eps[1]
+        pa, pb = _base_raw(main_a), _base_raw(main_b)
+        mdx, mdy = pb[0] - pa[0], pb[1] - pa[1]
+        mlen = math.hypot(mdx, mdy)
+        if mlen < 1e-9:
+            continue
+        u_line = (mdx / mlen, mdy / mlen)
+        if min(abs(u_line[0] * ax[1] - u_line[1] * ax[0])
+               for ax in _AXIS_DIRS) > _SKEW_AXIS_TOL:
+            continue
+        d_main3 = geometry.sub(main_b, main_a)
+        l_main3 = geometry.length(d_main3)
+        if l_main3 < 1e-9:
+            continue
+        pc = _base_raw(corner)
+        branch_pts = ([p.xyz for p in comp.branch1_points]
+                      + [p.xyz for p in comp.branch2_points] + eps[2:])
+        seen_bp: set[Vec3] = set()
+        for q in branch_pts:
+            if q == corner or q in seen_bp:
+                continue
+            seen_bp.add(q)
+            pq = _base_raw(q)
+            bdx, bdy = pq[0] - pc[0], pq[1] - pc[1]
+            blen = math.hypot(bdx, bdy)
+            if blen < 1e-9:
+                continue
+            ub = (bdx / blen, bdy / blen)
+            if abs(ub[0] * u_line[1] - ub[1] * u_line[0]) > _SKEW_AXIS_TOL:
+                continue
+            d_br3 = geometry.sub(q, corner)
+            l_br3 = geometry.length(d_br3)
+            if l_br3 < 1e-9:
+                continue
+            cos3 = abs(geometry.dot(d_main3, d_br3) / (l_main3 * l_br3))
+            if cos3 >= 0.999:
+                continue        # 3D 真直通，不算叠画
+            branch_events.append((corner, q, u_line,
+                                  (u_line[1], -u_line[0])))
+    if not collided and not branch_events:
         return
-    # 位移 = 锚点位移 + c·Δ(e−n)（c=k·cos30/2）：沿整条反对角斜链（短
-    # 管、弯头腿、法兰、阀门、仪表、斜三通支腿……凡沿该对角线的点）线
-    # 性累积，链上每个零件两端位移差与所在段长成正比——整条链同角倾
-    # 斜、零件对齐；接点（立管端）锚定 0 不动。旧法只登记 run 远端单
-    # 点：符号件端点查表 miss 得 0，链内各段被摆成 84.96/90/101.9/131.4
-    # 各画各的（2105-PL-31109 斜链错位实锤）。非对角线方向（斜三通主
-    # 管、分支）走常量差 0 继承上游，轴管仍抱纯等轴测。
+    # 位移 = 锚点位移 + c·Δ(e−n)（c=k·cos30/2）或轴族法向线性累积：
+    # 沿整条叠画斜链（短管、弯头腿、法兰、阀门、仪表、斜三通支腿……）
+    # 线性累积，链上每个零件两端位移差与所在段长成正比——整条链同角
+    # 倾斜、零件对齐；接点（立管/三通中心端）锚定 0 不动。旧法只登记
+    # run 远端单点：符号件端点查表 miss 得 0，链内各段被摆成各画各的
+    # （2105-PL-31109 斜链错位实锤）。非作用方向走常量差 0 继承上游。
     c = k * _COS30 / 2.0
     nodes: list[Vec3] = []
     for comp, _ref in comps:
@@ -697,6 +763,16 @@ def _apply_view_skew(projector: "Projector",
             if v not in adj[u]:
                 adj[u].append(v)
                 adj[v].append(u)
+
+    def _add_shift(world_pt: Vec3, vec: Vec2) -> None:
+        old = projector.skew_shifts.get(world_pt)
+        if old is None:
+            projector.skew_shifts[world_pt] = vec
+        else:
+            projector.skew_shifts[world_pt] = (old[0] + vec[0],
+                                               old[1] + vec[1])
+
+    # ---- 竖直 Z 族位移场（原有逻辑） ----
     field: dict[Vec3, float] = {}
     seen: set[Vec3] = set()
     for r0 in adj:
@@ -737,10 +813,59 @@ def _apply_view_skew(projector: "Projector",
                     if _is_diag_edge(u, v) else 0.0
                 field[v] = base + reg
                 stack.append(v)
-    for orig in nodes:
+    for orig in dict.fromkeys(nodes):
         s = field.get(rep[orig])
         if s is not None:
-            projector.skew_shifts[orig] = s
+            _add_shift(orig, (s, 0.0))
+
+    # ---- X/Y 轴族支腿位移场：以多口件中心为锚，沿支腿下游链传播 ----
+    # 位移增量 = t·(页面向量在主轴方向上的投影长度)·法向；只对投影与
+    # 主轴共线的边累积，偏折段常量偏移继承，保证支腿整链同角斜出、
+    # 主管一侧完全不动（中心节点不从 uptream 侧穿过）。
+    for corner, branch_pt, u_line, n_line in branch_events:
+        rc = rep.get(corner)
+        rp = rep.get(branch_pt)
+        if rc is None or rp is None or rc == rp:
+            continue
+        dc = _base_raw(branch_pt)
+        a0 = _base_raw(corner)
+        seed_len = (dc[0] - a0[0]) * u_line[0] \
+            + (dc[1] - a0[1]) * u_line[1]
+        local: dict[Vec3, Vec2] = {
+            rp: (t_axis * seed_len * n_line[0],
+                 t_axis * seed_len * n_line[1])}
+        stack = [rp]
+        while stack:
+            u = stack.pop()
+            basev = local[u]
+            ru = rep[u]
+            pu = _base_raw(ru)
+            for v in adj[u]:
+                if v == rc or v in local:
+                    continue
+                pv = _base_raw(rep[v])
+                dx, dy = pv[0] - pu[0], pv[1] - pu[1]
+                dlen = math.hypot(dx, dy)
+                if dlen > 1e-9 and abs(dx * u_line[1] - dy * u_line[0]) \
+                        <= _SKEW_AXIS_TOL * dlen:
+                    along = dx * u_line[0] + dy * u_line[1]
+                    reg = (t_axis * along * n_line[0],
+                           t_axis * along * n_line[1])
+                else:
+                    reg = (0.0, 0.0)
+                local[v] = (basev[0] + reg[0], basev[1] + reg[1])
+                stack.append(v)
+        for orig in dict.fromkeys(nodes):
+            v = local.get(rep[orig])
+            if v is not None:
+                _add_shift(orig, v)
+
+    # 全节点入表（未位移点显式记 0）：_skew_shift_for 对表外派生点按最近
+    # 表点插值继承，若主管等不动点不在表内，会被支管位移点的最近邻污染，
+    # 主管也跟着歪。
+    for orig in nodes:
+        if orig not in projector.skew_shifts:
+            projector.skew_shifts[orig] = (0.0, 0.0)
     # 表已重建：派生点插值缓存随之失效
     projector._skew_shift_cache = {}
 
