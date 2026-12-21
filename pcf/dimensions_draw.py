@@ -600,19 +600,27 @@ def _dim_chains(dims: list[Dimension], proj: Projector,
     链是 dims.py 的世界性质——同一 leg 上相邻 landmark 对，世界端点严格
     共线，原始投影（无 snap、无符号位移，含 warp）方向近平行。分组判据：
     端点键（round-3，经偏心别名归一——变径体长档端面与腿档垂足在
-    _ECC_ALIAS_MM 圈内合一）共享 + 原始投影方向近平行（|cos|>0.99）。
-    拐角折线链（15077 的 193→820→1180）跨方向共享端点，被近平行测试排
-    除、各自独立定线。组内先画成功的档定链线、后续成员直接继承（取代
-    chain_lines 的跨档注册/查询传递）；_plan_best_dim 内的护栏继续兜底
-    个别档 snap 位移过大（偏离链线 >8°）不归线的情形。
+    _ECC_ALIAS_MM 圈内合一）共享 + 3D 方向近平行 + 原始投影方向近平行
+    （|cos|>0.99）。3D 方向门不可省：等轴测把平面 45° 斜管与 Z 竖直
+    折到同一页面方向，BR4S-12007 的竖向档与平斜管档共享 ELL CENTER
+    被误并入 skew_members，单档盒被抑制且整段盒沿 Z 投影塌成单轴漏画，
+    斜管 708/708 分解盒消失。拐角折线链（15077 的 193→820→1180）跨
+    方向共享端点，被近平行测试排除、各自独立定线。组内先画成功的档定
+    链线、后续成员直接继承（取代 chain_lines 的跨档注册/查询传递）；
+    _plan_best_dim 内的护栏继续兜底个别档 snap 位移过大（偏离链线 >8°）
+    不归线的情形。
     """
     axes: list[Vec2 | None] = []
+    dirs3: list[Vec3 | None] = []
     keys: list[set[tuple]] = []
     for d in dims:
         ra = proj.page(d.p_from, apply_offset=False)
         rb = proj.page(d.p_to, apply_offset=False)
         u = _v2_norm(_v2_sub(rb, ra))
         axes.append(u if u != (0.0, 0.0) else None)
+        dv = tuple(t - f for f, t in zip(d.p_from, d.p_to))
+        dl = math.sqrt(sum(v * v for v in dv))
+        dirs3.append(tuple(v / dl for v in dv) if dl > 1e-9 else None)
         ks = set()
         for p in (d.p_from, d.p_to):
             k = tuple(round(v, 3) for v in p)
@@ -633,6 +641,10 @@ def _dim_chains(dims: list[Dimension], proj: Projector,
     for bucket in by_key.values():
         for i, j in zip(bucket, bucket[1:]):
             if axes[i] is None or axes[j] is None:
+                continue
+            if dirs3[i] is None or dirs3[j] is None:
+                continue
+            if abs(sum(a * b for a, b in zip(dirs3[i], dirs3[j]))) <= 0.99:
                 continue
             if abs(axes[i][0] * axes[j][0]
                    + axes[i][1] * axes[j][1]) > 0.99:

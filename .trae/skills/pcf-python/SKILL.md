@@ -125,6 +125,7 @@ PATH="$HOME/upx:$PATH" py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 - **变径体长入链（定稿 2026-12-21「同心变径体长直接加入原尺寸链，与普通管段档无区别」）**：_thin_by_rank 不让近旁 rank-0 中心顶替/吞并 RED LG/RED SM（dt≤1e-3 同点投影不另起档）；`_collect_landmarks.add()` 对 tol*4 内**不同点**的变径端与其它地标两端都留（同点才归并，DWC-35063 RED LG 距 ELL CENTER 9.2mm 曾被 rank-0 中心吞并）；变径端只入与弦向平行的腿（否则拐角另一臂以 off_tol 垂距算出假投影档）；链整腿跳过（腿区间<1%对角线）或短管不足 off_tol 不成 leg 时，`_reducer_body_dimensions` 兜底出 RED SM→RED LG 档（无 off_tol/min_span 下限，仅去退化+端点近邻去重；同心轴向取弦向，偏心仍锚小端取邻管轴且 coaxial=True，同心兜底 coaxial=False）；CONTINUATION / MATERIAL-LIST EXCLUDE 幻影副本不标
 - 尺寸线沿投影世界轴；≥4 箭头长才双箭头内置；offset leg 的 spanned 按页空间判定；兜底尺寸按连通组独立跑；垫片只存于法兰连接侧（结构证据优先 rank 表判焊端）
 - **斜管段整段一盒**：共线 off-axis 档组（≥2 档）整段画一个正投影盒（段端点=组内世界端点沿链方向投影取极值，**不能用 members[0]/[-1]**——变径档被重排到组首）；单档组维持分解盒；分解盒只画标注路径用到的边（2 轴 2 条/3 轴 3 条）
+- **_dim_chains 并行判定加 3D 方向门**（|cos3D|>0.99 与投影近平行同时满足才并组）：等轴测把平面 45° 斜管与 Z 折到同页面方向，只按投影组会把竖向档与平斜管档误并进 skew_members（成员盒被抑制、整段盒沿 Z 投影塌成单轴漏画，BR4S-12007 斜管 708/708 分解盒消失）；加门后斜管档独立画盒
 - **尺寸端点贴管短路 `_LANDMARK_SNAP_MM=10`**：贴管 landmark 与最近注册点差半径量级建模口径差（≤10mm 世界距）时直接 return 注册点页面位（σ 会把小差放大甩歪尺寸线）；页面 mm 派生点世界差 ≥100mm 不误短路。**合法非轴族尺寸口径（过滤勿误杀）**：120°=45° 斜管对角真实弦向投影；39.8°/36.1°=偏心变径两端中心 z 差真实几何；42° 微线=符号轮廓边
 - 斜管分解盒引导边楔形罚分：`_fitting_avoid_dirs` 收集贴端组件的 avoid 腿方向 → `_wedge_penalty`（_AVOID_PENALTY=1000）罚 (-管腿, avoid 腿) 小夹角扇形 ±10° 楔（点积对齐会漏罚）；罚分叠加不打乱 tie-break
 - OBB 判穿 SAT 三轴=OBB 两轴+**线段法向**（draw_geom._seg_hits_obb）
