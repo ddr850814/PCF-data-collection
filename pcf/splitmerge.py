@@ -664,6 +664,38 @@ def _renumber_code(existing: set[str], code: str) -> str:
         return f"{code}-{n}"
 
 
+# 合并要求五项单位声明全部一致：合并只是拼接组件、共用首份文件头段，
+# 没有任何换算——任一项不同都会让混入的数值按错误单位解释（mm/inch 差
+# 25.4 倍），必须在入口直接拦住
+_MERGE_UNIT_KEYS = (
+    "UNITS-BORE",
+    "UNITS-CO-ORDS",
+    "UNITS-BOLT-LENGTH",
+    "UNITS-BOLT-DIA",
+    "UNITS-WEIGHT",
+)
+
+# 同义单位写法归一（尾点、复数、英式拼写），归一后相同视为一致
+_UNIT_ALIASES = {
+    "INCHES": "INCH",
+    "MILLIMETRE": "MM",
+    "MILLIMETER": "MM",
+    "METRE": "M",
+    "METER": "M",
+}
+
+
+def _normalize_unit(value: str | None) -> str:
+    if value is None:
+        return ""
+    v = value.strip().upper().rstrip(".")
+    return _UNIT_ALIASES.get(v, v)
+
+
+def _units_of(doc: PcfDocument) -> dict[str, str]:
+    return {key: _normalize_unit(doc.header_get(key)) for key in _MERGE_UNIT_KEYS}
+
+
 def merge_documents(docs: list[PcfDocument]) -> MergeResult:
     """Merge documents: re-code colliding item codes, warn when parts do not touch."""
     if len(docs) < 2:
@@ -671,16 +703,19 @@ def merge_documents(docs: list[PcfDocument]) -> MergeResult:
 
     warnings: list[str] = []
 
-    base_units = docs[0].units_coords
+    base_units = _units_of(docs[0])
     for doc in docs[1:]:
-        if doc.units_coords != base_units:
+        units = _units_of(doc)
+        diffs = [
+            f"{key} {base_units[key] or '(缺省)'} vs {units[key] or '(缺省)'}"
+            for key in _MERGE_UNIT_KEYS if units[key] != base_units[key]
+        ]
+        if diffs:
             raise MergeError(
-                f"UNITS-CO-ORDS mismatch: {base_units} vs {doc.units_coords} "
-                f"({doc.source_path}); convert before merging"
-            )
-        if doc.units_bore != docs[0].units_bore:
-            warnings.append(
-                f"UNITS-BORE differs: {docs[0].units_bore} vs {doc.units_bore}"
+                f"单位声明不一致 ({doc.source_path or 'document'}): "
+                + "; ".join(diffs)
+                + "；合并要求 UNITS-BORE/UNITS-CO-ORDS/UNITS-BOLT-LENGTH/"
+                  "UNITS-BOLT-DIA/UNITS-WEIGHT 五项全部一致，请先统一单位再合并"
             )
 
     merged = _copy_document(docs[0])

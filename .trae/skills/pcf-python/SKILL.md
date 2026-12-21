@@ -28,9 +28,11 @@ PCF → 单线轴测图（ISO）渲染器：`pcf/` 渲染引擎 + ttkbootstrap G
 
 ## 打包 exe
 
-```powershell
-py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
+```bash
+PATH="$HOME/upx:$PATH" py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 ```
+
+> PATH 注入必须带上：裸跑命令会静默跳过 UPX（构建日志无 UPX 字样即漏了）
 
 - onefile → `dist/PCF收集器.exe`；symbols/ 目录、ttkbootstrap 全量已随 spec 打入；pymupdf/fitz 显式排除
 - 换 Python 环境必装全套：`py -3.x -m pip install ttkbootstrap openpyxl pillow fpdf2 pymupdf pyinstaller`（fpdf2 是 render.py 惰性导入，漏装则 exe 启动正常一出图即 ModuleNotFoundError）；镜像卡死换清华源
@@ -175,11 +177,12 @@ py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 - 编号 JSON：平铺 `{weld_key: 编号}`，文件名 `{stem}-焊点编号.json`，导出 utf-8/导入 utf-8-sig（容忍 BOM）；GUI 按路径分桶
 
 ### 合并出图
-- GUI 勾选 ≥2 个 PCF → render_merged_pdf：load→**deepcopy**→merge_documents（UNITS-CO-ORDS 不一致报错、料号冲突重编号、重建 MATERIALS 段）→ 合并图为唯一 sheet 建 cont_map → render_pdf；只出 PDF 不写 CSV/sidecar
+- GUI 勾选 ≥2 个 PCF → render_merged_pdf：load→**deepcopy**→merge_documents（**五项单位声明 UNITS-BORE/CO-ORDS/BOLT-LENGTH/BOLT-DIA/WEIGHT 全部一致才允许合并**，任一不同即 MergeError；同义写法归一后比较 MM. = MM 等；料号冲突重编号、重建 MATERIALS 段）→ 合并图为唯一 sheet 建 cont_map → render_pdf；只出 PDF 不写 CSV/sidecar
 - 合并后管线间对侧在本图按「管线直通」画实线连通、不出 SEE ISO 接图块；BOM 同料号并数量、焊点编号全系统连续；图名=首文件-次文件…合并（>3 截断加"等"）；焊点覆写表按 weld key 并集透传
+- 合并 PCF 头段按系统图格式收尾：SYSTEM-ISOMETRIC-REFERENCE <合并图名> → 缩进 `HIGHEST-WELD-NUMBER`（源文件自带则挪到此位，无则补 `1 1024`）→ 首条 PIPELINE-REFERENCE，HIGHEST 与 PIPELINE-REFERENCE 分开各占一行
 - 合并减法（A1 横向固定，不走出图设置）：show_dimensions/show_bom/show_welds=False；**不画管架与流向箭头**（文档级剔除→链式扫不到自然不撑）；剔双写 CONTINUATION/EXCLUDE 边界客侧副本（同 type+skey+连接点逐点容差重合且归属件在本图才剔）；管线配色 14 色按线着色
 - 合并预览：render_merged_scene（preview=True 多页场景）；_preview_path 置 None（无单一文件桶，改号禁用）
-- **系统图 PCF**：判定=is_system_pcf（文件头 `SYSTEM-ISOMETRIC-REFERENCE <图名>`）；预览/批量一律按合并样式（A1/减法/配色/直通 neighbour_docs={stem:doc}/只出 PDF）；GUI 清单加「[系统图]」后缀；系统图允许参与跨文件合并；减法必须 deepcopy 副本防写穿 render_set 缓存
+- **系统图 PCF**：判定=is_system_pcf（文件头 `SYSTEM-ISOMETRIC-REFERENCE <图名>`）；预览/批量一律按合并样式（A1/减法/配色/直通 neighbour_docs={stem:doc}/只出 PDF）；GUI 清单显示系统图图号（`_read_pipeline_reference` 优先取 SYSTEM-ISOMETRIC-REFERENCE 的名字，普通文件仍取首条 PIPELINE-REFERENCE）并加「[系统图]」后缀；系统图允许参与跨文件合并；减法必须 deepcopy 副本防写穿 render_set 缓存
 
 ### 球标与 GUI
 - callout 单一风格；切割件标注中点优先四分点逃生；垫片/螺栓并入任一端法兰、无法兰单独球标；标题栏标签低一级仅值用 _SHEET_FONT 8.0
