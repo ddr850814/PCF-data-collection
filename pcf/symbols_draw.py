@@ -2376,6 +2376,34 @@ def _comp_mid(comp: Component) -> Vec3 | None:
             sum(p[2] for p in pts) / len(pts))
 
 
+def _attach_run_dir(comp: Component, anchor: Vec3, tol: float) -> Vec3 | None:
+    """组件在接点处的自身管轴方向（单位向量，自附着端指向本体）。
+
+    带 CENTRE-POINT 的件（弯头拐点/三通中心/阀中点）取「附着端→中心」；
+    直管/法兰等无中心点件取「附着端→另端」。不能用组件两端连线当管向：
+    弯头两端连线是跨弯弦，其代表点中点偏在弯内，拿弦向当管轴会把等级
+    号排歪（WT-16251：断口一侧接 45° 弯头，弦向把字从 30° 拧到 16.3°）。
+    """
+    ends = [p.xyz for p in comp.end_points]
+    centres = [p.xyz for p in comp.centre_points]
+    pts = ends + centres
+    if len(pts) < 2:
+        return None
+    attached = min(pts, key=lambda p: geometry.dist(p, anchor))
+    if geometry.dist(attached, anchor) > tol * 8:
+        return None
+    targets = [p for p in centres if geometry.dist(p, attached) > 1e-6] \
+        or [p for p in ends if geometry.dist(p, attached) > 1e-6]
+    if not targets:
+        return None
+    tgt = min(targets, key=lambda p: geometry.dist(p, attached))
+    d = geometry.sub(tgt, attached)
+    ln = geometry.length(d)
+    if ln <= 1e-9:
+        return None
+    return geometry.scale(d, 1.0 / ln)
+
+
 def _majority(values: list[str]) -> str | None:
     best, best_n = None, 0
     for v in values:
@@ -2386,20 +2414,23 @@ def _majority(values: list[str]) -> str | None:
 
 
 def _spec_break_sites(comps: list[tuple[Component, str]],
-                      doc: PcfDocument) -> list[tuple[Vec3, Vec3, Vec3, str, str]]:
-    """连接件两侧等级不同的接点：(锚点, 正侧代表点, 负侧代表点, 正侧等级, 负侧等级)。
+                      doc: PcfDocument
+                      ) -> list[tuple[Vec3, Vec3, Vec3, str, str, Vec3]]:
+    """连接件两侧等级不同的接点：(锚点, 正侧代表点, 负侧代表点, 正侧等级, 负侧等级, 管轴)。
 
     侧向判别：从连接件代表点出发，穿过连接件做 BFS（深度 3）只收集材料件
-    （管/管件），取离连接件最远的那个材料件代表点定轴向，其余按点积
-    正负分两侧；每侧取等级号多数值（同侧多件口径不一致时以多数为准）。
-    法兰处 GASKET+BOLT 是两枚记录同一接点，按页面位置 <2.5mm 去重。
+    （管/管件），取离连接件最远的那个材料件代表点定正负侧；每侧取等级号
+    多数值（同侧多件口径不一致时以多数为准）。管轴取直接附着材料件在
+    接点处的自身腿向（``_attach_run_dir``），不取代表点连线——接弯头时
+    那是跨弯弦。法兰处 GASKET+BOLT 是两枚记录同一接点，按页面位置
+    <2.5mm 去重。
     """
     components = [c for c, _ in comps]
     if not components:
         return []
     tol = geometry.model_tolerance(doc)
     graph = geometry.ConnectivityGraph(components, tol)
-    sites: list[tuple[Vec3, Vec3, Vec3, str, str]] = []
+    sites: list[tuple[Vec3, Vec3, Vec3, str, str, Vec3]] = []
     for idx, (comp, _ref) in enumerate(comps):
         if comp.is_continuation_copy() or comp.material_excluded():
             continue
@@ -2427,16 +2458,16 @@ def _spec_break_sites(comps: list[tuple[Component, str]],
                         leaves.append(j)
             frontier = nxt
             depth += 1
-        reps: list[tuple[Vec3, str]] = []
+        reps: list[tuple[Vec3, str, Component]] = []
         for j in leaves:
             mid = _comp_mid(components[j])
             spec = _spec_of(components[j])
             if mid is None or spec is None:
                 continue
-            reps.append((mid, spec))
+            reps.append((mid, spec, components[j]))
         if len(reps) < 2:
             continue
-        # 轴向：离连接件最远的材料件方向
+        # 参考向：离连接件最远的材料件方向（只用来定正负侧）
         far = max(reps, key=lambda r: geometry.dist(r[0], anchor))
         ax = (far[0][0] - anchor[0], far[0][1] - anchor[1],
               far[0][2] - anchor[2])
@@ -2444,11 +2475,28 @@ def _spec_break_sites(comps: list[tuple[Component, str]],
         if ln < 1e-9:
             continue
         ax = (ax[0] / ln, ax[1] / ln, ax[2] / ln)
+        # 真实管轴：各侧直接接在连接件上的材料件自身腿向，按参考向对齐后
+        # 合成。代表点中点/弦向在接弯头、三通时不是管轴（见 _attach_run_dir）。
+        dirs: list[Vec3] = []
+        for _mid, _spec, comp in reps:
+            d3 = _attach_run_dir(comp, anchor, tol)
+            if d3 is None:
+                continue
+            if geometry.dot(d3, ax) < 0:
+                d3 = geometry.scale(d3, -1.0)
+            dirs.append(d3)
+        if dirs:
+            sx = sum(d[0] for d in dirs)
+            sy = sum(d[1] for d in dirs)
+            sz = sum(d[2] for d in dirs)
+            sl = math.sqrt(sx * sx + sy * sy + sz * sz)
+            if sl > 1e-9:
+                ax = (sx / sl, sy / sl, sz / sl)
         pos_specs: list[str] = []
         neg_specs: list[str] = []
         pos_pt: Vec3 | None = None
         neg_pt: Vec3 | None = None
-        for mid, spec in reps:
+        for mid, spec, _comp in reps:
             d = ((mid[0] - anchor[0]) * ax[0] + (mid[1] - anchor[1]) * ax[1]
                  + (mid[2] - anchor[2]) * ax[2])
             if d >= 0:
@@ -2466,7 +2514,7 @@ def _spec_break_sites(comps: list[tuple[Component, str]],
         # 同接点多连接件（法兰的 GASKET + BOLT）只留一枚
         if any(geometry.dist(anchor, s[0]) < tol * 2 for s in sites):
             continue
-        sites.append((anchor, pos_pt, neg_pt, spec_pos, spec_neg))
+        sites.append((anchor, pos_pt, neg_pt, spec_pos, spec_neg, ax))
     return sites
 
 
@@ -2482,18 +2530,21 @@ def _draw_spec_breaks(proj: Projector,
     if bool(getattr(proj, "proportional", False)):
         return []
     tasks: list[tuple[Vec2, Vec2, Vec2, str, str]] = []
-    for anchor3, pos3, neg3, spec_pos, spec_neg in _spec_break_sites(comps, doc):
+    for anchor3, pos3, neg3, spec_pos, spec_neg, axis3 in \
+            _spec_break_sites(comps, doc):
         at = proj.page(anchor3)
-        pp, pn = proj.page(pos3), proj.page(neg3)
-        u = _v2_norm(_v2_sub(pp, pn))
+        # 管轴图面向量取世界管轴直接投影（不取正负代表点连线：那含弯头
+        # 中点偏移，WT-16251 曾把等级号从 30° 拧到 16.3°）
+        a0 = proj.page(anchor3, apply_offset=False)
+        a1 = proj.page(geometry.add(anchor3, axis3), apply_offset=False)
+        u = _v2_norm(_v2_sub(a1, a0))
         if u == (0.0, 0.0):
             continue
         # 跨向与符号库法兰杠同规则（_across_v：管轴分量最小的世界轴投影，
         # 水平管给 60/120° 斜置）——分界线要与断口两侧符号法兰杠平行
         # （DWC-32011 实锤 _iso_cross_dir 给页面竖直、与符号杠差 60°）；
         # 查不到合格跨向时回退法兰杠规则。
-        run3 = (pos3[0] - neg3[0], pos3[1] - neg3[1], pos3[2] - neg3[2])
-        across = _across_v(proj, run3, anchor3, u) or _iso_cross_dir(proj, u)
+        across = _across_v(proj, axis3, anchor3, u) or _iso_cross_dir(proj, u)
         tasks.append((at, u, across, spec_pos, spec_neg))
     return tasks
 
