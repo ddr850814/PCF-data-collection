@@ -74,11 +74,13 @@ def _pil_font(px: int, bold: bool, cjk: bool):
 
 
 def _read_pipeline_reference(path, encoding="auto"):
-    """快速读取 PCF 的管线号（只扫文件开头的 PIPELINE-REFERENCE 行）。
+    """快速读取 PCF 的清单显示号（只扫文件开头的声明行）。
 
+    系统图（带 SYSTEM-ISOMETRIC-REFERENCE 声明）显示系统图图号；普通
+    管线文件显示首条 PIPELINE-REFERENCE 的管线号。
     编码链与 pcf.parser 保持一致：auto 下 UTF-8 严格优先（GBK 中文几乎
-    必然解失败），再落 GBK/GB18030；显式编码照用。只扫前 64KB，若管线
-    号行落在其后则读不到（回退用文件名，不影响出图）。"""
+    必然解失败），再落 GBK/GB18030；显式编码照用。只扫前 64KB，若声明
+    行落在其后则读不到（回退用文件名，不影响出图）。"""
     with open(path, "rb") as fh:
         raw = fh.read(65536)
     if encoding == "auto":
@@ -95,6 +97,9 @@ def _read_pipeline_reference(path, encoding="auto"):
             text = raw.decode("latin-1", errors="replace")
         if text.startswith("\ufeff"):
             text = text[1:]
+    m = re.search(r"(?m)^SYSTEM-ISOMETRIC-REFERENCE[ \t]+(\S+)", text)
+    if m:
+        return m.group(1)
     m = re.search(r"(?m)^PIPELINE-REFERENCE[ \t]+(\S+)", text)
     return m.group(1) if m else ""
 
