@@ -64,6 +64,13 @@ _PIL_TTF_FILES = {
     "Times New Roman": "times.ttf", "Courier New": "cour.ttf",
 }
 
+# Tk 族名本地化：中文 Windows 的 tkfont.families() 只认「仿宋/黑体」等
+# 本地化名，英文名（render._DXF_TK_FAMILY 传来的族名）全不在列表里
+_TK_CN_FAMILY = {
+    "FangSong": "仿宋", "KaiTi": "楷体", "SimSun": "宋体",
+    "SimHei": "黑体", "Microsoft YaHei": "微软雅黑",
+}
+
 
 def _pil_font(px: int, bold: bool, cjk: bool, family=None):
     from PIL import ImageFont
@@ -1062,12 +1069,21 @@ class PcfApp:
         """pt 字号 × 缩放系数 → Tk 像素字体（负字号=像素）。返回 (Font, ascent)，
         ascent 用于把 fpdf 的基线 y 换算成 Tk 的文字顶 y。cjk=True 时用系统
         雅黑（PCF 中文 MESSAGE 等文本，Tk 的 Helvetica 族无中文字形）。
-        family 为 DXF 图框文字的具名字体提示（FangSong/KaiTi/SimSun/
-        SimHei/Microsoft YaHei），系统没有该族时回退雅黑。"""
+        family 为 DXF 图框文字的具名字体提示——Tk 族名是本地化名（中文
+        Windows 只认「仿宋/黑体」，英文名 FangSong/SimHei 不在 families
+        里，须双名试探），都没有时回退雅黑。"""
         px = max(4, round(size_pt / 72 * 25.4 * k))
-        name = family or ("Microsoft YaHei" if cjk else "Helvetica")
-        if family and name not in self._tk_families():
-            name = "Microsoft YaHei"   # 系统缺该字体：回退雅黑
+        fams = self._tk_families()
+        if family:
+            cn = _TK_CN_FAMILY.get(family)
+            name = family if family in fams else (cn if cn in fams else "")
+            if not name:
+                name = ("Microsoft YaHei" if "Microsoft YaHei" in fams
+                        else "微软雅黑")   # 系统缺该字体：回退雅黑
+        else:
+            cjk_name = "Microsoft YaHei" if "Microsoft YaHei" in fams \
+                else "微软雅黑"
+            name = cjk_name if cjk else "Helvetica"
         key = (bool(bold), px, name)
         cached = self._font_cache.get(key)
         if cached is None:
