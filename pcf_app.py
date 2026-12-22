@@ -2552,19 +2552,26 @@ class PcfApp:
         rects["draw"] = tuple(draw)
         fields = []
         tfs = block.get("title_fields") or []
+        self._layout_field_extents = {}
         anchors = (getattr(page, "title_field_anchors", None)
                    if block.get("frame_entities") else None)
         if anchors:
-            # DXF 图框模式：字段在页底一行流式排布（sheet_tables.
-            # _draw_title_fields_only），锚点直接用渲染端场景回传的同源
-            # 坐标（key, 值x, 值y, options 字段序号）；不按默认标题栏
-            # 槽位公式算——否则绿字/热区与图上属性错位，拖不动
+            # DXF 图框模式：字段只画值（页底一行流式/落点 pos），锚点直接
+            # 用渲染端场景回传的同源坐标（key, 值x, 值y, options 字段序号）；
+            # 不按默认标题栏槽位公式算——否则热区与图上值错位，拖不动
             valid = [i for i, f in enumerate(tfs)
                      if isinstance(f, dict)
                      and str(f.get("key") or "").strip()]
+            ext = {int(e[0]): tuple(e[1:]) for e in
+                   (getattr(page, "title_field_extents", None) or [])
+                   if isinstance(e, (list, tuple)) and len(e) == 4}
+            hit = {}
             for key, ax, ay, idx in anchors:
                 di = valid[idx] if 0 <= idx < len(valid) else idx
                 fields.append((key, ax, ay, di))
+                if idx in ext:
+                    hit[di] = ext[idx]
+            self._layout_field_extents = hit
             return (pw, ph), rects, divider, fields
         items = []          # (key, idx, 值自填位 (x,y) 或 None)
         for idx, f in enumerate(tfs):
@@ -2638,9 +2645,15 @@ class PcfApp:
             for name, hx, hy in self._handle_points(r):
                 if abs(x - hx) <= tol and abs(y - hy) <= tol:
                     return ("handle", key_active, name)
+        ext = getattr(self, "_layout_field_extents", None) or {}
         for key, ax, ay, idx in fields:
-            # 锚点=值位置（值基线）：热区覆盖值文字行（8pt ≈ 2.2mm 高）
-            if abs(x - ax) <= 6.0 and -2.8 <= y - ay <= 2.2:
+            # 锚点=值位置（值基线）：热区覆盖值文字行（8pt ≈ 2.2mm 高）；
+            # DXF 图框模式给出值文字宽度范围（extents），整段值都可抓
+            box = ext.get(idx)
+            x_ok = abs(x - ax) <= 6.0
+            if box is not None:
+                x_ok = x_ok or (box[0] - 2.0 <= x <= box[1] + 2.0)
+            if x_ok and -2.8 <= y - ay <= 2.2:
                 return ("field", idx, None)
         if divider is not None and "bom" in rects:
             bx, by, bw_, _bh = rects["bom"]
@@ -2868,6 +2881,7 @@ class PcfApp:
         except Exception:
             _label_pt = 6.5
         # 属性字号可调（图幅设置）：覆盖层键名随本幅面 title_font 等比缩放
+        _blk = {}
         try:
             _blk = (((self._layout_draft or {}).get("papers") or {})
                     .get(self._layout_scene_paper_key()) or {})
@@ -2879,15 +2893,25 @@ class PcfApp:
             pass
         label_font, label_asc = self._scene_font(_label_pt, False, k, cjk=True)
         drag_field = getattr(self, "_layout_drag_field", None)
+        dxf_mode = bool(_blk.get("frame_entities"))
+        ext = getattr(self, "_layout_field_extents", None) or {}
         for key, ax, ay, idx in fields:
             fx, fy = ax * k + ox, ay * k + oy
             active = idx == drag_field
             col = "#1a73e8" if active else "#0b8043"
-            c.create_text(fx, fy - label_asc, anchor="nw",
-                          text=key, fill=col, font=label_font,
-                          tags="layoutov")
+            if dxf_mode:
+                # DXF 图框模式不显示键名（只需值）：值下方画细绿线作拖动把手
+                bx = ext.get(idx)
+                x0 = bx[0] * k + ox if bx else fx
+                x1 = bx[1] * k + ox if bx and bx[1] > bx[0] else x0 + 24
+                c.create_line(x0, fy + 2, max(x1, x0 + 8), fy + 2,
+                              fill=col, width=1, tags="layoutov")
+            else:
+                c.create_text(fx, fy - label_asc, anchor="nw",
+                              text=key, fill=col, font=label_font,
+                              tags="layoutov")
         c.create_text(ox + 8, oy + ph * k - 8, anchor="sw",
-                      text=tr("布局编辑：拖动块移动 · 拖手柄缩放 · 拖橙点调分割线 · 拖绿字移动标题栏字段 · 数值见设置弹窗"),
+                      text=tr("布局编辑：拖动块移动 · 拖手柄缩放 · 拖橙点调分割线 · 拖绿色标记移动标题栏字段 · 数值见设置弹窗"),
                       fill="#5f6368", font=("Microsoft YaHei", 9), tags="layoutov")
 
     def _open_paper_settings(self):
