@@ -20,7 +20,8 @@ LEADER / INSERT(递归展开块) / DIMENSION(按块展开)。
   {"t":"p","v":[x,y,...],"o":0/1,"c","lt"}                  折线(o=闭合)
   {"t":"s","v":[x,y ×N(N≥3)],"c"[,"w":1 孔洞白底擦除]}      SOLID/HATCH 填充
   {"t":"t","p":[x,y],"s":文字,"h":字高mm,"r":角度,"ha":0/1/2,"va":0/1/2,"c":aci
-     [,"f":中文字体提示 fangsong/kaiti/simsun/simhei/msyh（按原样式还原）]}
+     [,"f":字体提示 fangsong/kaiti/simsun/simhei/msyh/arial/arialn/times/
+      courier（中英文都按原样式还原，缺字体回退原链）]}
 """
 import math
 import re
@@ -48,32 +49,38 @@ def _clean_text(text: str) -> str:
     return text
 
 
-# DXF 文字样式 → 规范中文字体提示（渲染端按此注册对应系统 TTF）。
+# DXF 文字样式 → 规范字体提示（渲染端按此注册对应系统 TTF；中文西文
+# 都按 CAD 原样式还原，定稿 2026-12-22「中英文都要按 dxf 原来的字体」）。
 # 关键词逐个在候选字符串（大字体文件名 → 主字体文件名 → 样式名）里找
-# 子串，专有词在前（gbcbig 含 gb，必须先于通用词命中）。
-_CJK_HINT_KEYWORDS = (
+# 子串，专有词在前（gbcbig 含 gb、arialn 含 arial，必须先于通用词命中）。
+# shx 单线体（txt/romans/scidi 等）系统无对应 TTF，不产提示走 Helvetica。
+_FONT_HINT_KEYWORDS = (
     ("fangsong", ("gbcbig", "hzfs", "gbfs", "simfang", "fangsong", "仿宋")),
     ("kaiti", ("simkai", "kaiti", "楷体", "hzk")),
     ("simsun", ("simsun", "songti", "宋体")),
     ("msyh", ("msyh", "yahei", "微软雅黑", "雅黑")),
     ("simhei", ("simhei", "heiti", "黑体", "simh")),
+    ("arialn", ("arialn", "arial narrow", "arieln")),
+    ("arial", ("arial",)),
+    ("times", ("times", "timesnr")),
+    ("courier", ("cour",)),
 )
-_CJK_HINTS = frozenset(h for h, _ in _CJK_HINT_KEYWORDS)
+_FONT_HINTS = frozenset(h for h, _ in _FONT_HINT_KEYWORDS)
 
 
-def _cjk_font_hint(style: str, styles: dict) -> str:
-    """DXF 文字样式名 → 规范中文字体提示（""=无提示，走原黑体链）。
+def _font_hint(style: str, styles: dict) -> str:
+    """DXF 文字样式名 → 规范字体提示（""=无提示，走原字体链）。
 
     样式表记录（大字体/主字体文件名）优先于样式名本身——AutoCAD 中文
     TTF 样式常把样式名直接写成中文字体名（如"仿宋"），而文件名组可能
-    为空。"""
+    为空。粗斜变体（Arial-i 等）统一按 regular 还原，不区分变体。"""
     st = styles.get((style or "").strip().upper()) or {}
     for cand in (st.get("big", ""), st.get("font", ""), style or ""):
         low = str(cand).strip().lower()
         if not low:
             continue
         base = low.rsplit(".", 1)[0].rsplit("\\", 1)[-1].rsplit("/", 1)[-1]
-        for hint, keys in _CJK_HINT_KEYWORDS:
+        for hint, keys in _FONT_HINT_KEYWORDS:
             for k in keys:
                 if k in base or k in low:
                     return hint
@@ -851,10 +858,10 @@ def read_frame(path: str) -> list[dict]:
     _flatten(parser.entities, parser.blocks, identity, 0.0, 0, raw)
     if not raw:
         raise ValueError("DXF 中没有可识别的图框实体")
-    # 文字样式名 → 规范中文字体提示（无提示则剔除 style 键保持紧凑）
+    # 文字样式名 → 规范字体提示（无提示则剔除 style 键保持紧凑）
     for ent in raw:
         if ent.get("t") == "t" and ent.get("style"):
-            hint = _cjk_font_hint(ent["style"], parser.styles)
+            hint = _font_hint(ent["style"], parser.styles)
             ent.pop("style", None)
             if hint:
                 ent["f"] = hint
@@ -947,8 +954,8 @@ def sanitize_entities(data) -> list[dict] | None:
             except (TypeError, ValueError):
                 clean["ha"] = 0
             f = str(ent.get("f", "")).strip().lower()[:16]
-            if f in _CJK_HINTS:
-                clean["f"] = f           # 中文字体提示（渲染端按原样式还原）
+            if f in _FONT_HINTS:
+                clean["f"] = f           # 字体提示（渲染端按原样式还原）
             clean["va"] = 0
         out.append(clean)
     return out or None

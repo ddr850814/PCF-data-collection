@@ -60,6 +60,8 @@ _PIL_TTF_FILES = {
     "FangSong": "simfang.ttf", "KaiTi": "simkai.ttf",
     "SimSun": "simsun.ttc", "SimHei": "simhei.ttf",
     "Microsoft YaHei": "msyh.ttc",
+    "Arial": "arial.ttf", "Arial Narrow": "arialn.ttf",
+    "Times New Roman": "times.ttf", "Courier New": "cour.ttf",
 }
 
 

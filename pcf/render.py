@@ -332,14 +332,19 @@ def _ensure_cjk(pdf) -> bool:
 
 # DXF 图框文字按原样式还原系统字体：提示 → (Windows Fonts 文件名,
 # Tk 字体族)。PDF 端 add_font 子集嵌入，预览端 Tk/PIL 直用；文件缺失
-# 或注册失败 → 回退黑体链（保底不缺字）。族名即 SceneItem.font 提示。
+# 或注册失败 → 回退原链（中文黑体/西文 Helvetica，保底不缺字）。
+# 族名即 SceneItem.font 提示。
 _DXF_TTF_FILES = {
     "fangsong": "simfang.ttf", "kaiti": "simkai.ttf",
     "simsun": "simsun.ttc", "simhei": "simhei.ttf", "msyh": "msyh.ttc",
+    "arial": "arial.ttf", "arialn": "arialn.ttf",
+    "times": "times.ttf", "courier": "cour.ttf",
 }
 _DXF_TK_FAMILY = {
     "fangsong": "FangSong", "kaiti": "KaiTi", "simsun": "SimSun",
     "simhei": "SimHei", "msyh": "Microsoft YaHei",
+    "arial": "Arial", "arialn": "Arial Narrow",
+    "times": "Times New Roman", "courier": "Courier New",
 }
 
 
@@ -372,13 +377,14 @@ def _register_ttf(pdf, family: str, fname: str) -> bool:
 
 def _set_font_for(pdf, text: str, size: float, style: str = "",
                   hint: str = "") -> None:
-    """按文本内容选字体：中文走嵌入黑体，西文保持 Helvetica。
+    """按文本内容选字体：DXF 提示命中按原样式，其余中文黑体/西文 Helvetica。
 
-    hint 为 DXF 图框文字样式的中文字体提示（fangsong/kaiti/simsun/
-    simhei/msyh）：命中且系统字体存在时按原样式注册具名 TTF（PDF 子集
-    嵌入、度量单例同步注册），否则回退黑体链保底。场景后端没有
-    add_font，跳过输出端注册、只依赖度量单例。"""
-    if hint and _needs_cjk(text):
+    hint 为 DXF 图框文字样式提示（fangsong/kaiti/simsun/simhei/msyh/
+    arial/arialn/times/courier）：命中且系统字体存在时按原样式注册具名
+    TTF（PDF 子集嵌入、度量单例同步注册）——中英文都还原（定稿
+    2026-12-22），不再要求文本含中文；缺字体/无提示回退原链保底。场景
+    后端没有 add_font，跳过输出端注册、只依赖度量单例。"""
+    if hint:
         fname = _DXF_TTF_FILES.get(hint)
         family = _DXF_TK_FAMILY.get(hint)
         if fname and family and (not hasattr(pdf, "add_font")
