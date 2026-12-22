@@ -330,10 +330,11 @@ def _ensure_cjk(pdf) -> bool:
     return True
 
 
-# DXF 图框文字按原样式还原系统字体：提示 → (Windows Fonts 文件名,
-# Tk 字体族)。PDF 端 add_font 子集嵌入，预览端 Tk/PIL 直用；文件缺失
+# DXF 图框文字按原样式还原系统字体。已知家族静态映射（提示 → Windows
+# Fonts 文件名 + Tk 字体族名，族名权威）；映射外的提示按主干探测任意
+# 已装字体（_font_assets，族名由 TTF name 表解析）。PDF 端 add_font
+# 子集嵌入，预览端 Tk 直用族名、PIL 经 _FAMILY_PATH 反查路径；文件缺失
 # 或注册失败 → 回退原链（中文黑体/西文 Helvetica，保底不缺字）。
-# 族名即 SceneItem.font 提示。
 _DXF_TTF_FILES = {
     "fangsong": "simfang.ttf", "kaiti": "simkai.ttf",
     "simsun": "simsun.ttc", "simhei": "simhei.ttf", "msyh": "msyh.ttc",
@@ -354,44 +355,144 @@ def _windows_font_path(fname: str) -> str:
     return path if os.path.isfile(path) else ""
 
 
-def _register_ttf(pdf, family: str, fname: str) -> bool:
-    """给 fpdf 实例惰性注册具名 TTF（幂等；输出端与度量单例各注册一次）。"""
+def _register_ttf(pdf, family: str, path: str, style: str = "") -> bool:
+    """给 fpdf 实例惰性注册字体文件（幂等；输出端与度量单例各注册一次）。
+
+    幂等键含 style——同族名可并存 regular/italic 等风格文件（Arial 与
+    ariali.ttf 同族 "Arial"，靠 style 区分注册互不挤掉）。"""
     ok = getattr(pdf, "_ttf_registered", None)
     if ok is None:
         try:
             pdf._ttf_registered = ok = set()
         except Exception:
             return False
-    if family in ok:
+    key = "%s|%s" % (family, style)
+    if key in ok:
         return True
-    path = _windows_font_path(fname)
-    if not path:
-        return False
     try:
-        pdf.add_font(family, fname=path)
+        pdf.add_font(family, style=style, fname=path)
     except Exception:
         return False
-    ok.add(family)
+    ok.add(key)
     return True
+
+
+# 提示主干 → 族名 → 字体完整路径（本进程已验证成功的产品，供预览 PIL
+# 端按族名反查文件——SceneItem.font 只携带族名，路径由渲染时顺带记录）
+_FAMILY_PATH = {}
+_TTF_FAM_CACHE = {}
+
+
+def _ttf_font_id(path: str):
+    """手写解析 TTF/TTC/OTF name 表取 (族名, fpdf 风格)；零依赖。
+
+    族名=nameID=1、风格=nameID=2（含 Italic→I、Bold→B，fpdf 用同族名
+    不同 style 并存正体/斜体/粗体文件——族名冲突会让后注册的回退）。
+    记录优先 Windows 平台 UTF-16BE（platform 3），回退 Unicode 平台 0、
+    Mac roman latin-1；失败返回 ("", "")（该字体不可用）。"""
+    hit = _TTF_FAM_CACHE.get(path)
+    if hit is not None:
+        return hit
+    fam = sty = ""
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+        off = 0
+        if data[:4] == b"ttcf":          # TTC 头：取第一个 face
+            off = int.from_bytes(data[12:16], "big")
+        num = int.from_bytes(data[off + 4:off + 6], "big")
+        name_off = 0
+        for i in range(num):
+            rec = off + 12 + i * 16
+            if data[rec:rec + 4] == b"name":
+                name_off = int.from_bytes(data[rec + 8:rec + 12], "big")
+                break
+        if name_off:
+            cnt = int.from_bytes(data[name_off + 2:name_off + 4], "big")
+            soff = int.from_bytes(data[name_off + 4:name_off + 6], "big")
+
+            def _pick(want):
+                best = None              # (优先级, 原始串) 取最优记录
+                for i in range(cnt):
+                    r = name_off + 6 + i * 12
+                    if int.from_bytes(data[r + 6:r + 8], "big") != want:
+                        continue
+                    pla = int.from_bytes(data[r:r + 2], "big")
+                    enc = int.from_bytes(data[r + 2:r + 4], "big")
+                    lang = int.from_bytes(data[r + 4:r + 6], "big")
+                    ln = int.from_bytes(data[r + 8:r + 10], "big")
+                    so = int.from_bytes(data[r + 10:r + 12], "big")
+                    base = name_off + soff + so
+                    raw = data[base:base + ln]
+                    # 同 nameID 多语言并存（Cursiva/Italic…），英文优先
+                    pri = 0 if (pla, enc, lang) == (3, 1, 0x409) else \
+                        1 if (pla, enc) == (3, 1) else \
+                        2 if pla == 3 else 3 if pla == 0 else 4
+                    if best is None or pri < best[0]:
+                        best = (pri, raw)
+                    if best[0] == 0:
+                        break
+                if best is None:
+                    return ""
+                pri, raw = best
+                return raw.decode("utf-16-be" if pri < 2 else "latin-1",
+                                  "ignore").strip()[:64]
+
+            fam = _pick(1)
+            sub = _pick(2).lower()
+            if "italic" in sub:
+                sty = "BI" if "bold" in sub else "I"
+            elif "bold" in sub:
+                sty = "B"
+    except Exception:
+        fam = sty = ""
+    _TTF_FAM_CACHE[path] = (fam, sty)
+    return (fam, sty)
+
+
+def _font_assets(hint: str):
+    """字体提示主干 → (Tk 族名, fpdf 风格, 字体完整路径)；没有返回 None。
+
+    ①已知家族走静态映射（族名权威，name 表解析都一致但省开销）；
+    ②其它主干按 Windows Fonts 目录 `<主干>.ttf/.ttc/.otf` 探测——
+    系统装了就还原（解析 TTF name 表拿族名与风格），没装回退原链。"""
+    fname = _DXF_TTF_FILES.get(hint)
+    if fname:
+        path = _windows_font_path(fname)
+        return (_DXF_TK_FAMILY[hint], "", path) if path else None
+    for ext in (".ttf", ".ttc", ".otf"):
+        path = _windows_font_path(hint + ext)
+        if path:
+            fam, sty = _ttf_font_id(path)
+            return (fam, sty, path) if fam else None
+    return None
 
 
 def _set_font_for(pdf, text: str, size: float, style: str = "",
                   hint: str = "") -> None:
     """按文本内容选字体：DXF 提示命中按原样式，其余中文黑体/西文 Helvetica。
 
-    hint 为 DXF 图框文字样式提示（fangsong/kaiti/simsun/simhei/msyh/
-    arial/arialn/times/courier）：命中且系统字体存在时按原样式注册具名
-    TTF（PDF 子集嵌入、度量单例同步注册）——中英文都还原（定稿
-    2026-12-22），不再要求文本含中文；缺字体/无提示回退原链保底。场景
-    后端没有 add_font，跳过输出端注册、只依赖度量单例。"""
+    hint 为 DXF 图框文字字体提示（已装字体文件主干，或中文样式的规范
+    词 fangsong/kaiti/simsun/simhei/msyh/arial/…）：`_font_assets` 命中
+    （系统字体存在）则注册具名字体（PDF 子集嵌入、度量单例同步注册，
+    风格 I/B/BI 按 TTF subfamily 判）并记录族名→路径供预览 PIL 反查
+    ——中英文都还原（定稿 2026-12-22），任意系统已装字体通用；缺字体/
+    无提示回退原链保底。场景后端没有 add_font，跳过输出端注册、只依
+    赖度量单例。"""
     if hint:
-        fname = _DXF_TTF_FILES.get(hint)
-        family = _DXF_TK_FAMILY.get(hint)
-        if fname and family and (not hasattr(pdf, "add_font")
-                                 or _register_ttf(pdf, family, fname)) \
-                and _register_ttf(_metrics(), family, fname):
-            pdf.set_font(family, style=style, size=size)
-            return
+        assets = _font_assets(hint)
+        if assets:
+            family, fstyle, path = assets
+            if (not hasattr(pdf, "add_font")
+                    or _register_ttf(pdf, family, path, fstyle)) \
+                    and _register_ttf(_metrics(), family, path, fstyle):
+                # 族名→路径供预览 PIL 反查；正体优先，斜粗只在缺正体时占位
+                if fstyle:
+                    _FAMILY_PATH.setdefault(family, path)
+                else:
+                    _FAMILY_PATH[family] = path
+                pdf.set_font(family, style=fstyle, size=size)
+                return
     if _needs_cjk(text) and _ensure_cjk(pdf):
         pdf.set_font(_CJK_FAMILY, style=style, size=size)
     else:

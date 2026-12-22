@@ -72,10 +72,16 @@ def _pil_font(px: int, bold: bool, cjk: bool, family=None):
     if f is None:
         f = None
         if family:
-            fname = _PIL_TTF_FILES.get(family)
-            path = os.path.join(os.environ.get("WINDIR", r"C:\Windows"),
-                                "Fonts", fname or "")
-            if fname and os.path.isfile(path):
+            try:                 # 渲染端记录的族名→路径（任意已装字体）
+                from pcf.render import _FAMILY_PATH as _fam_path
+                path = _fam_path.get(family)
+            except ImportError:
+                path = None
+            if not path:
+                fname = _PIL_TTF_FILES.get(family)   # 静态映射兜底
+                path = fname and os.path.join(
+                    os.environ.get("WINDIR", r"C:\Windows"), "Fonts", fname)
+            if path and os.path.isfile(path):
                 try:
                     f = ImageFont.truetype(path, px)
                 except OSError:

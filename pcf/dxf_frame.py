@@ -20,8 +20,8 @@ LEADER / INSERT(递归展开块) / DIMENSION(按块展开)。
   {"t":"p","v":[x,y,...],"o":0/1,"c","lt"}                  折线(o=闭合)
   {"t":"s","v":[x,y ×N(N≥3)],"c"[,"w":1 孔洞白底擦除]}      SOLID/HATCH 填充
   {"t":"t","p":[x,y],"s":文字,"h":字高mm,"r":角度,"ha":0/1/2,"va":0/1/2,"c":aci
-     [,"f":字体提示 fangsong/kaiti/simsun/simhei/msyh/arial/arialn/times/
-      courier（中英文都按原样式还原，缺字体回退原链）]}
+     [,"f":字体提示=已装字体文件主干或规范词（中英文都按原样式还原，
+      渲染端探测系统字体目录，缺字体回退原链）]}
 """
 import math
 import re
@@ -49,11 +49,12 @@ def _clean_text(text: str) -> str:
     return text
 
 
-# DXF 文字样式 → 规范字体提示（渲染端按此注册对应系统 TTF；中文西文
-# 都按 CAD 原样式还原，定稿 2026-12-22「中英文都要按 dxf 原来的字体」）。
-# 关键词逐个在候选字符串（大字体文件名 → 主字体文件名 → 样式名）里找
-# 子串，专有词在前（gbcbig 含 gb、arialn 含 arial，必须先于通用词命中）。
-# shx 单线体（txt/romans/scidi 等）系统无对应 TTF，不产提示走 Helvetica。
+# DXF 文字样式 → 字体提示（渲染端按提示探测系统字体；中英文都按 CAD
+# 原样式还原）。两路：①STYLE font/big 组是已安装字体文件名（.ttf/.ttc/
+# .otf）→ 文件主干直接作提示，任意系统字体都还原；②文件名组为空或 shx
+# （AutoCAD 中文样式常态）→ 关键词表兜底（样式名即字体名）。shx 单线体
+# （txt/romans/scidi 等）系统无对应 TTF，不产提示走 Helvetica。
+# 关键词专有词在前（gbcbig 含 gb、arialn 含 arial，必须先于通用词命中）。
 _FONT_HINT_KEYWORDS = (
     ("fangsong", ("gbcbig", "hzfs", "gbfs", "simfang", "fangsong", "仿宋")),
     ("kaiti", ("simkai", "kaiti", "楷体", "hzk")),
@@ -65,25 +66,27 @@ _FONT_HINT_KEYWORDS = (
     ("times", ("times", "timesnr")),
     ("courier", ("cour",)),
 )
-_FONT_HINTS = frozenset(h for h, _ in _FONT_HINT_KEYWORDS)
+_FONT_HINT_RE = re.compile(r"^[a-z0-9_\-]{1,32}$")
 
 
 def _font_hint(style: str, styles: dict) -> str:
-    """DXF 文字样式名 → 规范字体提示（""=无提示，走原字体链）。
+    """DXF 文字样式名 → 字体提示（""=无提示，走原字体链）。
 
-    样式表记录（大字体/主字体文件名）优先于样式名本身——AutoCAD 中文
-    TTF 样式常把样式名直接写成中文字体名（如"仿宋"），而文件名组可能
-    为空。粗斜变体（Arial-i 等）统一按 regular 还原，不区分变体。"""
+    候选顺序大字体→主字体→样式名；每个候选先试 TTF 文件名直配再试
+    关键词表。粗斜变体（Arial-i 等）统一按 regular 还原，不区分变体。"""
     st = styles.get((style or "").strip().upper()) or {}
     for cand in (st.get("big", ""), st.get("font", ""), style or ""):
         low = str(cand).strip().lower()
         if not low:
             continue
         base = low.rsplit(".", 1)[0].rsplit("\\", 1)[-1].rsplit("/", 1)[-1]
+        if low.rsplit(".", 1)[-1] in ("ttf", "ttc", "otf") and base:
+            return base[:32]           # ①已安装字体文件名 → 主干直配
         for hint, keys in _FONT_HINT_KEYWORDS:
             for k in keys:
                 if k in base or k in low:
-                    return hint
+                    return hint        # ②关键词兜底（空文件名组样式）
+        # ③shx 等无对应 → 继续下一候选
     return ""
 
 
@@ -953,9 +956,9 @@ def sanitize_entities(data) -> list[dict] | None:
                 clean["ha"] = min(2, max(0, int(ent.get("ha", 0))))
             except (TypeError, ValueError):
                 clean["ha"] = 0
-            f = str(ent.get("f", "")).strip().lower()[:16]
-            if f in _FONT_HINTS:
-                clean["f"] = f           # 字体提示（渲染端按原样式还原）
+            f = str(ent.get("f", "")).strip().lower()[:32]
+            if _FONT_HINT_RE.fullmatch(f):
+                clean["f"] = f           # 字体提示（渲染端探测系统字体还原）
             clean["va"] = 0
         out.append(clean)
     return out or None
