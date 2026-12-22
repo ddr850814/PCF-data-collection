@@ -2982,7 +2982,8 @@ class PcfApp:
 
         def _sync_del_btn(*_a):
             # 内置幅面不可删：删除按钮随当前选中项置灰/解禁
-            btn_del.state([] if _custom_paper_size(_frame_paper_key())
+            # （tk 的 state([]) 不会清 disabled，必须显式 !disabled）
+            btn_del.state(["!disabled"] if _custom_paper_size(_frame_paper_key())
                           else ["disabled"])
 
         def add_custom():
