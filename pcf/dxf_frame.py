@@ -7,8 +7,12 @@
 支持实体: LINE / CIRCLE / ARC / LWPOLYLINE(含 bulge) / POLYLINE(旧式
 VERTEX/SEQEND, 含 bulge) / HATCH(SOLID 实心填充→填充多边形, 孔洞白底
 擦除; 折线路径与线/弧/椭圆/样条边路径, 顺时针弧补角换算同 ezdxf) /
-SPLINE(控制点+节点 Cox-de Boor 插值近似) / TEXT / MTEXT / SOLID /
-LEADER / INSERT(递归展开块) / DIMENSION(按块展开)。
+SPLINE(控制点+节点 Cox-de Boor 插值近似) / TEXT(含 41 宽度因子) /
+MTEXT / SOLID / LEADER / INSERT(递归展开块, 含 MINSERT 阵列 70/71/44/45)
+/ DIMENSION(按块展开) / ACAD_TABLE(按匿名块展开, 同 DIMENSION) /
+ELLIPSE(参数角采样) / WIPEOUT(u/v 向量+像素边界→白底擦除)。
+颜色: 62 ACI 索引 + 420 真彩(实体级与图层级, BYBLOCK 色随宿主 INSERT)。
+线宽: 370 实体级与图层级(BYLAYER -1 查 LAYER 表)。
 
 归一化：全部几何点平移到包围盒左下角 = (0, 0)，渲染端按原尺寸(mm)
 铺到页面原点，不缩放。
@@ -25,6 +29,8 @@ LEADER / INSERT(递归展开块) / DIMENSION(按块展开)。
 """
 import math
 import re
+
+_TWO_PI = 2.0 * math.pi
 
 # ---------- CAD 转义码 ----------
 _CAD_ESCAPE = [
@@ -109,6 +115,8 @@ class _Parser:
         self.layer_colors = {}
         self.styles = {}      # 文字样式名 → {"font":主字体,"big":大字体}
         self.layer_linetypes = {}
+        self.layer_rgb = {}   # 图层 420 真彩（int 0xRRGGBB）
+        self.layer_lws = {}   # 图层 370 线宽（0.01mm 单位）
 
     # -- 文件读取（自动编码探测）--
     @staticmethod
@@ -175,6 +183,17 @@ class _Parser:
                     self.layer_colors[name] = color
                     self.layer_linetypes[name] = groups.get(6,
                                                             "CONTINUOUS")
+                    try:      # 图层 370 线宽（0.01mm；BYLAYER/BYBLOCK 视默认）
+                        lwv = int(str(groups.get(370, 0)).strip())
+                    except (TypeError, ValueError):
+                        lwv = 0
+                    self.layer_lws[name] = lwv if lwv > 0 else 0
+                    try:      # 图层 420 真彩
+                        rgbi = int(str(groups.get(420, "")).strip())
+                    except (TypeError, ValueError):
+                        rgbi = -1
+                    self.layer_rgb[name] = rgbi if 0 <= rgbi <= 0xFFFFFF \
+                        else -1
                 i = j
             elif code == 0 and value == "STYLE":
                 # 文字样式：2=样式名 3=主字体文件 4=大字体文件（AutoCAD
@@ -253,8 +272,16 @@ class _Parser:
             multi.setdefault(code, []).append(value)
             i += 1
         if etype == "POLYLINE":
-            return self._polyline(groups, pairs, i), i
-        return self._build(etype, groups, multi, pairs[start + 1:i]), i
+            ent = self._polyline(groups, pairs, i)
+        else:
+            ent = self._build(etype, groups, multi, pairs[start + 1:i])
+        if ent is not None and etype not in ("DIMENSION", "ACAD_TABLE"):
+            # INSERT 自身 420 也注入（供 BYBLOCK 子色继承）；DIMENSION/
+            # ACAD_TABLE 图形来自块内实体，不注入
+            rgb = self._entity_rgb(groups)
+            if rgb is not None:
+                ent["rgb"] = rgb
+        return ent, i
 
     def _polyline(self, g, pairs, i):
         """旧式 POLYLINE：顺序消费 VERTEX 子实体直到 SEQEND。"""
@@ -302,6 +329,22 @@ class _Parser:
             aci = self.layer_colors.get(groups.get(8, ""), 7)
         return aci
 
+    def _entity_rgb(self, groups):
+        """实体级 420 真彩 → (r,g,b)；BYLAYER 时落图层 420。无真彩 None
+        （渲染端回退 ACI 索引色）。420 与 62 并存时 420 优先（AutoCAD 规范）。"""
+        raw = groups.get(420)
+        v = -1
+        if raw is not None:
+            try:
+                v = int(str(raw).strip())
+            except (TypeError, ValueError):
+                v = -1
+        if not (0 <= v <= 0xFFFFFF):
+            v = self.layer_rgb.get(groups.get(8, ""), -1)
+        if 0 <= v <= 0xFFFFFF:
+            return ((v >> 16) & 255, (v >> 8) & 255, v & 255)
+        return None
+
     def _linetype(self, groups):
         lt = groups.get(6, "").upper()
         if not lt or lt in ("BYLAYER", "BYBLOCK"):
@@ -310,12 +353,15 @@ class _Parser:
         return lt or "CONTINUOUS"
 
     def _lineweight(self, groups):
-        """370 线宽（0.01mm 单位）→ mm。-3/0/缺省 = DEFAULT 0.25mm；
-        -1 BYLAYER / -2 BYBLOCK（本项目图层全 DEFAULT）按 DEFAULT。"""
+        """370 线宽（0.01mm 单位）→ mm。缺省与 -1 BYLAYER、-2 BYBLOCK
+        → 查 LAYER 表 370（图层未设仍 DEFAULT）；-3/0 = DEFAULT 0.25mm
+        （ezdxf：lineweight 组码缺省即 BYLAYER，0 才是 kLnWtDefault）。"""
         try:
-            v = int(str(groups.get(370, 0)).strip())
+            v = int(str(groups.get(370, -1)).strip())
         except (TypeError, ValueError):
-            v = 0
+            v = -1
+        if v in (-1, -2):
+            v = self.layer_lws.get(groups.get(8, ""), 0)
         if v <= 0:
             return 0.25
         return max(0.05, min(2.11, v / 100.0))
@@ -364,7 +410,8 @@ class _Parser:
                     "align": (f(11), f(21)),
                     "text": _clean_text(g.get(1, "")), "height": f(40, 2.5),
                     "rotation": f(50), "halign": iv(72), "valign": iv(73),
-                    "color": color, "style": g.get(7, "STANDARD")}
+                    "color": color, "style": g.get(7, "STANDARD"),
+                    "width_factor": f(41, 1.0)}
 
         if etype == "MTEXT":
             full = "".join(m.get(3, [])) + g.get(1, "")
@@ -381,9 +428,14 @@ class _Parser:
                     "style": g.get(7, "STANDARD")}
 
         if etype == "INSERT":
+            # MINSERT 阵列：70 列数 71 行数 44 列距 45 行距（普通 INSERT
+            # 无这些组码 = 1x1）。间距沿父坐标系平移插入点（嵌套块内按
+            # OCS 近似，图框场景顶层即 WCS）。
             return {"type": "INSERT", "block": g.get(2, ""),
                     "insert": (f(10), f(20)), "xscale": f(41, 1),
                     "yscale": f(42, 1), "rotation": f(50),
+                    "cols": max(1, iv(70, 1)), "rows": max(1, iv(71, 1)),
+                    "coldx": f(44, 0.0), "rowdy": f(45, 0.0),
                     "color": color, "lt": lt}
 
         if etype == "SOLID":
@@ -402,6 +454,35 @@ class _Parser:
             return {"type": "INSERT", "block": g.get(2, ""),
                     "insert": (f(10), f(20)), "xscale": 1.0, "yscale": 1.0,
                     "rotation": f(50), "color": color, "lt": lt}
+
+        if etype == "ACAD_TABLE":
+            # 表格实体自带匿名块（*T）承载图形表现（ezdxf acad_table.py
+            # 语义），同 DIMENSION 按块展开；块缺失则表格丢失
+            return {"type": "INSERT", "block": g.get(2, ""),
+                    "insert": (f(10), f(20)), "xscale": 1.0, "yscale": 1.0,
+                    "rotation": 0.0, "color": color, "lt": lt}
+
+        if etype == "ELLIPSE":
+            # 10/20 中心；11/21 长轴端点向量（模=半长轴）；40 短长轴比；
+            # 41/42 起/终参数角（整椭圆 0..2π），参数角直接采样无需几何换算
+            ratio = f(40, 1.0)
+            return {"type": "ELLIPSE", "center": (f(10), f(20)),
+                    "major": (f(11), f(21)),
+                    "ratio": ratio if ratio > 1e-6 else 1e-6,
+                    "t0": f(41, 0.0), "t1": f(42, 6.283185307),
+                    "color": color, "lt": lt, "lw": lw}
+
+        if etype == "WIPEOUT":
+            # 遮白区域（ezdxf Wipeout 语义）：10/20 插入点、11/12 u/v 像素
+            # 向量（模=区域宽/高）、14/24 像素坐标边界（缺省矩形 ±0.5）
+            bxs = [_fnum(x) for x in m.get(14, []) if _isnum(x)]
+            bys = [_fnum(y) for y in m.get(24, []) if _isnum(y)]
+            bpts = list(zip(bxs, bys))
+            if len(bpts) < 2:
+                bpts = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)]
+            return {"type": "WIPEOUT", "insert": (f(10), f(20)),
+                    "u": (f(11), f(21)), "v": (f(12), f(22)),
+                    "bpts": bpts, "color": 7, "lt": lt}
 
         if etype == "SPLINE":
             xs = [float(x) for x in m.get(10, []) if _isnum(x)]
@@ -689,10 +770,20 @@ def _xform_angle(ang_deg, rot_deg):
     return (ang_deg + rot_deg) % 360.0
 
 
-def _flatten(entities, blocks, mat, rot_extra, depth, out):
-    """把实体列表按变换矩阵展开为最终几何实体，追加到 out。"""
+def _flatten(entities, blocks, mat, rot_extra, depth, out, byblock=None):
+    """把实体列表按变换矩阵展开为最终几何实体，追加到 out。
+
+    byblock=(aci, rgb)：最近宿主 INSERT 的颜色——子实体 color=0
+    (BYBLOCK) 时按宿主色渲染（copy-on-write，不改块缓存）。"""
     if depth > _MAX_INSERT_DEPTH:
         return
+
+    def emit(e, ent):
+        rgb = ent.get("rgb")
+        if rgb is not None:
+            e["rgb"] = [int(rgb[0]), int(rgb[1]), int(rgb[2])]
+        out.append(e)
+
     for ent in entities:
         t = ent["type"]
         rot = ent.get("rotation", 0.0) if t == "INSERT" else 0.0
@@ -700,19 +791,43 @@ def _flatten(entities, blocks, mat, rot_extra, depth, out):
             blk = blocks.get(ent.get("block", ""))
             if not blk:
                 continue
-            ins = _xform(ent["insert"], mat)
             base = blk["base"]
             sx = ent.get("xscale", 1.0) * mat[0]
             sy = ent.get("yscale", 1.0) * mat[1]
             rr = (rot + rot_extra) % 360.0
             rad = math.radians(rr)
             cr, sr = math.cos(rad), math.sin(rad)
-            # 子矩阵 = 父平移(含子 insert 相对 base 的旋转缩放偏移)
-            off = (ins[0] - (base[0] * sx * cr - base[1] * sy * sr),
-                   ins[1] - (base[0] * sx * sr + base[1] * sy * cr))
-            sub = (sx, sy, cr, sr, off[0], off[1])
-            _flatten(blk["entities"], blocks, sub, rr, depth + 1, out)
+            # MINSERT 阵列：列/行距沿父坐标系平移插入点（规范为 WCS，
+            # 图框顶层即 WCS；嵌套块内按 OCS 近似）
+            cols = max(1, int(ent.get("cols", 1) or 1))
+            rows = max(1, int(ent.get("rows", 1) or 1))
+            coldx = ent.get("coldx", 0.0) or 0.0
+            rowdy = ent.get("rowdy", 0.0) or 0.0
+            ins0 = ent["insert"]
+            # 子 BYBLOCK(0) 色取最近宿主 INSERT 色；宿主自身 BYBLOCK(0)
+            # 时继续向上取父宿主色
+            host_color = ent.get("color", 7)
+            if host_color == 0:
+                child_bb = byblock
+            else:
+                child_bb = (host_color, ent.get("rgb"))
+            for ci in range(cols):
+                for ri in range(rows):
+                    ins = _xform((ins0[0] + ci * coldx,
+                                  ins0[1] + ri * rowdy), mat)
+                    # 子矩阵 = 父平移(含子 insert 相对 base 的旋转缩放偏移)
+                    off = (ins[0] - (base[0] * sx * cr - base[1] * sy * sr),
+                           ins[1] - (base[0] * sx * sr + base[1] * sy * cr))
+                    sub = (sx, sy, cr, sr, off[0], off[1])
+                    _flatten(blk["entities"], blocks, sub, rr, depth + 1,
+                             out, child_bb)
             continue
+
+        if byblock and ent.get("color", 7) == 0:
+            # BYBLOCK 色随宿主（自身 420 真彩仍优先，不覆盖）
+            ent = dict(ent, color=byblock[0])
+            if byblock[1] and "rgb" not in ent:
+                ent["rgb"] = byblock[1]
 
         color = ent.get("color", 7)
         lt = ent.get("lt", "CONTINUOUS")
@@ -721,27 +836,65 @@ def _flatten(entities, blocks, mat, rot_extra, depth, out):
         if t == "LINE":
             p0 = _xform(ent["start"], mat)
             p1 = _xform(ent["end"], mat)
-            out.append({"t": "l", "p": [_fmt(p0[0]), _fmt(p0[1]),
-                                        _fmt(p1[0]), _fmt(p1[1])],
-                        "c": color, "lt": lt, "lw": lw})
+            emit({"t": "l", "p": [_fmt(p0[0]), _fmt(p0[1]),
+                                  _fmt(p1[0]), _fmt(p1[1])],
+                  "c": color, "lt": lt, "lw": lw}, ent)
         elif t == "CIRCLE":
             c = _xform(ent["center"], mat)
             r = ent.get("radius", 0.0) * abs(mat[0])
-            out.append({"t": "c", "p": [_fmt(c[0]), _fmt(c[1]),
-                                        _fmt(r)],
-                        "c": color, "lt": lt, "lw": lw})
+            emit({"t": "c", "p": [_fmt(c[0]), _fmt(c[1]), _fmt(r)],
+                  "c": color, "lt": lt, "lw": lw}, ent)
         elif t == "ARC":
             c = _xform(ent["center"], mat)
             r = ent.get("radius", 0.0) * abs(mat[0])
             blk_rot = (math.degrees(math.atan2(mat[3], mat[2]))
                        if (mat[2] or mat[3]) else 0.0)
-            out.append({"t": "a",
-                        "p": [_fmt(c[0]), _fmt(c[1]), _fmt(r),
-                              _fmt(_xform_angle(ent.get("a0", 0.0),
-                                                blk_rot)),
-                              _fmt(_xform_angle(ent.get("a1", 0.0),
-                                                blk_rot))],
-                        "c": color, "lt": lt, "lw": lw})
+            emit({"t": "a",
+                  "p": [_fmt(c[0]), _fmt(c[1]), _fmt(r),
+                        _fmt(_xform_angle(ent.get("a0", 0.0), blk_rot)),
+                        _fmt(_xform_angle(ent.get("a1", 0.0), blk_rot))],
+                  "c": color, "lt": lt, "lw": lw}, ent)
+        elif t == "ELLIPSE":
+            # 参数角直接采样：短轴方向 = 长轴旋转 90° 缩 ratio（向量式
+            # 定义经 _xform 自动继承块旋转缩放）
+            cx, cy = ent["center"]
+            mx, my = ent["major"]
+            ratio = ent.get("ratio", 1.0)
+            t0 = ent.get("t0", 0.0)
+            t1 = ent.get("t1", 6.283185307)
+            full = (t1 - t0) >= _TWO_PI - 1e-9
+            if t1 <= t0:
+                t1 = t0 + _TWO_PI
+                full = True
+            n = max(16, min(128,
+                            int(abs(t1 - t0) / math.radians(5.0)) + 1))
+            nx, ny = -my * ratio, mx * ratio
+            pts = [(cx + mx * math.cos(a) + nx * math.sin(a),
+                    cy + my * math.cos(a) + ny * math.sin(a))
+                   for a in (t0 + (t1 - t0) * k / n for k in range(n + 1))]
+            pts = [_xform(p, mat) for p in pts]
+            if len(pts) >= 2:
+                emit({"t": "p",
+                      "v": [_c for pt in pts for _c in
+                            (_fmt(pt[0]), _fmt(pt[1]))],
+                      "o": 1 if full else 0,
+                      "c": color, "lt": lt, "lw": lw}, ent)
+        elif t == "WIPEOUT":
+            # 像素边界（原点=区域左上、y 向下）→ 物理点：区域中心 +
+            # u*px - v*py。缺省 ±0.5 矩形恰覆盖 [insert, insert+u/v]
+            ix, iy = ent["insert"]
+            ux, uy = ent["u"]
+            vx, vy = ent["v"]
+            ccx = ix + (ux + vx) * 0.5
+            ccy = iy + (uy + vy) * 0.5
+            pts = [_xform((ccx + ux * px - vx * py,
+                           ccy + uy * px - vy * py), mat)
+                   for px, py in ent.get("bpts", [])]
+            if len(pts) >= 3:
+                emit({"t": "s",
+                      "v": [_c for pt in pts for _c in
+                            (_fmt(pt[0]), _fmt(pt[1]))],
+                      "c": 7, "lt": "CONTINUOUS", "lw": 0.25, "w": 1}, ent)
         elif t in ("LWPOLYLINE", "LEADER"):
             verts = ent.get("vertices", [])
             bulges = ent.get("bulges") or []
@@ -756,27 +909,27 @@ def _flatten(entities, blocks, mat, rot_extra, depth, out):
                     p1 = _xform((nx[0], nx[1]), mat)
                     _arc_points(p0, p1, bulges[k], pts)
             if len(pts) >= 2:
-                out.append({"t": "p",
-                            "v": [_c for pt in pts for _c in
-                                  (_fmt(pt[0]), _fmt(pt[1]))],
-                            "o": 1 if ent.get("closed") else 0,
-                            "c": color, "lt": lt, "lw": lw})
+                emit({"t": "p",
+                      "v": [_c for pt in pts for _c in
+                            (_fmt(pt[0]), _fmt(pt[1]))],
+                      "o": 1 if ent.get("closed") else 0,
+                      "c": color, "lt": lt, "lw": lw}, ent)
         elif t == "SOLID":
             pts = [_xform(p, mat) for p in ent.get("points", [])]
-            out.append({"t": "s",
-                        "v": [_c for pt in pts for _c in
-                              (_fmt(pt[0]), _fmt(pt[1]))],
-                        "c": color})
+            emit({"t": "s",
+                  "v": [_c for pt in pts for _c in
+                        (_fmt(pt[0]), _fmt(pt[1]))],
+                  "c": color}, ent)
         elif t == "SPLINE":
             pts = _bspline(ent["ctrl"], ent.get("knots", []),
                            ent.get("degree", 3))
             pts = [_xform(p, mat) for p in pts]
             if len(pts) >= 2:
-                out.append({"t": "p",
-                            "v": [_c for pt in pts for _c in
-                                  (_fmt(pt[0]), _fmt(pt[1]))],
-                            "o": 1 if ent.get("closed") else 0,
-                            "c": color, "lt": lt, "lw": lw})
+                emit({"t": "p",
+                      "v": [_c for pt in pts for _c in
+                            (_fmt(pt[0]), _fmt(pt[1]))],
+                      "o": 1 if ent.get("closed") else 0,
+                      "c": color, "lt": lt, "lw": lw}, ent)
         elif t == "HATCH":
             rings = [[_xform(p, mat) for p in loop]
                      for loop in ent.get("loops", [])]
@@ -786,10 +939,10 @@ def _flatten(entities, blocks, mat, rot_extra, depth, out):
             if not ent.get("solid", True):
                 # 图案填充：仅描边
                 for ring in rings:
-                    out.append({"t": "p",
-                                "v": [_c for p in ring for _c in
-                                      (_fmt(p[0]), _fmt(p[1]))],
-                                "o": 1, "c": color, "lt": lt})
+                    emit({"t": "p",
+                          "v": [_c for p in ring for _c in
+                                (_fmt(p[0]), _fmt(p[1]))],
+                          "o": 1, "c": color, "lt": lt}, ent)
                 continue
             # 实心填充：外环按面积降序先画，嵌套内环（孔洞）白底擦除
             rings.sort(key=_ring_area_abs, reverse=True)
@@ -804,7 +957,7 @@ def _flatten(entities, blocks, mat, rot_extra, depth, out):
                 if hole:
                     e["w"] = 1
                 painted.append(bb)
-                out.append(e)
+                emit(e, ent)
         elif t == "TEXT":
             ha = ent.get("halign", 0) or 0
             pos = ent["insert"]
@@ -818,15 +971,19 @@ def _flatten(entities, blocks, mat, rot_extra, depth, out):
             rr = _xform_angle(ent.get("rotation", 0.0),
                               math.degrees(math.atan2(mat[3], mat[2]))
                               if (mat[2] or mat[3]) else 0.0)
-            out.append({"t": "t", "p": [_fmt(p[0]), _fmt(p[1])],
-                        "s": str(text), "h": _fmt(ent.get("height", 2.5)),
-                        "r": _fmt(rr, 1),
-                        "ha": 1 if ha == 1 else (2 if ha == 4 else
-                                                 (2 if ha == 2 else 0)),
-                        "va": 0,
-                        "c": color,
-                        "style": str(ent.get("style", "STANDARD") or
-                                     "STANDARD")})
+            e = {"t": "t", "p": [_fmt(p[0]), _fmt(p[1])],
+                 "s": str(text), "h": _fmt(ent.get("height", 2.5)),
+                 "r": _fmt(rr, 1),
+                 "ha": 1 if ha == 1 else (2 if ha == 4 else
+                                          (2 if ha == 2 else 0)),
+                 "va": 0,
+                 "c": color,
+                 "style": str(ent.get("style", "STANDARD") or
+                              "STANDARD")}
+            wf = ent.get("width_factor", 1.0)
+            if 0.1 <= wf <= 10.0 and abs(wf - 1.0) > 0.01:
+                e["wf"] = round(wf, 3)
+            emit(e, ent)
 
 
 def _arc_points(p0, p1, bulge, pts):
@@ -966,6 +1123,19 @@ def sanitize_entities(data) -> list[dict] | None:
             f = str(ent.get("f", "")).strip().lower()[:32]
             if _FONT_HINT_RE.fullmatch(f):
                 clean["f"] = f           # 字体提示（渲染端探测系统字体还原）
+            try:
+                wf = float(ent.get("wf", 1.0))
+            except (TypeError, ValueError):
+                wf = 1.0
+            if 0.1 <= wf <= 10.0 and abs(wf - 1.0) > 0.01:
+                clean["wf"] = round(wf, 3)   # 41 宽度因子
             clean["va"] = 0
+        raw_rgb = ent.get("rgb")
+        if isinstance(raw_rgb, (list, tuple)) and len(raw_rgb) == 3:
+            try:
+                rgb = [min(255, max(0, int(v))) for v in raw_rgb]
+                clean["rgb"] = rgb          # 420 真彩
+            except (TypeError, ValueError):
+                pass
         out.append(clean)
     return out or None

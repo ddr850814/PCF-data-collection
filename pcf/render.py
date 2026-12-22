@@ -1909,10 +1909,20 @@ def _draw_dxf_frame(canvas, entities: list, page_w: float,
     pdf = canvas.pdf
     for ent in entities:
         t = ent.get("t")
-        try:
-            rgb = _DXF_ACI_RGB.get(int(ent.get("c", 7) or 7), (25, 25, 25))
-        except (TypeError, ValueError):
-            rgb = (25, 25, 25)
+        rgb = None
+        raw_rgb = ent.get("rgb")
+        if isinstance(raw_rgb, (list, tuple)) and len(raw_rgb) == 3:
+            # 420 真彩（与 62 并存时优先）
+            try:
+                rgb = tuple(min(255, max(0, int(v))) for v in raw_rgb)
+            except (TypeError, ValueError):
+                rgb = None
+        if rgb is None:
+            try:
+                rgb = _DXF_ACI_RGB.get(int(ent.get("c", 7) or 7),
+                                       (25, 25, 25))
+            except (TypeError, ValueError):
+                rgb = (25, 25, 25)
         lt = str(ent.get("lt", "")).upper()
         dash_gap = _DXF_DASH_MM.get(lt)
         canvas.set_draw_color(*rgb)
@@ -1978,17 +1988,30 @@ def _draw_dxf_frame(canvas, entities: list, page_w: float,
                 ha = int(ent.get("ha", 0) or 0)
                 hint = str(ent.get("f", "") or "")
                 pdf.set_text_color(*rgb)
+                # DXF 41 宽度因子：水平字符缩放（percent），量宽与绘制
+                # 同在生效态；画完还原 100（fpdf 文字状态不随字体重置）
+                try:
+                    wf = float(ent.get("wf", 1.0) or 1.0)
+                except (TypeError, ValueError):
+                    wf = 1.0
+                stretch = 100.0 * wf if 0.1 <= wf <= 10.0 else 100.0
                 # DXF rotation 与 fpdf rotation 视觉同为逆时针为正（90°=
                 # 从下往上读），直接同值传入；此前取负的"y 翻转补偿"把
                 # 竖排文字调头了 180°。右对齐的宽度退进旋转坐标沿基线退。
                 if ha == 2:
+                    pdf.set_stretching(stretch)
                     _set_font_for(pdf, s, size, hint=hint)
                     w = pdf.get_string_width(s)
                     with pdf.rotation(rot, px, py):
                         pdf.text(px - w, py, s)
+                    pdf.set_stretching(100.0)
                 else:
+                    if stretch != 100.0:
+                        pdf.set_stretching(stretch)
                     canvas.text((px, py), s, size=size,
                                 angle=rot, centred=(ha == 1), hint=hint)
+                    if stretch != 100.0:
+                        pdf.set_stretching(100.0)
                 pdf.set_text_color(0, 0, 0)
 
 
