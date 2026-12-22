@@ -2776,11 +2776,14 @@ class PcfApp:
         # 键名字号按图上键文字同款字号（_TITLE_LABEL_FONT pt）与 _scene_font
         # 同公式换算成像素、负字号即像素；方块半边长按字号等比，不封顶、
         # 不以 fit 为基准，滚动缩放时与图面文字同速率变化
+        # 基线对齐：同 _draw_scene_text 口径 anchor=nw、顶=基线-行ascent，
+        # 绿字与预览文字同基线（曾 anchor=w 居中，比图上文字低半个字高）
         try:
             from pcf.sheet_tables import _TITLE_LABEL_FONT as _label_pt
         except Exception:
             _label_pt = 6.5
         label_px = max(4, round(_label_pt / 72.0 * 25.4 * k))
+        label_font, label_asc = self._scene_font(_label_pt, False, k, cjk=True)
         half = max(3, round(label_px * 0.55))
         drag_field = getattr(self, "_layout_drag_field", None)
         for key, ax, ay, idx in fields:
@@ -2790,8 +2793,8 @@ class PcfApp:
             c.create_rectangle(fx - half, fy - half, fx + half, fy + half,
                                fill=col, outline="white", width=1,
                                tags="layoutov")
-            c.create_text(fx + half + 2, fy - 1, anchor="w", text=key,
-                          fill=col, font=("Microsoft YaHei", -label_px),
+            c.create_text(fx + half + 2, fy - label_asc, anchor="nw",
+                          text=key, fill=col, font=label_font,
                           tags="layoutov")
         c.create_text(ox + 8, oy + ph * k - 8, anchor="sw",
                       text=tr("布局编辑：拖动块移动 · 拖手柄缩放 · 拖橙点调分割线 · 拖绿点移动标题栏字段 · 数值见设置弹窗"),
