@@ -49,12 +49,13 @@ from .dimensions_draw import (_ECC_ALIAS_MM, _axis_screen_dirs,
 from .chain_layout import (_RIDER_EDGE, _RIDER_EXTRA, _WELD_GAP_BREAK_MM,
                            _SCHEMATIC_LEG_MM, _centre_off_line,
                            _chain_layout, _natural_run_length)
-from .sheet_tables import (_bom_capacity, _bom_class, _bom_key,
-                           _bom_panel_pages, _bom_row_key,
+from .sheet_tables import (_bom_avg_row_height, _bom_capacity, _bom_class,
+                           _bom_key, _bom_row_key,
                            _build_bom, _draw_bom_panel,
                            _draw_border, _draw_north_arrow,
                            _draw_notes, _draw_nts_stamp,
                            _draw_overflow_warning,
+                           _draw_properties_block,
                            _draw_title_block, _item_sort_key)
 from .symbols_draw import (Callout, _CALLOUT_CLEARANCE_MM, _FLANGE_BANDS,
                            _FLANGE_BAND_CACHE, _FLANGE_WELDS, _MSG_FONT,
@@ -164,6 +165,17 @@ class RenderOptions:
     # 预览点击改号的编号覆盖表：{weld_key: 编号}，允许重复号，只动覆盖点；
     # 编号不落库（无 sidecar），GUI 经 render_preview_scene 传入。
     weld_number_overrides: dict[str, int] | None = None
+    # ---- 图框布局设置（GUI「图框设置」）：固定 mm 定位，None/默认 = 现行默认布局 ----
+    # 材料表+切管表共框面板 (x, y, w, h)，页 mm；None=默认右侧栏。换纸型
+    # 时 _sheet_layout 按页宽高 clamp，不溢出。
+    bom_panel_rect: tuple[float, float, float, float] | None = None
+    # BOM/切管区分割线：距面板顶 mm；None=现行流式布局（切管区随 BOM
+    # 游标排布）。仅 show_cut_table 时生效。
+    bom_cut_divider: float | None = None
+    # DRAWING PROPERTIES 属性块 (x, y, w, h)；None=内嵌标题栏（现行默认）。
+    properties_rect: tuple[float, float, float, float] | None = None
+    # 属性块显隐：False=任何位置都不画（标题栏也不再内嵌）。
+    show_properties: bool = True
 
 
 @dataclass
@@ -1032,6 +1044,98 @@ def _fitting_avoid_dirs(comps: list[tuple[Component, str]],
     return out
 
 
+def _clamp_rect(rect, page_w: float, page_h: float,
+                min_size: float = 20.0) -> tuple[float, float, float, float]:
+    """图框设置矩形夹回页内：尺寸下限保护 + 位置夹取，换纸型防溢出。"""
+    x, y, w, h = (float(v) for v in rect)
+    w = max(min_size, min(w, page_w - 12.0))
+    h = max(min_size, min(h, page_h - 12.0))
+    x = max(2.0, min(x, page_w - w - 2.0))
+    y = max(2.0, min(y, page_h - h - 2.0))
+    return (x, y, w, h)
+
+
+def _largest_free_rect(inner: tuple, blockers: list[tuple]) -> tuple:
+    """inner 内避开全部 blocker 的最大空白矩形（图面绘制区）。
+
+    blocker 为已外扩的 (x0, y0, x1, y1)。候选 x 取 inner 边界与各 blocker
+    左右边（夹进 inner），逐 x 对收集相交 blocker 的 y 区间合并后取最大
+    空隙，按面积取最优——blocker ≤4 个穷举可忽略。无 blocker 时即 inner；
+    默认布局（右栏面板+底栏标题栏）下与旧公式逐毫米一致。
+    """
+    x0, y0, x1, y1 = inner
+    xs = [x0, x1]
+    for (bx0, _by0, bx1, _by1) in blockers:
+        for v in (bx0, bx1):
+            if x0 < v < x1:
+                xs.append(v)
+    xs = sorted(set(xs))
+    best = (x0, y0, x1 - x0, y1 - y0)
+    best_area = -1.0
+    for i in range(len(xs) - 1):
+        for j in range(i + 1, len(xs)):
+            cx0, cx1 = xs[i], xs[j]
+            spans = sorted((max(by0, y0), min(by1, y1))
+                           for (bx0, by0, bx1, by1) in blockers
+                           if bx0 < cx1 and bx1 > cx0 and by1 > y0 and by0 < y1)
+            cur = y0
+            for (sy0, sy1) in spans:
+                if sy0 - cur > 1e-9:
+                    area = (cx1 - cx0) * (sy0 - cur)
+                    if area > best_area:
+                        best_area, best = area, (cx0, cur, cx1 - cx0,
+                                                 sy0 - cur)
+                cur = max(cur, sy1)
+            if y1 - cur > 1e-9:
+                area = (cx1 - cx0) * (y1 - cur)
+                if area > best_area:
+                    best_area, best = area, (cx0, cur, cx1 - cx0, y1 - cur)
+    return best
+
+
+def _sheet_layout(page_w: float, page_h: float,
+                  options: "RenderOptions") -> tuple:
+    """解析图框布局设置 → (border, bom_rect, title_rect, prop_rect, draw_region)。
+
+    bom_rect/prop_rect 为 None=该块不画。bom_rect 存在条件 = 显示材料表
+    或管线图例；prop_rect = 显示属性块且配置了独立面板（None 时属性仍内
+    嵌标题栏，不出块）。draw_region 是图面可用区：内框减去外扩 2mm 的
+    BOM 面板/标题栏/独立属性块后的最大空白矩形——默认布局下与旧公式
+    (border+2, border+2, page_w-2b-bom_w-4, page_h-2b-title_h-4) 逐毫米一致。
+    """
+    border = 6.0
+    title_h = page_h * 0.16
+    title_rect = (border, page_h - border - title_h,
+                  page_w - 2 * border, title_h)
+    bom_rect = None
+    if options.show_bom or options.pipeline_colors:
+        if options.bom_panel_rect:
+            bom_rect = _clamp_rect(options.bom_panel_rect, page_w, page_h)
+        else:
+            bom_w = page_w * 0.24
+            bom_rect = (page_w - border - bom_w, border + 2,
+                        bom_w - 2, page_h - 2 * border - title_h - 4)
+    prop_rect = None
+    if (options.show_properties and options.properties
+            and options.properties_rect):
+        prop_rect = _clamp_rect(options.properties_rect, page_w, page_h)
+    inner = (border + 2, border + 2, page_w - border - 2, page_h - border - 2)
+    blockers = []
+    if bom_rect:
+        blockers.append((bom_rect[0] - 2, bom_rect[1] - 2,
+                         bom_rect[0] + bom_rect[2] + 2,
+                         bom_rect[1] + bom_rect[3] + 2))
+    blockers.append((title_rect[0] - 2, title_rect[1] - 2,
+                     title_rect[0] + title_rect[2] + 2,
+                     title_rect[1] + title_rect[3] + 2))
+    if prop_rect:
+        blockers.append((prop_rect[0] - 2, prop_rect[1] - 2,
+                         prop_rect[0] + prop_rect[2] + 2,
+                         prop_rect[1] + prop_rect[3] + 2))
+    draw_region = _largest_free_rect(inner, blockers)
+    return border, bom_rect, title_rect, prop_rect, draw_region
+
+
 def _usable_window(draw_region: tuple) -> tuple:
     """Draw region shrunk to the 0.82 margin actually usable for content."""
     rx, ry, rw, rh = draw_region
@@ -1168,13 +1272,9 @@ def _render_pdf_nts(doc: PcfDocument, options: RenderOptions, backend, pdf,
     链式失败时回退旧整页路径（warp 兜底缩），保证出图不中断。
     """
     warnings: list[str] = []
-    border = 6.0
-    # 合并总图管线图例占原材料表栏位（图例每页都出，与 BOM 面板同几何）
-    bom_w = page_w * 0.24 if (options.show_bom or options.pipeline_colors) else 0.0
-    title_h = page_h * 0.16
-    draw_region = (border + 2, border + 2,
-                   page_w - 2 * border - bom_w - 4,
-                   page_h - 2 * border - title_h - 4)
+    # 图框布局统一解析（图框设置：面板/属性块固定 mm 定位；None=默认布局）
+    border, bom_rect, title_rect, prop_rect, draw_region = _sheet_layout(
+        page_w, page_h, options)
     comps = _drawable_comps(doc)
     if not comps:
         pdf.add_page()
@@ -1197,7 +1297,18 @@ def _render_pdf_nts(doc: PcfDocument, options: RenderOptions, backend, pdf,
         return result
     delta, info = measured
     usable = _usable_window(draw_region)
-    capacity = _bom_capacity(draw_region[3], options.show_cut_table)
+    # 材料表文字按列宽自动折行：容量预算按全图 BOM 行折行后的平均行高缩放，
+    # 拆页规划与折行后的实际行占用一致（不折行时平均行高=单行高，结果不变）
+    avg_row = None
+    if options.show_bom and bom_rect:
+        avg_row = _bom_avg_row_height(
+            _metrics(), _build_bom(doc, comps).values(), bom_rect[2],
+            options.bom_col_ratios, is_metric_units(doc.units_coords))
+        # 分割线制（图框设置可拖）：BOM 行容量只装分割线以上区域
+        capacity = _bom_capacity(bom_rect[3], options.show_cut_table, avg_row,
+                                 split_y=options.bom_cut_divider)
+    else:
+        capacity = _bom_capacity(draw_region[3], options.show_cut_table, avg_row)
     tol = geometry.model_tolerance(doc)
     # 双写副本/排除件画虚线，塌缩叠画判定不看它们，避免对虚线件强拆
     skip = frozenset(i for i, (comp, _ref) in enumerate(comps)
@@ -1502,18 +1613,13 @@ def _render_document(
     warnings: list[str] = []
 
     # ---- layout regions -------------------------------------------------
-    border = 6.0
     # BOM 栏/标题栏占位不再受 preview 清零（用户定稿 2026-12-16「只把尺寸
     # 同源」）：占位即图面几何——清零会让预览的 fit 布局/尺寸链/等级分界
     # 侧与 PDF 分叉（同 PCF 预览 22037 vs PDF 21656 实锤）。预览仍不画
     # 表格/图框本体（绘制层照旧按 preview 跳过），只共享空间占位。
-    bom_w = page_w * 0.24 if (options.show_bom or options.pipeline_colors) else 0.0
-    title_h = page_h * 0.16
-    draw_region = (
-        border + 2, border + 2,
-        page_w - 2 * border - bom_w - 4,
-        page_h - 2 * border - title_h - 4,
-    )
+    # 图框布局统一解析（图框设置：面板/属性块固定 mm 定位；None=默认布局）
+    border, bom_rect, title_rect, prop_rect, draw_region = _sheet_layout(
+        page_w, page_h, options)
     spread = max(0.4, min(3.0, options.balloon_spread))
     canvas = _Canvas(backend, bounds=draw_region, spread=spread)
 
@@ -2359,29 +2465,30 @@ def _render_document(
         _draw_north_arrow(canvas, projector, (draw_region[0] + 8, draw_region[1] + 10))
     # 合并总图管线图例：预览画在图例栏（无框，不进 furniture——GUI 回放
     # 只重画指北针/NTS，图例要作为普通图元随缩放走）；PDF 走下方带框面板
-    if options.pipeline_colors and options.preview:
+    if options.pipeline_colors and options.preview and bom_rect:
         with canvas.tagged("legend"):
             _draw_pipeline_legend(canvas, options.pipeline_colors,
-                                  x=page_w - bom_w + 4, y=border + 6,
-                                  w=bom_w - 10, h=page_h - 2 * border - 8,
+                                  x=bom_rect[0] + 10, y=bom_rect[1] + 4,
+                                  w=bom_rect[2] - 8, h=bom_rect[3] - 8,
                                   bordered=False)
     bom_truncated = cut_truncated = False
+    bom_parts = 1                   # 面板总片数（含主图页），_draw_bom_panel 返回
     cont_pages = 0                  # 函数级初始化：预览跳过家具块也要算总页数
     if not options.preview:
         _draw_border(canvas, page_w, page_h, border)
-        if options.show_bom:
-            bom_truncated, cut_truncated = _draw_bom_panel(
+        if options.show_bom and bom_rect:
+            bom_truncated, cut_truncated, bom_parts = _draw_bom_panel(
                 canvas, bom_rows, cut_pieces, welds, doc,
-                x=page_w - border - bom_w, y=border + 2,
-                w=bom_w - 2, h=page_h - 2 * border - title_h - 4,
+                x=bom_rect[0], y=bom_rect[1], w=bom_rect[2], h=bom_rect[3],
                 show_cut_table=options.show_cut_table,
                 bom_ratios=options.bom_col_ratios,
-                cut_ratios=options.cut_col_ratios)
-        elif options.pipeline_colors:
+                cut_ratios=options.cut_col_ratios,
+                divider=options.bom_cut_divider)
+        elif options.pipeline_colors and bom_rect:
             # 合并总图：原材料表栏位改画管线图例（带框面板，几何同 BOM 面板）
             _draw_pipeline_legend(canvas, options.pipeline_colors,
-                                  x=page_w - border - bom_w, y=border + 2,
-                                  w=bom_w - 2, h=page_h - 2 * border - title_h - 4,
+                                  x=bom_rect[0], y=bom_rect[1],
+                                  w=bom_rect[2], h=bom_rect[3],
                                   bordered=True)
         if bom_truncated or cut_truncated:
             which = " & ".join(name for name, hit in
@@ -2389,18 +2496,21 @@ def _render_document(
             warnings.append(f"{which} truncated on the sheet -- continued on "
                             "the following sheet(s)")
             _draw_overflow_warning(canvas, draw_region, which)
-        _draw_title_block(canvas, doc, options, x=border, y=page_h - border - title_h,
-                          w=page_w - 2 * border, h=title_h,
+        _draw_title_block(canvas, doc, options, x=title_rect[0], y=title_rect[1],
+                          w=title_rect[2], h=title_rect[3],
                           sheet=(sheet_no, sheet_total) if sheet_total > 1 else None)
+        # 独立属性块（图框设置拖出）：标题栏已按 embed 与否让位，这里按
+        # 配置矩形画块（_sheet_layout 保证仅 show_properties+有属性时非 None）
+        if prop_rect:
+            _draw_properties_block(canvas, options,
+                                   x=prop_rect[0], y=prop_rect[1],
+                                   w=prop_rect[2], h=prop_rect[3])
 
         # 材料表满自动续页：图框/标题栏沿用本页 SHEET 号，图面区留白并标明
         # "材料表接上页"，BOM/切割面板从截断处继续画（项号/球标跨页对齐）
-        if (bom_truncated or cut_truncated) and options.show_bom:
-            bom_h = page_h - 2 * border - title_h - 4
-            n_parts = len(_bom_panel_pages(len(bom_rows), len(cut_pieces),
-                                           bom_h, options.show_cut_table))
+        if (bom_truncated or cut_truncated) and options.show_bom and bom_rect:
             pdf = canvas.pdf
-            for j in range(1, n_parts):
+            for j in range(1, bom_parts):
                 pdf.add_page()
                 _draw_border(canvas, page_w, page_h, border)
                 canvas.text(((draw_region[0] + draw_region[2]) / 2,
@@ -2409,16 +2519,20 @@ def _render_document(
                             size=8.0)
                 _draw_bom_panel(
                     canvas, bom_rows, cut_pieces, welds, doc,
-                    x=page_w - border - bom_w, y=border + 2,
-                    w=bom_w - 2, h=bom_h,
+                    x=bom_rect[0], y=bom_rect[1], w=bom_rect[2], h=bom_rect[3],
                     show_cut_table=options.show_cut_table,
                     bom_ratios=options.bom_col_ratios,
-                    cut_ratios=options.cut_col_ratios, part=j)
+                    cut_ratios=options.cut_col_ratios, part=j,
+                    divider=options.bom_cut_divider)
                 _draw_title_block(
-                    canvas, doc, options, x=border, y=page_h - border - title_h,
-                    w=page_w - 2 * border, h=title_h,
+                    canvas, doc, options, x=title_rect[0], y=title_rect[1],
+                    w=title_rect[2], h=title_rect[3],
                     sheet=(sheet_no, sheet_total) if sheet_total > 1 else None)
-            cont_pages = n_parts - 1
+                if prop_rect:
+                    _draw_properties_block(canvas, options,
+                                           x=prop_rect[0], y=prop_rect[1],
+                                           w=prop_rect[2], h=prop_rect[3])
+            cont_pages = bom_parts - 1
 
     bom_lines = [
         BomLine(item=str(r["item"]), description=r["description"], nps=r["nps"],

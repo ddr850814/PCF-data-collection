@@ -210,7 +210,8 @@ def _draw_north_arrow(canvas: _Canvas, proj: Projector, at: Vec2) -> None:
 
 
 # BOM 面板几何（与 _draw_bom_panel 内的魔数一一对应，装箱容量估算共用）
-_BOM_ROW_MM = 3.0        # BOM/切割表行高
+_BOM_ROW_MM = 3.0        # BOM/切割表单行高（折行后也是每行文字行距）
+_BOM_FONT_PT = 5.5       # BOM/切割表正文字号
 _BOM_HEAD_MM = 9.4       # 面板头(cursor=y+4,+2.0)+表头(+3.4)
 _BOM_TAIL_MM = 8.0       # 无切割表时行区底部保留
 _CUT_HEAD_MM = 10.2      # CUT LIST 标题(+3.0+4.0)+表头(+3.2)
@@ -218,45 +219,171 @@ _CUT_TAIL_MM = 12.0      # 切割表行区底部保留（含 WELDS 摘要）
 _CUT_BAND_MM = 30.0      # 带切割表时 BOM 行区的底部总预留（旧版魔数 30）
 
 
-def _bom_capacity(region_h: float, show_cut_table: bool) -> int:
-    """单页 BOM 行容量估算（分页装箱约束，取整保守）。"""
+def _wrap_lines(pdf, text: str, width_mm: float) -> list[str]:
+    """按当前字体把单元格文字折成不超过列宽的多行（逐字符贪心，空串占一行）。"""
+    if not text:
+        return [""]
+    if width_mm <= 0:
+        return [text]
+    lines: list[str] = []
+    cur = ""
+    for ch in text:
+        trial = cur + ch
+        if cur and pdf.get_string_width(trial) > width_mm:
+            lines.append(cur)
+            cur = ch
+        else:
+            cur = trial
+    lines.append(cur)
+    return lines
+
+
+def _bom_column_anchors(x: float, w: float,
+                        ratios: list[float] | None) -> list[float]:
+    """材料表 4 列文字锚点（PC/DESCRIPTION/NPS/QTY）。"""
+    if ratios and len(ratios) == 4:
+        return _ratio_anchors(x, w, ratios)
+    return [x + 1.5, x + 9, x + w - 22, x + w - 9]
+
+
+def _cut_column_anchors(x: float, w: float, bom_anchors: list[float],
+                        ratios: list[float] | None) -> list[float]:
+    """切管表 3 列文字锚点（CUT/NPS/LENGTH，默认沿用材料表前三列锚）。"""
+    if ratios and len(ratios) == 3:
+        return _ratio_anchors(x, w, ratios)
+    return list(bom_anchors[:3])
+
+
+def _column_widths(anchors: list[float], x: float, w: float) -> list[float]:
+    """各列可用文字宽度：到下一列锚留 0.8mm 内边距，末列到面板右边 1.2mm。"""
+    widths: list[float] = []
+    for i, a in enumerate(anchors):
+        right = anchors[i + 1] - 0.8 if i + 1 < len(anchors) else x + w - 1.2
+        widths.append(max(right - a, 2.0))
+    return widths
+
+
+def _bom_row_cells(row: dict, metric_qty: bool) -> list[str]:
+    """材料表一行四列显示文本（与列锚顺序一致）。"""
+    if row["class"] == "PIPE":
+        qty = (format_mm(row["length_in"] * 25.4) if metric_qty
+               else format_feet_inches(row["length_in"]))
+    else:
+        qty = str(row["qty"])
+    # 图面 BOM：描述前带料号（项号列已是顺序号）
+    desc = row["description"]
+    if row["code"]:
+        desc = f"{row['code']}  {desc}"
+    return [str(row["item"]), desc, row["nps"], qty]
+
+
+def _cut_row_cells(piece: CutPiece, units_coords: str) -> list[str]:
+    """切管表一行三列显示文本（CUT/NPS/LENGTH）。"""
+    return [piece.label, piece.nps, piece.cut_length_text(units_coords)]
+
+
+def _wrapped_row(pdf, cells: list[str],
+                 widths: list[float]) -> list[list[str]]:
+    """一行各列按列宽折行：返回与 cells 对齐的逐列折行文本。"""
+    return [_wrap_lines(pdf, text, width) for text, width in zip(cells, widths)]
+
+
+def _row_height(cell_lines: list[list[str]]) -> float:
+    """折行后行高：取该行各列最多折行数 × 单行高。"""
+    return max(len(lines) for lines in cell_lines) * _BOM_ROW_MM
+
+
+def _bom_avg_row_height(pdf, rows, panel_w: float,
+                        bom_ratios: list[float] | None,
+                        metric_qty: bool) -> float:
+    """材料表所有行按当前列宽折行后的平均行高（供 _bom_capacity 缩放容量）。"""
+    rows = list(rows)
+    if not rows or panel_w <= 0:
+        return _BOM_ROW_MM
+    anchors = _bom_column_anchors(0.0, panel_w, bom_ratios)
+    widths = _column_widths(anchors, 0.0, panel_w)
+    pdf.set_font("Helvetica", size=_BOM_FONT_PT)
+    total = sum(_row_height(_wrapped_row(pdf, _bom_row_cells(row, metric_qty),
+                                         widths))
+                for row in rows)
+    return total / len(rows)
+
+
+def _bom_capacity(region_h: float, show_cut_table: bool,
+                  avg_row_mm: float | None = None,
+                  split_y: float | None = None) -> int:
+    """单页 BOM 行容量估算（分页装箱约束，取整保守）。
+
+    avg_row_mm 为材料表行平均行高（文字折行后可大于 _BOM_ROW_MM）：容量按
+    行高比例缩放，拆页预算与折行后的实际占用一致；缺省按单行高估算。
+    split_y（图框设置分割线，距面板顶 mm）给定时：BOM 行只装分割线以上
+    区域（无尾部让位），切管区独立装行、互不挤压。
+    """
+    if split_y is not None and show_cut_table:
+        slots = max(4, int((split_y - _BOM_HEAD_MM) / _BOM_ROW_MM))
+        row = max(avg_row_mm or _BOM_ROW_MM, _BOM_ROW_MM)
+        return max(4, int(slots * _BOM_ROW_MM / row))
     head = _BOM_HEAD_MM + (_CUT_HEAD_MM if show_cut_table else 0.0)
     tail = _CUT_TAIL_MM if show_cut_table else _BOM_TAIL_MM
-    return max(4, int((region_h - head - tail) / _BOM_ROW_MM))
+    slots = max(4, int((region_h - head - tail) / _BOM_ROW_MM))
+    row = max(avg_row_mm or _BOM_ROW_MM, _BOM_ROW_MM)
+    return max(4, int(slots * _BOM_ROW_MM / row))
 
 
-def _bom_panel_pages(n_rows: int, n_cuts: int, h: float,
-                     show_cut_table: bool) -> list[tuple[int, int, int, int]]:
+def _bom_panel_pages(bom_heights: list[float], cut_heights: list[float],
+                     h: float, show_cut_table: bool,
+                     divider: float | None = None
+                     ) -> list[tuple[int, int, int, int]]:
     """BOM 面板行分片的唯一权威：材料表满自动续页的预判与绘制共用。
 
-    返回 [(bom_lo, bom_hi, cut_lo, cut_hi), ...]——第 0 片对应主图页面板，
-    其后每片对应一张"材料表续"页（同面板几何，从上片截断处继续）。
-    精确模拟旧版逐行绘制的 cursor 判定（含截断时 "..." 占 3mm 挤压后续
-    切割行空间的效果），保证分片边界与实际绘制完全一致。
+    bom_heights/cut_heights 是逐行折行后的行高（单行 = _BOM_ROW_MM，折行
+    按行数倍增）。返回 [(bom_lo, bom_hi, cut_lo, cut_hi), ...]——第 0 片
+    对应主图页面板，其后每片对应一张"材料表续"页（同面板几何，从上片截断
+    处继续）。按行高贪心累加分片（全部单行高时与旧版固定槽位分片逐片
+    等价），含截断时 "..." 占 _BOM_ROW_MM 挤压后续切割行空间的效果，保证
+    分片边界与实际绘制完全一致。
+
+    divider（图框设置分割线，距面板顶 mm）给定时：两区独立装行——BOM 区
+    止于分割线（"..." 不再挤压），切管区自分割线以下固定起排。
     """
     tail = _CUT_BAND_MM if show_cut_table else _BOM_TAIL_MM
+    cut_bottom = h - _CUT_TAIL_MM + _BOM_ROW_MM
+    if divider is not None and show_cut_table:
+        bom_bottom = divider            # BOM 区止于分割线
+        cut_start = divider             # 切管区自分割线下方起排
+    else:
+        # 行区底界沿用旧槽位公式的 1 行容差（h - tail + 1 行）
+        bom_bottom = h - tail + _BOM_ROW_MM
+        cut_start = None                # 流式：跟随 BOM 游标
+    n_bom, n_cut = len(bom_heights), len(cut_heights)
     pages: list[tuple[int, int, int, int]] = []
     bom_lo = cut_lo = 0
     for _ in range(10000):
-        slots_bom = max(0, int((h - _BOM_HEAD_MM - tail) // _BOM_ROW_MM) + 1)
-        bom_hi = min(bom_lo + slots_bom, n_rows)
-        bom_trunc = bom_hi < n_rows
-        cursor = _BOM_HEAD_MM + _BOM_ROW_MM * (bom_hi - bom_lo)
-        if bom_trunc:
-            cursor += _BOM_ROW_MM       # "..." 占位，挤压后续切割行空间
+        cursor = _BOM_HEAD_MM
+        bom_hi = bom_lo
+        while (bom_hi < n_bom
+               and cursor + bom_heights[bom_hi] <= bom_bottom + 1e-9):
+            cursor += bom_heights[bom_hi]
+            bom_hi += 1
+        if bom_hi < n_bom and cut_start is None:
+            cursor += _BOM_ROW_MM       # "..." 占位，挤压后续切割行空间（仅流式）
         cut_hi = cut_lo
-        if show_cut_table and n_cuts:
-            slots_cut = int((h - _CUT_TAIL_MM - cursor - _CUT_HEAD_MM)
-                            // _BOM_ROW_MM) + 1
-            cut_hi = min(cut_lo + max(0, slots_cut), n_cuts)
-        if (n_rows or n_cuts) and bom_hi == bom_lo and cut_hi == cut_lo:
+        if show_cut_table and n_cut:
+            cut_cursor = (cursor if cut_start is None else cut_start) \
+                + _CUT_HEAD_MM
+            while (cut_hi < n_cut
+                   and cut_cursor + cut_heights[cut_hi] <= cut_bottom + 1e-9):
+                cut_cursor += cut_heights[cut_hi]
+                cut_hi += 1
+        if ((n_bom or n_cut) and bom_hi == bom_lo and cut_hi == cut_lo):
             # 病态小面板（一行都装不下）防死循环：该片强制各含 1 行不丢行；
             # 正常面板 BOM 满页挤压切割行 0 行属真实语义，不受影响
-            bom_hi = bom_lo + 1
-            if cut_lo < n_cuts:
+            if bom_lo < n_bom:
+                bom_hi = bom_lo + 1
+            if cut_lo < n_cut:
                 cut_hi = cut_lo + 1
         pages.append((bom_lo, bom_hi, cut_lo, cut_hi))
-        if bom_hi >= n_rows and cut_hi >= n_cuts:
+        if bom_hi >= n_bom and cut_hi >= n_cut:
             return pages
         bom_lo, cut_lo = bom_hi, cut_hi
     return pages
@@ -282,12 +409,20 @@ def _draw_bom_panel(canvas: _Canvas, bom_rows: dict, cut_pieces: list[CutPiece],
                     show_cut_table: bool,
                     bom_ratios: list[float] | None = None,
                     cut_ratios: list[float] | None = None,
-                    part: int = 0) -> tuple[bool, bool]:
-    """Draw the BOM/cut-list panel; return (bom_truncated, cut_truncated).
+                    part: int = 0,
+                    divider: float | None = None) -> tuple[bool, bool, int]:
+    """Draw the BOM/cut-list panel; return (bom_truncated, cut_truncated,
+    n_parts).
 
     ``part`` selects which slice of ``_bom_panel_pages`` to draw: 0 = the
     on-drawing panel, >=1 = a "material list continued" page that resumes
-    from the previous slice's truncation point.
+    from the previous slice's truncation point.  单元格文字超过列宽自动折行，
+    行高 = 最多折行数 × _BOM_ROW_MM（单行与旧版 3mm 行高一致）；分页由
+    _bom_panel_pages 按折行后的行高贪心累加决定，n_parts 为面板总片数
+    （含主图页），续页循环直接使用。
+
+    divider（图框设置分割线，距面板顶 mm）给定时：BOM 区止于分割线并画出
+    分割横线，切管区自分割线下方起排（两区独立装行，与分片算法同口径）。
     """
     bom_truncated = False
     cut_truncated = False
@@ -300,15 +435,11 @@ def _draw_bom_panel(canvas: _Canvas, bom_rows: dict, cut_pieces: list[CutPiece],
     canvas.text((x + w / 2, cursor), "BILL OF MATERIALS", size=7.5)
     cursor += 2.0
 
-    if bom_ratios and len(bom_ratios) == 4:
-        col_item, col_desc, col_nps, col_qty = _ratio_anchors(x, w, bom_ratios)
-    else:
-        col_item = x + 1.5
-        col_desc = x + 9
-        col_nps = x + w - 22
-        col_qty = x + w - 9
+    bom_anchors = _bom_column_anchors(x, w, bom_ratios)
+    bom_widths = _column_widths(bom_anchors, x, w)
+    col_item, col_desc, col_nps, col_qty = bom_anchors
 
-    pdf.set_font("Helvetica", size=5.5)
+    pdf.set_font("Helvetica", size=_BOM_FONT_PT)
     pdf.text(col_item, cursor + 2.4, "PC")
     pdf.text(col_desc, cursor + 2.4, "DESCRIPTION")
     pdf.text(col_nps, cursor + 2.4, "NPS")
@@ -318,53 +449,64 @@ def _draw_bom_panel(canvas: _Canvas, bom_rows: dict, cut_pieces: list[CutPiece],
 
     rows = sorted(bom_rows.values(), key=lambda r: _item_sort_key(r["item"]))
     cuts_sorted = sorted(cut_pieces, key=lambda p: -p.cut_length)
-    bom_lo, bom_hi, cut_lo, cut_hi = _bom_panel_pages(
-        len(rows), len(cuts_sorted), h, show_cut_table)[part]
-    max_desc_chars = max(int((col_nps - col_desc) / 1.55), 8)
-    for row in rows[bom_lo:bom_hi]:
-        if row["class"] == "PIPE":
-            qty = (format_mm(row["length_in"] * 25.4) if metric_qty
-                   else format_feet_inches(row["length_in"]))
-        else:
-            qty = str(row["qty"])
-        # 图面 BOM：描述前带料号（项号列已是顺序号）
-        desc = row["description"]
-        if row["code"]:
-            desc = f"{row['code']}  {desc}"
-        desc = desc[:max_desc_chars]
-        pdf.set_font("Helvetica", size=5.5)
-        pdf.text(col_item, cursor + 2.6, str(row["item"]))
-        pdf.text(col_desc, cursor + 2.6, desc)
-        pdf.text(col_nps, cursor + 2.6, row["nps"])
-        pdf.text(col_qty, cursor + 2.6, qty)
-        cursor += 3.0
+    # 折行度量与绘制共用同一份折行结果（字号 5.5 已在表头前设好）
+    bom_wrapped = [_wrapped_row(pdf, _bom_row_cells(row, metric_qty),
+                                bom_widths) for row in rows]
+    bom_heights = [_row_height(cells) for cells in bom_wrapped]
+    if show_cut_table and cut_pieces:
+        cut_anchors = _cut_column_anchors(x, w, bom_anchors, cut_ratios)
+        cut_widths = _column_widths(cut_anchors, x, w)
+        cut_wrapped = [_wrapped_row(pdf, _cut_row_cells(piece,
+                                                        doc.units_coords),
+                                    cut_widths) for piece in cuts_sorted]
+        cut_heights = [_row_height(cells) for cells in cut_wrapped]
+    else:
+        cut_anchors = []
+        cut_wrapped = []
+        cut_heights = []
+    pages = _bom_panel_pages(bom_heights, cut_heights, h, show_cut_table,
+                             divider=divider)
+    bom_lo, bom_hi, cut_lo, cut_hi = pages[part]
+
+    for cell_lines in bom_wrapped[bom_lo:bom_hi]:
+        n_lines = max(len(ls) for ls in cell_lines)
+        for li in range(n_lines):
+            for col_x, lines in zip(bom_anchors, cell_lines):
+                if li < len(lines):
+                    pdf.text(col_x, cursor + 2.6 + li * _BOM_ROW_MM, lines[li])
+        cursor += n_lines * _BOM_ROW_MM
     if bom_hi < len(rows):
-        pdf.set_font("Helvetica", size=5.5)
-        pdf.text(col_item, cursor + 2.6, "...")
         bom_truncated = True
+        # 分割线制："..." 须在线上方装得下才画（行顶满线时不越线溢写）
+        if divider is None or cursor + 3.0 <= y + divider + 1e-9:
+            pdf.set_font("Helvetica", size=_BOM_FONT_PT)
+            pdf.text(col_item, cursor + 2.6, "...")
 
     if show_cut_table and cut_pieces:
-        # 切管表 3 列独立锚点组（默认沿用 BOM 前三列锚，比例给定时解耦）
-        if cut_ratios and len(cut_ratios) == 3:
-            cut_item, cut_nps, cut_len = _ratio_anchors(x, w, cut_ratios)
-        else:
-            cut_item, cut_nps, cut_len = col_item, col_desc, col_nps
+        cut_item, cut_nps, cut_len = cut_anchors
+        if divider is not None:
+            # 分割线制：从分割线起排并画横线（与 _bom_panel_pages 同口径）
+            cursor = y + divider
+            pdf.line(x, cursor, x + w, cursor)
         cursor += 3.0
         canvas.text((x + w / 2, cursor + 2), "CUT LIST", size=7.0)
         cursor += 4.0
-        pdf.set_font("Helvetica", size=5.5)
+        pdf.set_font("Helvetica", size=_BOM_FONT_PT)
         pdf.text(cut_item, cursor + 2.4, "CUT")
         pdf.text(cut_nps, cursor + 2.4, "NPS")
         pdf.text(cut_len, cursor + 2.4, "LENGTH")
         cursor += 3.2
         pdf.line(x, cursor, x + w, cursor)
-        for piece in cuts_sorted[cut_lo:cut_hi]:
-            pdf.text(cut_item, cursor + 2.6, piece.label)
-            pdf.text(cut_nps, cursor + 2.6, piece.nps)
-            pdf.text(cut_len, cursor + 2.6, piece.cut_length_text(doc.units_coords))
-            cursor += 3.0
+        for cell_lines in cut_wrapped[cut_lo:cut_hi]:
+            n_lines = max(len(ls) for ls in cell_lines)
+            for li in range(n_lines):
+                for col_x, lines in zip(cut_anchors, cell_lines):
+                    if li < len(lines):
+                        pdf.text(col_x, cursor + 2.6 + li * _BOM_ROW_MM,
+                                 lines[li])
+            cursor += n_lines * _BOM_ROW_MM
         if cut_hi < len(cuts_sorted):
-            pdf.set_font("Helvetica", size=5.5)
+            pdf.set_font("Helvetica", size=_BOM_FONT_PT)
             pdf.text(col_item, cursor + 2.6, "...")
             cut_truncated = True
 
@@ -376,7 +518,7 @@ def _draw_bom_panel(canvas: _Canvas, bom_rows: dict, cut_pieces: list[CutPiece],
         summary = "  ".join(f"{label}: {n}" for label, n in sorted(counts.items()))
         canvas.text((x + w / 2, y + h - 2.0), f"WELDS - {summary}", size=6.0)
 
-    return bom_truncated, cut_truncated
+    return bom_truncated, cut_truncated, len(pages)
 
 
 def _item_sort_key(item: str):
@@ -451,7 +593,11 @@ def _draw_title_block(canvas: _Canvas, doc: PcfDocument, options: RenderOptions,
     # Split the width right of the logo between the two field columns and the
     # optional DRAWING PROPERTIES / REQUIREMENTS list columns.
     avail_w = w - logo_w - 4
-    n_lists = (1 if options.properties else 0) + (1 if options.requirements else 0)
+    # 图框设置：属性块拖成独立面板（properties_rect）或整体隐藏时，标题栏
+    # 不再内嵌 DRAWING PROPERTIES 列（requirements 照旧）
+    embed_props = (bool(options.properties) and options.show_properties
+                   and options.properties_rect is None)
+    n_lists = (1 if embed_props else 0) + (1 if options.requirements else 0)
     fields_frac = {0: 1.0, 1: 0.64, 2: 0.5}[n_lists]
     col_w = avail_w * fields_frac / 2
     list_w = (avail_w * (1 - fields_frac) / n_lists) if n_lists else 0.0
@@ -467,7 +613,7 @@ def _draw_title_block(canvas: _Canvas, doc: PcfDocument, options: RenderOptions,
 
     # Drawing properties and requirements / quality notes on the right end.
     list_x = fields_x + 2 * col_w + 4
-    if options.properties:
+    if embed_props:
         _draw_title_list(pdf, list_x, y, h, "DRAWING PROPERTIES",
                          [f"{k}: {v}" for k, v in options.properties.items()])
         list_x += list_w
@@ -487,3 +633,26 @@ def _draw_title_list(pdf, x: float, y: float, h: float, heading: str,
     pdf.set_font("Helvetica", size=5.2)
     for n, line in enumerate(lines[:6]):
         pdf.text(x, y + 7.5 + n * 3.0, str(line)[:60])
+
+
+def _draw_properties_block(canvas: _Canvas, options: RenderOptions,
+                           x: float, y: float, w: float, h: float) -> None:
+    """DRAWING PROPERTIES 独立属性块（图框设置：位置/大小可拖、可整体隐藏）。
+
+    有框面板：居中标题 + 逐行 KEY: VALUE（超宽截断，超行数出 "..."）。
+    默认布局（properties_rect 未设）不走这里——属性仍内嵌标题栏右端列；
+    render 端仅在 _sheet_layout 解析出 prop_rect 时调用。
+    """
+    if not options.properties:
+        return
+    pdf = canvas.pdf
+    pdf.set_line_width(0.3)
+    pdf.rect(x, y, w, h, style="D")
+    canvas.text((x + w / 2, y + 4), "DRAWING PROPERTIES", size=5.5)
+    pdf.set_font("Helvetica", size=5.2)
+    n_rows = max(1, int((h - 8.0) // 3.0))
+    rows = list(options.properties.items())
+    for n, (k, v) in enumerate(rows[:n_rows]):
+        pdf.text(x + 1.5, y + 8.0 + n * 3.0, _fit_text(pdf, f"{k}: {v}", w - 3.0))
+    if len(rows) > n_rows:
+        pdf.text(x + 1.5, y + 8.0 + n_rows * 3.0, "...")

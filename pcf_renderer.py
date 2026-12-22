@@ -358,15 +358,29 @@ def render_preview_scene(pcf_path, north_axis=None, quadrant=None, paper=None,
                          to_scale=False, nts_min_mm=None, nts_max_mm=None,
                          skew_deg=None, encoding="auto",
                          bom_col_ratios=None, cut_col_ratios=None,
+                         layout=None, show_bom=None, show_cut_table=None,
+                         properties_rows=None, full_furniture=False,
                          weld_number_overrides=None):
     """实时预览（全矢量）：渲染单条管线的纯图面，返回 (SceneModel, RenderResult)。
 
     走矢量场景后端——不经临时 PDF/PyMuPDF 栅格化，GUI 主线程直接回
     放 SceneModel；RenderResult 携带焊点页坐标等元数据。
+    layout=图框布局设置（占位几何随面板矩形走）；show_bom/show_cut_table=
+    显隐开关；properties_rows=属性键值对 [[k,v],...]；full_furniture=True
+    时 preview=False——连同图框/BOM 面板/标题栏/属性块一起画进场景
+    （图框设置预览编辑模式用），普通预览保持纯图面。
     """
     from pcf import RenderOptions, load, render_scene
 
-    options = RenderOptions(preview=True)
+    options = RenderOptions(preview=not full_furniture)
+    lay = dict(layout) if layout else {}
+    if show_bom is not None:
+        lay["show_bom"] = bool(show_bom)
+    if show_cut_table is not None:
+        lay["show_cut_table"] = bool(show_cut_table)
+    if properties_rows is not None:
+        lay["properties_rows"] = properties_rows
+    _apply_layout(options, lay)
     if north_axis:
         options.north_axis = north_axis
     if quadrant:
@@ -424,6 +438,7 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
                      nts_min_mm=None, nts_max_mm=None, skew_deg=None,
                      encoding="auto", csv_encoding=None,
                      bom_col_ratios=None, cut_col_ratios=None,
+                     layout=None,
                      weld_number_overrides=None,
                      progress_cb=None, failures=None,
                      workers=None, cancel_event=None,
@@ -504,6 +519,7 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
         nts_max_mm=nts_max_mm, skew_deg=skew_deg,
         bom_col_ratios=list(bom_col_ratios) if bom_col_ratios else None,
         cut_col_ratios=list(cut_col_ratios) if cut_col_ratios else None,
+        layout=layout,
     )
 
     if workers is None:
@@ -776,7 +792,8 @@ def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
                       spool_key=None, detect_ffw=False,
                       nts_min_mm=None, nts_max_mm=None, skew_deg=None,
                       encoding="auto", bom_col_ratios=None,
-                      cut_col_ratios=None, weld_number_overrides=None,
+                      cut_col_ratios=None, layout=None,
+                      weld_number_overrides=None,
                       progress_cb=None) -> dict:
     """合并出图：把选中的 PCF 按厂区坐标合成一个虚拟文档，渲染为一份 PDF。
 
@@ -812,6 +829,7 @@ def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
         nts_max_mm=nts_max_mm, skew_deg=skew_deg,
         bom_col_ratios=list(bom_col_ratios) if bom_col_ratios else None,
         cut_col_ratios=list(cut_col_ratios) if cut_col_ratios else None,
+        layout=layout,
     )
     options = _prepare_options(pdf_path, common, cont_map.get(stem, []),
                                neighbour_docs)
@@ -931,12 +949,13 @@ def _render_system_sheet(path: Path, doc, common: dict,
 def render_merged_scene(entries, north_axis=None, quadrant=None,
                         to_scale=False, nts_min_mm=None, nts_max_mm=None,
                         skew_deg=None, encoding="auto",
-                        weld_number_overrides=None):
+                        layout=None, weld_number_overrides=None):
     """合并预览：合成虚拟文档的纯图面场景（无图框/材料表），返回 (SceneModel, RenderResult)。
 
     与 render_merged_pdf 同一合并构建（_build_merged_document），GUI 在
     合并出图完成后把预览画布切到合并总显示；焊点覆写取各文件并集传入，
-    与合并 PDF 的编号显示一致。
+    与合并 PDF 的编号显示一致。layout=图框布局设置（图框设置预览编辑
+    模式需要面板矩形参与几何计算）。
     """
     from pcf import RenderOptions, render_scene
 
@@ -949,6 +968,7 @@ def render_merged_scene(entries, north_axis=None, quadrant=None,
         cont_map = {}
 
     options = RenderOptions(preview=True)
+    _apply_layout(options, layout)
     if north_axis:
         options.north_axis = north_axis
     if quadrant:
@@ -983,6 +1003,40 @@ def _auto_workers(n_files: int) -> int:
         return 1
     cpu = os.cpu_count() or 4
     return max(1, min(cpu, 8, n_files))
+
+
+def _apply_layout(options: "RenderOptions", lay: dict | None) -> None:
+    """图框布局设置（GUI「图框设置」）→ RenderOptions：固定 mm 定位。
+
+    键：bom_panel [x,y,w,h] / bom_cut_divider mm / properties_panel
+    [x,y,w,h] / properties_visible bool / show_bom / show_cut_table /
+    properties_rows [[k,v],...]（属性键值对 GUI 编辑）。空/None=现行默认。
+    """
+    if not lay:
+        return
+    rect = lay.get("bom_panel")
+    if isinstance(rect, (list, tuple)) and len(rect) == 4:
+        options.bom_panel_rect = tuple(float(v) for v in rect)
+    if lay.get("bom_cut_divider") is not None:
+        options.bom_cut_divider = float(lay["bom_cut_divider"])
+    rect = lay.get("properties_panel")
+    if isinstance(rect, (list, tuple)) and len(rect) == 4:
+        options.properties_rect = tuple(float(v) for v in rect)
+    if "properties_visible" in lay:
+        options.show_properties = bool(lay["properties_visible"])
+    if "show_bom" in lay:
+        options.show_bom = bool(lay["show_bom"])
+    if "show_cut_table" in lay:
+        options.show_cut_table = bool(lay["show_cut_table"])
+    rows = lay.get("properties_rows")
+    if rows:
+        props = {}
+        for row in rows:
+            if isinstance(row, (list, tuple)) and len(row) >= 2 \
+                    and str(row[0]).strip():
+                props[str(row[0]).strip()] = str(row[1])
+        if props:
+            options.properties = props
 
 
 def _prepare_options(path: Path, common: dict, continuations,
@@ -1023,6 +1077,7 @@ def _prepare_options(path: Path, common: dict, continuations,
     options.drawing_no = path.stem
     options.continuations = continuations
     options.neighbour_docs = neighbour_docs
+    _apply_layout(options, common.get("layout"))
     return options
 
 

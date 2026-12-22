@@ -218,6 +218,59 @@ _EN = {
         "A render/export/scan is running; exiting may leave incomplete "
         "output files.\nQuit anyway?",
     "界面异常（已记录日志）": "UI Error (logged)",
+    # ---- 图框设置 ----
+    "图框": "Frame",
+    "图框设置": "Frame Settings",
+    "图框设置...": "Frame Settings...",
+    "重置图框布局": "Reset Frame Layout",
+    "显示开关": "Visibility",
+    "显示材料表": "Show BOM table",
+    "显示切管表": "Show cut list",
+    "显示属性块": "Show properties block",
+    "位置与大小（mm，相对图框左上角）":
+        "Position & Size (mm, relative to frame top-left)",
+    "调整对象:": "Adjust:",
+    "材料表+切管表": "BOM + Cut List",
+    "属性块": "Properties",
+    "X:": "X:", "Y:": "Y:", "宽:": "W:", "高:": "H:",
+    "BOM/切管分割线（距面板顶 mm，留空=自动）:":
+        "BOM/cut divider (mm from panel top; blank = auto):",
+    "恢复默认": "Restore Default",
+    "属性内容（DRAWING PROPERTIES 键值对）":
+        "Properties (DRAWING PROPERTIES key/value pairs)",
+    "键": "Key",
+    "值": "Value",
+    "添加": "Add",
+    "修改": "Edit",
+    "删除": "Delete",
+    "添加属性": "Add Property",
+    "修改属性": "Edit Property",
+    "键（英文，如 LINE SPEC）：": "Key (e.g. LINE SPEC):",
+    "键：": "Key:",
+    "值（如 CS150）：": "Value (e.g. CS150):",
+    "值：": "Value:",
+    "在预览中拖动调整": "Drag in Preview",
+    "退出拖动调整": "Exit Drag Mode",
+    "应用到预览": "Apply to Preview",
+    "布局编辑渲染中…": "Rendering layout edit view...",
+    "布局编辑渲染失败：{err}": "Layout edit render failed: {err}",
+    "请先在预览中打开一条管线或合并总图，再进入布局编辑":
+        "Open a pipeline or merged drawing in the preview before "
+        "entering layout edit",
+    "已有渲染任务进行中，请等待完成":
+        "A render job is running; please wait for it to finish",
+    "图框设置已保存": "Frame settings saved",
+    "已恢复默认图框布局": "Default frame layout restored",
+    "图框布局已是默认，无需重置":
+        "Frame layout is already default; nothing to reset",
+    "恢复默认图框布局？\n自定义的位置/大小/分割线将被清除":
+        "Restore default frame layout?\nCustom position/size/divider "
+        "will be cleared",
+    "布局编辑：拖动虚线框调整，确定后保存":
+        "Layout edit: drag the dashed boxes; changes save on OK",
+    "布局编辑：拖动块移动 · 拖手柄缩放 · 拖橙点调分割线 · 数值见设置弹窗":
+        "Drag box to move - drag handles to resize - drag orange dot "
+        "for divider - see dialog for values",
 }
 
 
