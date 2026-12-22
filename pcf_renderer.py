@@ -366,22 +366,29 @@ def render_preview_scene(pcf_path, north_axis=None, quadrant=None, paper=None,
 
     走矢量场景后端——不经临时 PDF/PyMuPDF 栅格化，GUI 主线程直接回
     放 SceneModel；RenderResult 携带焊点页坐标等元数据。
-    layout=图框布局设置（占位几何随面板矩形走）；show_bom/show_cut_table=
+    layout=图幅布局设置（占位几何随面板矩形走）；show_bom/show_cut_table=
     显隐开关；full_furniture=True 时 preview=False——连同图框/BOM 面板/
-    标题栏一起画进场景（图框设置预览编辑模式用），普通预览保持纯图面。
+    标题栏一起画进场景（图幅设置预览编辑模式用），普通预览保持纯图面。
     标题栏活动字段（layout.title_fields）按显隐/自填值/拖位逐字段画。
     """
     from pcf import RenderOptions, load, render_scene
 
     options = RenderOptions(preview=not full_furniture)
-    # paper 必须先于 _apply_layout 定稿：divider/frame_templates 按幅面键取
+    # paper 必须先于 _apply_layout 定稿：面板/分割线/字段/图框按幅面键取
     if paper:
         options.paper = paper
     lay = dict(layout) if layout else {}
-    if show_bom is not None:
-        lay["show_bom"] = bool(show_bom)
-    if show_cut_table is not None:
-        lay["show_cut_table"] = bool(show_cut_table)
+    if show_bom is not None or show_cut_table is not None:
+        # 覆盖参数写进当前幅面块（拷贝块避免写穿调用方 draft）
+        papers = dict(lay.get("papers") or {})
+        pk = str(options.paper).lower()
+        block = dict(papers.get(pk) or {})
+        if show_bom is not None:
+            block["show_bom"] = bool(show_bom)
+        if show_cut_table is not None:
+            block["show_cut_table"] = bool(show_cut_table)
+        papers[pk] = block
+        lay["papers"] = papers
     _apply_layout(options, lay)
     if north_axis:
         options.north_axis = north_axis
@@ -956,7 +963,7 @@ def render_merged_scene(entries, north_axis=None, quadrant=None,
 
     与 render_merged_pdf 同一合并构建（_build_merged_document），GUI 在
     合并出图完成后把预览画布切到合并总显示；焊点覆写取各文件并集传入，
-    与合并 PDF 的编号显示一致。layout=图框布局设置（图框设置预览编辑
+    与合并 PDF 的编号显示一致。layout=图幅布局设置（图幅设置预览编辑
     模式需要面板矩形参与几何计算）。
     """
     from pcf import RenderOptions, render_scene
@@ -970,14 +977,14 @@ def render_merged_scene(entries, north_axis=None, quadrant=None,
         cont_map = {}
 
     options = RenderOptions(preview=True)
+    # 合并总图固定 A1（同 render_merged_pdf 定稿），须先于 _apply_layout：
+    # 面板/分割线/字段/图框按幅面键取
+    options.paper = "a1"
     _apply_layout(options, layout)
     if north_axis:
         options.north_axis = north_axis
     if quadrant:
         options.quadrant = quadrant
-    # 合并总图固定 A1（同 render_merged_pdf 定稿）
-    options.paper = "a1"
-    _frame_for_paper(options, layout)
     options.not_to_scale = not to_scale
     if nts_min_mm is not None:
         options.nts_min_mm = float(nts_min_mm)
@@ -1008,63 +1015,97 @@ def _auto_workers(n_files: int) -> int:
     return max(1, min(cpu, 8, n_files))
 
 
-def _frame_for_paper(options: "RenderOptions", lay: dict | None) -> None:
-    """按 options.paper 幅面键取外部 DXF 图框实体（frame_templates）。
+def _paper_block(lay: dict | None, paper_key) -> dict | None:
+    """layout.papers[幅面键] 设置块（按幅面分套存储，缺块/缺键=默认）。"""
+    papers = (lay or {}).get("papers")
+    if not isinstance(papers, dict):
+        return None
+    p = papers.get(str(paper_key).lower())
+    return p if isinstance(p, dict) else None
 
-    合并图在 _apply_layout 之后才定稿 paper="a1"，须回头重取 a1 键。
-    """
+
+def _parse_title_fields(tfs) -> list:
+    """title_fields [{key,value,visible,pos},...] → 干净字段列表。"""
+    fields = []
+    for f in tfs:
+        if not isinstance(f, dict):
+            continue
+        key = str(f.get("key") or "").strip()
+        if not key:
+            continue
+        item = {"key": key, "value": str(f.get("value") or "").strip(),
+                "visible": bool(f.get("visible", True)), "pos": None}
+        pos = f.get("pos")
+        if isinstance(pos, (list, tuple)) and len(pos) == 2:
+            try:
+                item["pos"] = [float(pos[0]), float(pos[1])]
+            except (TypeError, ValueError):
+                pass
+        fields.append(item)
+    return fields
+
+
+def _frame_for_paper(options: "RenderOptions", lay: dict | None) -> None:
+    """paper 定稿晚于 _apply_layout 的路径（合并/系统图随后改 a1）：
+    按当前幅面块重取几何与家具（面板矩形/分割线/标题栏字段/DXF 图框）。
+    显隐开关不重取——合并样式随后强制关闭，重取会复活。"""
     options.frame_entities = None
-    ft = (lay or {}).get("frame_templates")
-    if isinstance(ft, dict):
-        clean = sanitize_entities(ft.get(str(options.paper).lower()))
+    p = _paper_block(lay, options.paper)
+    if not p:
+        return
+    rect = p.get("bom_panel")
+    if isinstance(rect, (list, tuple)) and len(rect) == 4:
+        options.bom_panel_rect = tuple(float(v) for v in rect)
+    dv = p.get("bom_cut_divider")
+    if dv is not None:
+        options.bom_cut_divider = float(dv)
+    tfs = p.get("title_fields")
+    if isinstance(tfs, list) and tfs:
+        fields = _parse_title_fields(tfs)
+        if fields:
+            options.title_fields = fields
+    ents = p.get("frame_entities")
+    if ents:
+        clean = sanitize_entities(ents)
         if clean:
             options.frame_entities = clean
 
 
 def _apply_layout(options: "RenderOptions", lay: dict | None) -> None:
-    """图框布局设置（GUI「图框设置」）→ RenderOptions：固定 mm 定位。
+    """图幅设置（GUI「图幅设置」弹窗，按幅面分套）→ RenderOptions。
 
-    键：bom_panel [x,y,w,h] / bom_cut_divider 按幅面分开记录
-    {paper: 距面板顶 mm}（取 options.paper 对应键，未记录幅面=浮动）/
-    show_bom / show_cut_table / title_fields [{key,value,visible,pos},...]
-    （标题栏活动字段：value 空=自动值、visible=False 隐藏、pos=[x,y] 相对
-    图框左上角 mm，None=默认槽位）。空/None=现行默认。
+    结构：{papers: {幅面键: {bom_panel [x,y,w,h] / bom_cut_divider
+    (距面板顶 mm 浮点) / show_bom / show_cut_table / title_fields
+    [{key,value,visible,pos},...] / frame_entities [DXF 实体,...]}}}，
+    只应用 options.paper 对应幅面块（标题栏活动字段：value 空=自动值、
+    visible=False 隐藏、pos=[x,y] 相对图框左上角 mm，None=默认槽位）。
+    空/None=现行默认。
     """
     if not lay:
         return
-    rect = lay.get("bom_panel")
+    p = _paper_block(lay, options.paper)
+    if not p:
+        return
+    rect = p.get("bom_panel")
     if isinstance(rect, (list, tuple)) and len(rect) == 4:
         options.bom_panel_rect = tuple(float(v) for v in rect)
-    dv = lay.get("bom_cut_divider")
-    if isinstance(dv, dict):
-        v = dv.get(str(options.paper).lower())
-        if v is not None:
-            options.bom_cut_divider = float(v)
-    if "show_bom" in lay:
-        options.show_bom = bool(lay["show_bom"])
-    if "show_cut_table" in lay:
-        options.show_cut_table = bool(lay["show_cut_table"])
-    tfs = lay.get("title_fields")
+    dv = p.get("bom_cut_divider")
+    if dv is not None:
+        options.bom_cut_divider = float(dv)
+    if "show_bom" in p:
+        options.show_bom = bool(p["show_bom"])
+    if "show_cut_table" in p:
+        options.show_cut_table = bool(p["show_cut_table"])
+    tfs = p.get("title_fields")
     if isinstance(tfs, list) and tfs:
-        fields = []
-        for f in tfs:
-            if not isinstance(f, dict):
-                continue
-            key = str(f.get("key") or "").strip()
-            if not key:
-                continue
-            item = {"key": key, "value": str(f.get("value") or "").strip(),
-                    "visible": bool(f.get("visible", True)), "pos": None}
-            pos = f.get("pos")
-            if isinstance(pos, (list, tuple)) and len(pos) == 2:
-                try:
-                    item["pos"] = [float(pos[0]), float(pos[1])]
-                except (TypeError, ValueError):
-                    pass
-            fields.append(item)
+        fields = _parse_title_fields(tfs)
         if fields:
             options.title_fields = fields
-    _frame_for_paper(options, lay)
+    ents = p.get("frame_entities")
+    if ents:
+        clean = sanitize_entities(ents)
+        if clean:
+            options.frame_entities = clean
 
 
 def _prepare_options(path: Path, common: dict, continuations,

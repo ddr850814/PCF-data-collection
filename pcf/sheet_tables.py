@@ -317,7 +317,7 @@ def _bom_capacity(region_h: float, show_cut_table: bool,
 
     avg_row_mm 为材料表行平均行高（文字折行后可大于 _BOM_ROW_MM）：容量按
     行高比例缩放，拆页预算与折行后的实际占用一致；缺省按单行高估算。
-    split_y（图框设置分割线，距面板顶 mm）给定时：BOM 行只装分割线以上
+    split_y（图幅设置分割线，距面板顶 mm）给定时：BOM 行只装分割线以上
     区域（无尾部让位），切管区独立装行、互不挤压。
     """
     if split_y is not None and show_cut_table:
@@ -344,7 +344,7 @@ def _bom_panel_pages(bom_heights: list[float], cut_heights: list[float],
     等价），含截断时 "..." 占 _BOM_ROW_MM 挤压后续切割行空间的效果，保证
     分片边界与实际绘制完全一致。
 
-    divider（图框设置分割线，距面板顶 mm）给定时：两区独立装行——BOM 区
+    divider（图幅设置分割线，距面板顶 mm）给定时：两区独立装行——BOM 区
     止于分割线（"..." 不再挤压），切管区自分割线以下固定起排。
     """
     tail = _CUT_BAND_MM if show_cut_table else _BOM_TAIL_MM
@@ -422,7 +422,7 @@ def _draw_bom_panel(canvas: _Canvas, bom_rows: dict, cut_pieces: list[CutPiece],
     _bom_panel_pages 按折行后的行高贪心累加决定，n_parts 为面板总片数
     （含主图页），续页循环直接使用。
 
-    divider（图框设置分割线，距面板顶 mm）给定时：BOM 区止于分割线并画出
+    divider（图幅设置分割线，距面板顶 mm）给定时：BOM 区止于分割线并画出
     分割横线，切管区自分割线下方起排（两区独立装行，与分片算法同口径）。
     """
     bom_truncated = False
@@ -559,7 +559,7 @@ _PROP_SKIP_VALUES = {"", "UNDEFINED", "NONE", "-"}
 
 
 def _pcf_field_keys(doc: PcfDocument) -> list[str]:
-    """首管线 PIPELINE-REFERENCE 块下可展示的字段键（图框设置字段列表用）。
+    """首管线 PIPELINE-REFERENCE 块下可展示的字段键（图幅设置字段列表用）。
 
     跳过内部字段（HIGHEST-WELD-NUMBER）与空值/UNDEFINED/NONE 值；合并图
     取首管线。找到的键默认隐藏（visible=False），勾开才显示。

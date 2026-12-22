@@ -92,7 +92,7 @@ _PAPERS = {
     "a1": (841.0, 594.0),        # 合并总图固定幅面（横向）
 }
 
-# 自定义幅面键（GUI 幅面设置弹窗添加）：custom-宽x高，尺寸自带在键里，
+# 自定义幅面键（GUI 图幅设置弹窗添加）：custom-宽x高，尺寸自带在键里，
 # 渲染端无需额外传参——出图/预览/NTS 分页三条路径都过 paper_size()
 _CUSTOM_PAPER_RE = re.compile(r"custom-(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)")
 
@@ -178,14 +178,14 @@ class RenderOptions:
     # 预览点击改号的编号覆盖表：{weld_key: 编号}，允许重复号，只动覆盖点；
     # 编号不落库（无 sidecar），GUI 经 render_preview_scene 传入。
     weld_number_overrides: dict[str, int] | None = None
-    # ---- 图框布局设置（GUI「图框设置」）：固定 mm 定位，None/默认 = 现行默认布局 ----
+    # ---- 图框布局设置（GUI「图幅设置」）：固定 mm 定位，None/默认 = 现行默认布局 ----
     # 材料表+切管表共框面板 (x, y, w, h)，页 mm；None=默认右侧栏。换纸型
     # 时 _sheet_layout 按页宽高 clamp，不溢出。
     bom_panel_rect: tuple[float, float, float, float] | None = None
     # BOM/切管区分割线：距面板顶 mm；None=现行流式布局（切管区随 BOM
     # 游标排布）。仅 show_cut_table 时生效。
     bom_cut_divider: float | None = None
-    # ---- 标题栏活动字段（图框设置）：[{key, value, visible, pos}, ...] ----
+    # ---- 标题栏活动字段（图幅设置）：[{key, value, visible, pos}, ...] ----
     # value 空=自动值（_auto_field_value）；非空=自填覆盖。visible=False 隐
     # 藏该字段；pos=[x,y] 相对图框左上角 mm（可拖到图面任意位置），None=
     # 标题栏默认槽位。None（未配置）=现行默认字段全画（老图无感）。
@@ -1063,7 +1063,7 @@ def _fitting_avoid_dirs(comps: list[tuple[Component, str]],
 
 def _clamp_rect(rect, page_w: float, page_h: float,
                 min_size: float = 20.0) -> tuple[float, float, float, float]:
-    """图框设置矩形夹回页内：尺寸下限保护 + 位置夹取，换纸型防溢出。"""
+    """图幅设置矩形夹回页内：尺寸下限保护 + 位置夹取，换纸型防溢出。"""
     x, y, w, h = (float(v) for v in rect)
     w = max(min_size, min(w, page_w - 12.0))
     h = max(min_size, min(h, page_h - 12.0))
@@ -1284,7 +1284,7 @@ def _render_pdf_nts(doc: PcfDocument, options: RenderOptions, backend, pdf,
     链式失败时回退旧整页路径（warp 兜底缩），保证出图不中断。
     """
     warnings: list[str] = []
-    # 图框布局统一解析（图框设置：面板固定 mm 定位；None=默认布局）。
+    # 图框布局统一解析（图幅设置：面板固定 mm 定位；None=默认布局）。
     # 标题栏活动字段不占绘图区避让，测量遍/绘制遍几何一致。
     border, bom_rect, title_rect, draw_region = _sheet_layout(
         page_w, page_h, options)
@@ -1317,7 +1317,7 @@ def _render_pdf_nts(doc: PcfDocument, options: RenderOptions, backend, pdf,
         avg_row = _bom_avg_row_height(
             _metrics(), _build_bom(doc, comps).values(), bom_rect[2],
             options.bom_col_ratios, is_metric_units(doc.units_coords))
-        # 分割线制（图框设置可拖）：BOM 行容量只装分割线以上区域
+        # 分割线制（图幅设置可拖）：BOM 行容量只装分割线以上区域
         capacity = _bom_capacity(bom_rect[3], options.show_cut_table, avg_row,
                                  split_y=options.bom_cut_divider)
     else:
@@ -1793,7 +1793,7 @@ def _render_document(
     # 同源」）：占位即图面几何——清零会让预览的 fit 布局/尺寸链/等级分界
     # 侧与 PDF 分叉（同 PCF 预览 22037 vs PDF 21656 实锤）。预览仍不画
     # 表格/图框本体（绘制层照旧按 preview 跳过），只共享空间占位。
-    # 图框布局统一解析（图框设置：面板固定 mm 定位；None=默认布局）
+    # 图框布局统一解析（图幅设置：面板固定 mm 定位；None=默认布局）
     border, bom_rect, title_rect, draw_region = _sheet_layout(
         page_w, page_h, options)
     spread = max(0.4, min(3.0, options.balloon_spread))

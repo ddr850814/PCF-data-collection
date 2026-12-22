@@ -134,7 +134,7 @@ def _save_settings(data):
         pass
 
 
-# 自定义幅面键（幅面设置弹窗添加）：custom-宽x高，键里自带尺寸，
+# 自定义幅面键（图幅设置弹窗添加）：custom-宽x高，键里自带尺寸，
 # 正则与出界范围须与渲染端 pcf.render.paper_size 保持一致
 _CUSTOM_PAPER_RE = re.compile(r"custom-(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)")
 _CUSTOM_PAPER_MIN, _CUSTOM_PAPER_MAX = 80.0, 3000.0
@@ -306,7 +306,7 @@ class PcfApp:
         self._preview_quadrant = None
         # 合并总图预览的最近一次参数：北向标切象限后按它重渲染
         self._merged_preview_last = None
-        # 图框设置布局编辑模式：_layout_scene=含家具全场景（后台产出），
+        # 图幅设置布局编辑模式：_layout_scene=含家具全场景（后台产出），
         # _layout_drag=拖拽状态，_layout_active=当前选中块，_layout_draft=
         # 弹窗/拖拽共用的工作副本（确定才落 render_settings["layout"]）
         self._layout_edit = False
@@ -315,11 +315,9 @@ class PcfApp:
         self._layout_active = None
         self._layout_draft = None
         self._layout_dialog = None
-        # 幅面设置弹窗（与图框设置弹窗共享 draft）；_paper_dialog_load=
-        # 弹窗分割线数值框回填钩子；_layout_edit_paper=编辑预览幅面覆盖
-        # （None=出图幅面；合并总图固定 a1 忽略覆盖）
-        self._paper_dialog = None
-        self._paper_dialog_load = None
+        # 图幅设置弹窗钩子：_layout_dialog_load=数值框回填、
+        # _layout_edit_paper=编辑预览幅面覆盖（None=出图幅面；合并总图固定
+        # a1 忽略覆盖）
         self._layout_edit_paper = None
         # 焊点编号覆盖（不落库）：{pcf 路径: {weld_key: 编号}}，允许重复号
         self._weld_overrides = {}
@@ -414,9 +412,9 @@ class PcfApp:
             "to_scale": False, "nts_min": 8.0, "nts_max": 70.0,
             "skew": 10.0, "spool": "", "ffw": False, "encoding": "auto",
             "bom_ratios": None, "cut_ratios": None,
-            # 图框布局设置（图框设置弹窗）：固定 mm 定位，None=现行默认布局
+            # 图幅布局设置（图幅设置弹窗）：固定 mm 定位，None=现行默认布局
             "layout": None,
-            # 自定义幅面表 {custom-宽x高: [w, h]}（幅面设置弹窗添加并持久化）
+            # 自定义幅面表 {custom-宽x高: [w, h]}（图幅设置弹窗添加并持久化）
             "custom_papers": {},
         }
         saved_rs = self._settings.get("render_settings") or {}
@@ -576,12 +574,10 @@ class PcfApp:
         lang_menu.add_radiobutton(label="English", value="en", variable=self._lang_var,
                                   command=lambda: self._switch_lang("en"))
         menubar.add_cascade(label=tr("语言"), menu=lang_menu)
-        # 「图框」菜单：材料表/切管表/属性块的布局与显隐（图框设置弹窗 +
-        # 预览拖拽编辑），及一键恢复默认布局
+        # 「图框」菜单：材料表/切管表/标题栏字段/DXF 图框按幅面分套设置
+        # （图幅设置弹窗 + 预览拖拽编辑），及一键恢复默认布局
         frame_menu = tk.Menu(menubar, tearoff=0)
-        frame_menu.add_command(label=tr("图框设置..."),
-                               command=self._open_layout_settings)
-        frame_menu.add_command(label=tr("幅面设置..."),
+        frame_menu.add_command(label=tr("图幅设置..."),
                                command=self._open_paper_settings)
         frame_menu.add_command(label=tr("重置图框布局"),
                                command=self._reset_layout)
@@ -1055,7 +1051,7 @@ class PcfApp:
     def _draw_scene(self, include_furniture=False):
         """按当前缩放/平移状态把缓存场景回放到画布（全矢量，缩放无损）。
         include_furniture=True 按整页回放、家具图元照画且不叠加 GUI 角标
-        （北向标/焊点标记）——图框设置预览编辑模式用它画含家具全场景"""
+        （北向标/焊点标记）——图幅设置预览编辑模式用它画含家具全场景"""
         scene = self._active_scene()
         if scene is None:
             return
@@ -1964,125 +1960,171 @@ class PcfApp:
 
     # ==================== 轴测图渲染 ====================
 
-    # ==================== 图框设置（布局编辑模式） ====================
+    # ==================== 图幅设置（布局编辑模式） ====================
 
     _LAYOUT_RECT_KEY = {"bom": "bom_panel"}
 
-    # 标题栏固定字段的默认集（进入图框设置/编辑模式初始化 draft 用；与
+    # 标题栏固定字段的默认集（进入图幅设置/编辑模式初始化 draft 用；与
     # 渲染端未配置时的默认字段同序）
     _DEFAULT_TITLE_FIELDS = ("PROJECT", "JOB", "LINE", "DRAWING NO.",
                              "DATE", "REV", "SHEET")
 
     @staticmethod
     def _sanitize_layout(lay):
-        """清洗 layout 配置（settings.json 载入/保存共用）：rect 四值浮点、
-        divider 按幅面 {paper: mm≥14}、布尔键、标题栏字段
-        [{key,value,visible,pos}]；全空返回 None（=默认布局）"""
+        """清洗 layout 配置（settings.json 载入/保存共用）。新版结构按幅面
+        分套：{papers: {幅面键: {bom_panel [x,y,w,h] / bom_cut_divider mm /
+        show_bom / show_cut_table / title_fields [{key,value,visible,pos}] /
+        frame_entities [...]}}}，键白名单=内置幅面+合法自定义键，空块丢弃。
+        旧版扁平结构（全局 bom_panel/show/title_fields + 按幅面 dict 的
+        bom_cut_divider/frame_templates）原位迁移：全局值复制进每个出现过的
+        幅面（含全部内置幅面），旧按幅面表拆进各自块——老配置打开即新版，
+        各幅面所见与迁移前一致。全空返回 None（=默认布局）"""
         if not isinstance(lay, dict):
             return None
-        clean = {}
 
-        def rect(key):
-            v = lay.get(key)
-            if not isinstance(v, (list, tuple)) or len(v) != 4:
+        def clean_block(b):
+            if not isinstance(b, dict):
                 return None
-            try:
-                vals = [float(x) for x in v]
-            except (TypeError, ValueError):
-                return None
-            if not all(math.isfinite(x) for x in vals):
-                return None
-            return vals
-
-        r = rect("bom_panel")
-        if r:
-            clean["bom_panel"] = r
-        dv = lay.get("bom_cut_divider")
-        if isinstance(dv, dict):
-            # 按幅面分开记录：{paper: 距面板顶 mm}
-            cd = {}
-            for pk, pv in dv.items():
+            c = {}
+            r = b.get("bom_panel")
+            if isinstance(r, (list, tuple)) and len(r) == 4:
                 try:
-                    d = float(pv)
-                    if math.isfinite(d) and d >= 14.0:
-                        cd[str(pk).lower()] = d
+                    vals = [float(x) for x in r]
                 except (TypeError, ValueError):
-                    continue
-            if cd:
-                clean["bom_cut_divider"] = cd
-        for k in ("show_bom", "show_cut_table"):
-            v = lay.get(k)
-            if isinstance(v, bool):
-                clean[k] = v
-        tfs = lay.get("title_fields")
-        if isinstance(tfs, list):
-            ff = []
-            for f in tfs:
-                if not isinstance(f, dict):
-                    continue
-                key = str(f.get("key") or "").strip()
-                if not key:
-                    continue
-                item = {"key": key,
-                        "value": str(f.get("value") or "").strip(),
-                        "visible": bool(f.get("visible", True))}
-                pos = f.get("pos")
-                if isinstance(pos, (list, tuple)) and len(pos) == 2:
-                    try:
-                        pv = [float(pos[0]), float(pos[1])]
-                        if all(math.isfinite(x) for x in pv):
-                            item["pos"] = pv
-                    except (TypeError, ValueError):
-                        pass
-                ff.append(item)
-            if ff:
-                clean["title_fields"] = ff
-        # 外部 DXF 图框：{paper: 实体列表}，键白名单=内置幅面+合法自定义键
-        ft = lay.get("frame_templates")
-        if isinstance(ft, dict):
-            fd = {}
-            for pk, ents in ft.items():
+                    vals = None
+                if vals and all(math.isfinite(x) for x in vals):
+                    c["bom_panel"] = vals
+            dv = b.get("bom_cut_divider")
+            if isinstance(dv, (int, float)) and not isinstance(dv, bool):
+                try:
+                    d = float(dv)
+                    if math.isfinite(d) and d >= 14.0:
+                        c["bom_cut_divider"] = d
+                except (TypeError, ValueError):
+                    pass
+            for k in ("show_bom", "show_cut_table"):
+                v = b.get(k)
+                if isinstance(v, bool):
+                    c[k] = v
+            tfs = b.get("title_fields")
+            if isinstance(tfs, list):
+                ff = []
+                for f in tfs:
+                    if not isinstance(f, dict):
+                        continue
+                    key = str(f.get("key") or "").strip()
+                    if not key:
+                        continue
+                    item = {"key": key,
+                            "value": str(f.get("value") or "").strip(),
+                            "visible": bool(f.get("visible", True))}
+                    pos = f.get("pos")
+                    if isinstance(pos, (list, tuple)) and len(pos) == 2:
+                        try:
+                            pv = [float(pos[0]), float(pos[1])]
+                            if all(math.isfinite(x) for x in pv):
+                                item["pos"] = pv
+                        except (TypeError, ValueError):
+                            pass
+                    ff.append(item)
+                if ff:
+                    c["title_fields"] = ff
+            ents = b.get("frame_entities")
+            if ents:
+                got = sanitize_frame_entities(ents)
+                if got:
+                    c["frame_entities"] = got
+            return c or None
+
+        papers_in = lay.get("papers")
+        if isinstance(papers_in, dict):
+            blocks = {}
+            for pk, b in papers_in.items():
                 key = str(pk).lower()
                 if key not in _PAPER_KEYS and _custom_paper_size(key) is None:
                     continue
+                c = clean_block(b)
+                if c:
+                    blocks[key] = c
+            return {"papers": blocks} if blocks else None
+
+        # ---- 旧版扁平结构迁移 ----
+        def paper_map(name):
+            m = lay.get(name)
+            if not isinstance(m, dict):
+                return {}
+            out = {}
+            for pk, v in m.items():
+                key = str(pk).lower()
+                if key not in _PAPER_KEYS and _custom_paper_size(key) is None:
+                    continue
+                out[key] = v
+            return out
+
+        dv_map = paper_map("bom_cut_divider")
+        ft_map = paper_map("frame_templates")
+        g = clean_block(lay)  # 认识旧全局 bom_panel/show_*/title_fields
+        seeds = set(_PAPER_KEYS) | set(dv_map) | set(ft_map)
+        blocks = {}
+        for key in sorted(seeds):
+            b = dict(g or {})
+            d = dv_map.get(key)
+            if isinstance(d, (int, float)) and not isinstance(d, bool):
+                try:
+                    d = float(d)
+                    if math.isfinite(d) and d >= 14.0:
+                        b["bom_cut_divider"] = d
+                except (TypeError, ValueError):
+                    pass
+            ents = ft_map.get(key)
+            if ents:
                 got = sanitize_frame_entities(ents)
                 if got:
-                    fd[key] = got
-            if fd:
-                clean["frame_templates"] = fd
-        return clean or None
+                    b["frame_entities"] = got
+            if b:
+                blocks[key] = b
+        return {"papers": blocks} if blocks else None
 
     def _prune_orphan_papers(self, clean):
-        """丢弃未登记自定义幅面的图框/分割线残留键（如幅面设置里添加后点
-        取消，共享 draft 仍留着该尺寸的图框，从图框设置保存时会写进配置）"""
+        """丢弃未登记自定义幅面的幅面块残留（如添加后点取消，draft 仍留着
+        该幅面整套设置，保存时会写进配置）"""
         if not clean:
             return clean
         allowed = set(_PAPER_KEYS) | set(
             self.render_settings.get("custom_papers") or {})
-        for key in ("frame_templates", "bom_cut_divider"):
-            m = clean.get(key)
-            if isinstance(m, dict):
-                for k in [k for k in m if k not in allowed]:
-                    m.pop(k)
-                if not m:
-                    clean.pop(key, None)
+        papers = clean.get("papers")
+        if isinstance(papers, dict):
+            for k in [k for k in papers if str(k).lower() not in allowed]:
+                papers.pop(k)
+            if not papers:
+                clean.pop("papers", None)
         return clean or None
 
-    def _ensure_title_fields(self, d):
-        """draft 无 title_fields 时填默认字段集（全部显示、默认槽位）——
-        与渲染端未配置时的默认字段同序，保存后视觉不变"""
+    def _ensure_title_fields(self, d, pk=None):
+        """幅面块无 title_fields 时填默认字段集（全部显示、默认槽位）——
+        与渲染端未配置时的默认字段同序，保存后视觉不变。默认补当前编辑
+        场景幅面块（合并图固定 a1、单管=幅面覆盖键）"""
         if not isinstance(d, dict):
             return
-        if not d.get("title_fields"):
-            d["title_fields"] = [
+        key = str(pk).lower() if pk else self._layout_scene_paper_key()
+        block = d.setdefault("papers", {}).setdefault(key, {})
+        if not block.get("title_fields"):
+            block["title_fields"] = [
                 {"key": k, "value": "", "visible": True, "pos": None}
                 for k in self._DEFAULT_TITLE_FIELDS]
 
-    @staticmethod
-    def _merge_pcf_title_fields(draft, pcf_path, encoding):
-        """PCF 提取字段并入 draft.title_fields（后台线程调用）：配置已有
-        键保留用户设置，PCF 新键 append {value:"", visible:False, pos:None}
-        （找到即列出、默认隐藏，勾开才显示）。合并图取首文件。"""
+    def _layout_scene_paper_key(self):
+        """布局编辑场景实际渲染的幅面键（draft 读写都以它为准）：合并/系统
+        总图固定 a1，单管=幅面覆盖键（_layout_edit_paper，默认出图幅面）"""
+        src = getattr(self, "_layout_source", None)
+        if src is not None and src[0] != "single":
+            return "a1"
+        return self._layout_paper_key()
+
+    def _merge_pcf_title_fields(self, draft, pcf_path, encoding, pk=None):
+        """PCF 提取字段并入 draft.papers[幅面].title_fields（后台线程调用）：
+        配置已有键保留用户设置，PCF 新键 append {value:"", visible:False,
+        pos:None}（找到即列出、默认隐藏，勾开才显示）。合并图取首文件。"""
         if not isinstance(draft, dict) or not pcf_path:
             return
         try:
@@ -2093,14 +2135,13 @@ class PcfApp:
             keys = _pcf_field_keys(doc)
         except Exception:
             return
-        fields = draft.get("title_fields")
+        key = str(pk).lower() if pk else self._layout_scene_paper_key()
+        block = draft.setdefault("papers", {}).setdefault(key, {})
+        fields = block.get("title_fields")
         if not fields:
-            app = getattr(PcfApp, "_DEFAULT_TITLE_FIELDS",
-                          ("PROJECT", "JOB", "LINE", "DRAWING NO.",
-                           "DATE", "REV", "SHEET"))
             fields = [{"key": k, "value": "", "visible": True, "pos": None}
-                      for k in app]
-            draft["title_fields"] = fields
+                      for k in self._DEFAULT_TITLE_FIELDS]
+            block["title_fields"] = fields
         have = {str(f.get("key") or "").strip().upper() for f in fields
                 if isinstance(f, dict)}
         for k in keys:
@@ -2108,9 +2149,10 @@ class PcfApp:
                 fields.append({"key": k, "value": "", "visible": False,
                                "pos": None})
 
-    def _merge_pcf_fields_async(self, done=None):
-        """后台合并 PCF 提取字段进当前 draft（图框设置弹窗打开时调用），
-        完成后主线程回调 done（刷新字段列表）"""
+    def _merge_pcf_fields_async(self, done=None, pk=None):
+        """后台合并 PCF 提取字段进当前 draft 的幅面块（图幅设置弹窗打开时
+        调用；pk=弹窗当前幅面键，缺省=编辑场景幅面），完成后主线程回调
+        done（刷新字段列表）"""
         src = None
         if getattr(self, "_preview_path", None):
             src = (self._preview_path, self.render_settings.get("encoding", "auto"))
@@ -2121,7 +2163,7 @@ class PcfApp:
         def work():
             d = self._layout_draft
             if d is not None and src:
-                self._merge_pcf_title_fields(d, src[0], src[1])
+                self._merge_pcf_title_fields(d, src[0], src[1], pk)
             if done is not None:
                 self._post(done)
         if src:
@@ -2130,7 +2172,7 @@ class PcfApp:
     def _reset_layout(self):
         """菜单「重置图框布局」：清自定义布局回默认（老图逐毫米一致）"""
         if not self.render_settings.get("layout"):
-            messagebox.showinfo(tr("图框设置"), tr("图框布局已是默认，无需重置"),
+            messagebox.showinfo(tr("图幅设置"), tr("图框布局已是默认，无需重置"),
                                 parent=self.root)
             return
         if not messagebox.askokcancel(
@@ -2173,19 +2215,20 @@ class PcfApp:
             src = ("merged",) + tuple(self._merged_preview_last)
         else:
             messagebox.showinfo(
-                tr("图框设置"),
+                tr("图幅设置"),
                 tr("请先在预览中打开一条管线或合并总图，再进入布局编辑"),
                 parent=self.root)
             return False
         if not self._render_lock.acquire(blocking=False):
-            messagebox.showinfo(tr("图框设置"), tr("已有渲染任务进行中，请等待完成"),
+            messagebox.showinfo(tr("图幅设置"), tr("已有渲染任务进行中，请等待完成"),
                                 parent=self.root)
             return False
         if self._layout_draft is None:
             self._layout_draft = self._sanitize_layout(
                 self.render_settings.get("layout")) or {}
-        self._ensure_title_fields(self._layout_draft)
         self._layout_source = src
+        # 默认字段补进编辑场景幅面块（合并固定 a1；须先定 source 再取场景键）
+        self._ensure_title_fields(self._layout_draft)
         self._preview_token = getattr(self, "_preview_token", 0) + 1
         self._layout_render_job(src, dict(self._layout_draft), self._preview_token)
         return True
@@ -2203,13 +2246,15 @@ class PcfApp:
                 merged_fields = None
                 try:
                     import pcf_renderer
+                    pk = self._layout_paper_key()
                     self._merge_pcf_title_fields(
-                        draft, pcf_path, s.get("encoding", "auto"))
-                    merged_fields = draft.get("title_fields")
+                        draft, pcf_path, s.get("encoding", "auto"), pk)
+                    merged_fields = (((draft.get("papers") or {})
+                                      .get(pk) or {}).get("title_fields"))
                     scene, _res = pcf_renderer.render_preview_scene(
                         pcf_path, north_axis=s["north"],
                         quadrant=(self._preview_quadrant or s["quadrant"]),
-                        paper=self._layout_paper_key(), to_scale=s["to_scale"],
+                        paper=pk, to_scale=s["to_scale"],
                         nts_min_mm=s["nts_min"], nts_max_mm=s["nts_max"],
                         skew_deg=s["skew"], encoding=s.get("encoding", "auto"),
                         bom_col_ratios=s.get("bom_ratios"),
@@ -2232,7 +2277,9 @@ class PcfApp:
                         def sync_fields():
                             d = self._layout_draft
                             if d is not None:
-                                d["title_fields"] = merged_fields
+                                b = d.setdefault("papers", {}).setdefault(
+                                    pk, {})
+                                b["title_fields"] = merged_fields
                             rf = getattr(self, "_layout_dialog_reload_fields",
                                          None)
                             if rf is not None:
@@ -2249,7 +2296,8 @@ class PcfApp:
                 try:
                     import pcf_renderer
                     self._merge_pcf_title_fields(draft, paths[0], encoding)
-                    merged_fields = draft.get("title_fields")
+                    merged_fields = (((draft.get("papers") or {})
+                                      .get("a1") or {}).get("title_fields"))
                     scene, _res = pcf_renderer.render_merged_scene(
                         [(p, None) for p in paths], north_axis=north,
                         quadrant=(self._preview_quadrant or quadrant),
@@ -2272,7 +2320,9 @@ class PcfApp:
                         def sync_fields():
                             d = self._layout_draft
                             if d is not None:
-                                d["title_fields"] = merged_fields
+                                b = d.setdefault("papers", {}).setdefault(
+                                    "a1", {})
+                                b["title_fields"] = merged_fields
                             rf = getattr(self, "_layout_dialog_reload_fields",
                                          None)
                             if rf is not None:
@@ -2328,11 +2378,6 @@ class PcfApp:
         self._layout_dialog = None
         self._layout_dialog_load = None
         self._layout_dialog_reload_fields = None
-        pdlg = getattr(self, "_paper_dialog", None)
-        if pdlg is not None and pdlg.winfo_exists():
-            pdlg.destroy()
-        self._paper_dialog = None
-        self._paper_dialog_load = None
         self._layout_dialog_refresh_frame = None
 
     def _exit_layout_edit(self):
@@ -2353,7 +2398,7 @@ class PcfApp:
             self._draw_scene()
 
     def _layout_paper_key(self):
-        """布局编辑当前生效的幅面键：幅面设置弹窗可用 _layout_edit_paper
+        """布局编辑当前生效的幅面键：图幅设置弹窗可用 _layout_edit_paper
         覆盖（仅单管编辑；合并总图固定 a1 忽略覆盖），默认=出图设置幅面"""
         src = getattr(self, "_layout_source", None)
         if src is None or src[0] == "single":
@@ -2374,26 +2419,26 @@ class PcfApp:
         pages = scene.pages or [scene]
         page = pages[min(getattr(self, "_preview_page", 0), len(pages) - 1)]
         pw, ph = page.page_w_mm, page.page_h_mm
-        draft = self._layout_draft or {}
+        # 按幅面分套：取编辑场景实际渲染的幅面块（合并/系统总图固定 a1）
+        block = (((self._layout_draft or {}).get("papers") or {})
+                 .get(self._layout_scene_paper_key()) or {})
         border = 6.0
         title_h = ph * 0.16
         rects = {}
-        if draft.get("show_bom", True):
-            r = draft.get("bom_panel")
+        if block.get("show_bom", True):
+            r = block.get("bom_panel")
             if r is None:
                 bom_w = pw * 0.24
                 r = (pw - border - bom_w, border + 2.0, bom_w - 2.0,
                      ph - 2 * border - title_h - 4.0)
             rects["bom"] = tuple(r)
         divider = None
-        if draft.get("show_cut_table", True) and "bom" in rects:
-            dv = draft.get("bom_cut_divider")
-            if isinstance(dv, dict):
-                dv = dv.get(self._layout_paper_key())
+        if block.get("show_cut_table", True) and "bom" in rects:
+            dv = block.get("bom_cut_divider")
             if dv is not None:
                 divider = min(max(float(dv), 14.0), rects["bom"][3] - 14.0)
         fields = []
-        tfs = draft.get("title_fields") or []
+        tfs = block.get("title_fields") or []
         free = []
         for idx, f in enumerate(tfs):
             if not isinstance(f, dict) or not f.get("visible", True):
@@ -2535,12 +2580,15 @@ class PcfApp:
             return
         (pw, ph), rects, _div, _fields = geo
         draft = self._layout_draft
+        # 按幅面分套：拖拽写进当前编辑场景幅面块（合并/系统总图固定 a1）
+        block = (draft.setdefault("papers", {})
+                      .setdefault(self._layout_scene_paper_key(), {}))
         kind = d[0]
         if kind == "field":
             _, idx, (px0, py0), (ax0, ay0) = d
             nx = min(max(ax0 + (x - px0), 4.0), pw - 4.0)
             ny = min(max(ay0 + (y - py0), 4.0), ph - 4.0)
-            tfs = draft.setdefault("title_fields", [])
+            tfs = block.setdefault("title_fields", [])
             if 0 <= idx < len(tfs):
                 tfs[idx]["pos"] = [round(nx - 6.0, 2), round(ny - 6.0, 2)]
             self._preview_dragged = True
@@ -2551,8 +2599,7 @@ class PcfApp:
             rx0, ry0, rw, rh = r0
             nx = min(max(rx0 + (x - px0), 2.0), pw - rw - 2.0)
             ny = min(max(ry0 + (y - py0), 2.0), ph - rh - 2.0)
-            draft[self._LAYOUT_RECT_KEY[key]] = [
-                round(nx, 2), round(ny, 2), rw, rh]
+            block["bom_panel"] = [round(nx, 2), round(ny, 2), rw, rh]
             self._preview_dragged = True
         elif kind == "resize":
             _, key, name, r0 = d
@@ -2568,7 +2615,7 @@ class PcfApp:
                 y0 = max(min(y, y1 - 30.0), 0.0)
             elif name.startswith("s"):
                 y1 = min(max(y, y0 + 30.0), ph)
-            draft[self._LAYOUT_RECT_KEY[key]] = [
+            block["bom_panel"] = [
                 round(x0, 2), round(y0, 2), round(x1 - x0, 2), round(y1 - y0, 2)]
             self._preview_dragged = True
         elif kind == "divider":
@@ -2576,11 +2623,7 @@ class PcfApp:
             if not r:
                 return
             dv = min(max(y - r[1], 14.0), r[3] - 14.0)
-            dd = draft.get("bom_cut_divider")
-            if not isinstance(dd, dict):
-                dd = {}
-            dd[self._layout_paper_key()] = round(dv, 2)
-            draft["bom_cut_divider"] = dd
+            block["bom_cut_divider"] = round(dv, 2)
             self._preview_dragged = True
         else:
             return
@@ -2626,15 +2669,10 @@ class PcfApp:
         rf = getattr(self, "_layout_dialog_reload_fields", None)
         if rf is not None:
             rf()
-        else:
-            load = getattr(self, "_layout_dialog_load", None)
-            dlg = getattr(self, "_layout_dialog", None)
-            if load is not None and dlg is not None and dlg.winfo_exists():
-                load()
-        pl = getattr(self, "_paper_dialog_load", None)
-        pd = getattr(self, "_paper_dialog", None)
-        if pl is not None and pd is not None and pd.winfo_exists():
-            pl()
+        load = getattr(self, "_layout_dialog_load", None)
+        dlg = getattr(self, "_layout_dialog", None)
+        if load is not None and dlg is not None and dlg.winfo_exists():
+            load()
 
     def _draw_layout_scene(self):
         """布局编辑重放：含家具全场景 + 虚线框覆盖层"""
@@ -2697,9 +2735,11 @@ class PcfApp:
                       text=tr("布局编辑：拖动块移动 · 拖手柄缩放 · 拖橙点调分割线 · 拖绿点移动标题栏字段 · 数值见设置弹窗"),
                       fill="#5f6368", font=("Microsoft YaHei", 9), tags="layoutov")
 
-    def _open_layout_settings(self):
-        """图框设置弹窗（非模态）：显隐开关 + 数值框 + 标题栏活动字段
-        （键/值/显隐/位置）增删改，与预览布局编辑模式（拖拽）双向同步；
+    def _open_paper_settings(self):
+        """图幅设置弹窗（非模态，原图框+幅面两弹窗合并）：顶部选幅面+外部
+        DXF 图框，下方显隐/BOM 面板矩形/分割线/标题栏字段——全部按幅面分套
+        存（papers[幅面键]），切换幅面即切换整套设置；下拉幅面与预览联动
+        （编辑中切幅面即重画该幅面页面，合并总图固定 a1 忽略覆盖）。
         确定才落 render_settings"""
         dlg = getattr(self, "_layout_dialog", None)
         if dlg is not None and dlg.winfo_exists():
@@ -2709,57 +2749,263 @@ class PcfApp:
             return
         dlg = ttkb.Toplevel(self.root)
         self._layout_dialog = dlg
-        dlg.title(tr("图框设置"))
+        dlg.title(tr("图幅设置"))
         dlg.transient(self.root)
         dlg.resizable(False, False)
         cur = self._sanitize_layout(self.render_settings.get("layout")) or {}
         self._layout_draft = dict(cur)
-        self._ensure_title_fields(self._layout_draft)
-        pw, ph = _paper_size_mm(self.render_settings.get("paper", "tabloid"))
-        RECT_LABEL = {"bom": tr("材料表+切管表")}
-
-        def default_bom():
-            bom_w = pw * 0.24
-            title_h = ph * 0.16
-            return (pw - 6.0 - bom_w, 8.0, bom_w - 2.0,
-                    ph - 12.0 - title_h - 4.0)
 
         def row(parent):
             f = ttkb.Frame(parent)
             f.pack(fill=X, pady=3)
             return f
 
-        # --- 显示开关 ---
-        g1 = ttkb.Labelframe(dlg, text=tr("显示开关"), padding=10)
+        def default_bom_for(pk):
+            pw, ph = _paper_size_mm(pk)
+            bom_w = pw * 0.24
+            title_h = ph * 0.16
+            return (pw - 6.0 - bom_w, 8.0, bom_w - 2.0,
+                    ph - 12.0 - title_h - 4.0)
+
+        # --- 幅面块存取（draft.papers[下拉幅面]，缺键=默认） ---
+        def block():
+            papers = self._layout_draft.setdefault("papers", {})
+            return papers.setdefault(_frame_paper_key(), {})
+
+        def ensure_fields_local():
+            """当前幅面块无字段集时补默认（与渲染端未配置时同序，视觉不变）"""
+            if not block().get("title_fields"):
+                block()["title_fields"] = [
+                    {"key": k, "value": "", "visible": True, "pos": None}
+                    for k in self._DEFAULT_TITLE_FIELDS]
+
+        # --- 幅面 + 外部 DXF 图框（按幅面导入，替代程序默认边框+标题栏） ---
+        g1 = ttkb.Labelframe(dlg, text=tr("幅面与外部 DXF 图框"), padding=10)
         g1.pack(fill=X, padx=10, pady=6)
-        f = row(g1)
-        bom_vis = tk.BooleanVar(value=cur.get("show_bom", True))
-        cut_vis = tk.BooleanVar(value=cur.get("show_cut_table", True))
+        frame_status = tk.StringVar()
+        # 幅面下拉默认跟随出图设置；每个幅面各自一套设置+一张 DXF。
+        # 下拉存显示名（内置大写/自定义 500×300），键经 _frame_paper_key 反查
+        custom_local = dict(self.render_settings.get("custom_papers") or {})
+
+        def _paper_items():
+            """下拉项 [(显示名, 键)]：内置幅面在前、自定义按添加序"""
+            items = [(_paper_display(k), k) for k in _PAPER_KEYS]
+            items += [(_paper_display(k), str(k).lower())
+                      for k in custom_local]
+            return items
+
+        _frame_paper = tk.StringVar(value=_paper_display(
+            str(self.render_settings.get("paper", "tabloid")).lower()))
+
+        def _frame_paper_key():
+            disp = _frame_paper.get()
+            for _n, k in _paper_items():
+                if _n == disp:
+                    return k
+            return str(self.render_settings.get("paper", "tabloid")).lower()
+
+        def _frame_paper_set(key):
+            """按幅面键回填下拉显示名；未知键回退出图幅面"""
+            names = [n for n, k in _paper_items() if k == str(key).lower()]
+            _frame_paper.set(names[0] if names else _paper_display(
+                str(self.render_settings.get("paper", "tabloid")).lower()))
+
+        def refresh_status_line():
+            ents = block().get("frame_entities")
+            pk = _frame_paper_key()
+            out_pk = str(self.render_settings.get("paper", "tabloid")).lower()
+            suffix = "" if pk == out_pk else \
+                tr("（出图按幅面 {}）").format(_paper_display(out_pk))
+            if ents:
+                frame_status.set(tr("幅面 {}：已导入（{} 个实体）")
+                                 .format(_paper_display(pk), len(ents)) + suffix)
+            else:
+                frame_status.set(tr("幅面 {}：未导入（使用默认图框）")
+                                 .format(_paper_display(pk)) + suffix)
+
+        def preview_paper():
+            """预览跟随下拉幅面：编辑中记覆盖幅面并重画该幅面页面；
+            未编辑先记住幅面再进布局编辑（合并图固定 a1，渲染端会忽略）"""
+            self._layout_edit_paper = _frame_paper_key()
+            if getattr(self, "_layout_edit", False):
+                self._rerender_layout_scene()
+            else:
+                self._enter_layout_edit()
+
+        def sync_paper_ui():
+            """下拉幅面变化后整套 UI 跟随该幅面块（各函数定义在后，调用时已就绪）"""
+            ensure_fields_local()
+            load_show()
+            load_fields()
+            load_divider()
+            reload_rows()
+            refresh_status_line()
+
+        def refresh_frame(paper=None):
+            # 出图设置保存幅面后联动：下拉跟上新幅面再整套刷新（编辑中同步重画）
+            if paper:
+                _frame_paper_set(paper)
+                if getattr(self, "_layout_edit", False):
+                    preview_paper()
+            sync_paper_ui()
+            _sync_del_btn()
+
+        def on_pick_paper(*_a):
+            if getattr(self, "_layout_edit", False):
+                preview_paper()
+            sync_paper_ui()
+            # PCF 提取字段并入当前幅面块（找到即列出、默认隐藏，勾开才显示）
+            self._merge_pcf_fields_async(done=reload_rows,
+                                         pk=_frame_paper_key())
+
+        def show_frame_preview():
+            """导入/清除后让预览立即反映新图框：无预览/锁忙时
+            _enter_layout_edit 内部提示，保持现状"""
+            preview_paper()
+
+        def import_frame():
+            path = filedialog.askopenfilename(
+                parent=dlg, title=tr("选择 DXF 图框"),
+                filetypes=[("DXF", "*.dxf"), ("All", "*.*")])
+            if not path:
+                return
+            from pcf.dxf_frame import read_frame
+            try:
+                dlg.config(cursor="watch")
+                dlg.update_idletasks()
+                ents = read_frame(path)
+            except Exception as exc:
+                messagebox.showerror(
+                    tr("导入 DXF 图框"),
+                    tr("解析失败：{}").format(exc), parent=dlg)
+                return
+            finally:
+                dlg.config(cursor="")
+            block()["frame_entities"] = ents
+            refresh_status_line()
+            show_frame_preview()
+
+        def clear_frame():
+            block().pop("frame_entities", None)
+            refresh_status_line()
+            show_frame_preview()
+
+        prow = ttkb.Frame(g1)
+        prow.pack(anchor=W)
+        ttkb.Label(prow, text=tr("幅面")).pack(side=LEFT)
+        cb_paper = ttkb.Combobox(
+            prow, textvariable=_frame_paper, width=9, state="readonly",
+            values=[n for n, _ in _paper_items()])
+        cb_paper.pack(side=LEFT, padx=(4, 12))
+        cb_paper.bind("<<ComboboxSelected>>", on_pick_paper)
+        ttkb.Label(g1, textvariable=frame_status,
+                   bootstyle=SECONDARY).pack(anchor=W)
+        fr = ttkb.Frame(g1)
+        fr.pack(anchor=W, pady=(4, 0))
+        ttkb.Button(fr, text=tr("导入 DXF..."), width=11,
+                    command=import_frame,
+                    bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 6))
+        ttkb.Button(fr, text=tr("清除"), width=8, command=clear_frame,
+                    bootstyle=(SECONDARY, OUTLINE)).pack(side=LEFT)
+
+        # --- 自定义幅面（宽×高落键 custom-宽x高，确定时随出图设置存） ---
+        crow = ttkb.Frame(g1)
+        crow.pack(anchor=W, pady=(4, 0))
+        ttkb.Label(crow, text=tr("自定义幅面 (mm):"),
+                   bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 4))
+        cw_var, ch_var = tk.StringVar(), tk.StringVar()
+        ttkb.Entry(crow, textvariable=cw_var, width=6).pack(side=LEFT)
+        ttkb.Label(crow, text="×").pack(side=LEFT, padx=2)
+        ttkb.Entry(crow, textvariable=ch_var, width=6).pack(side=LEFT)
+
+        def _refresh_paper_values():
+            cb_paper["values"] = [n for n, _ in _paper_items()]
+
+        def _sync_del_btn(*_a):
+            # 内置幅面不可删：删除按钮随当前选中项置灰/解禁
+            btn_del.state([] if _custom_paper_size(_frame_paper_key())
+                          else ["disabled"])
+
+        def add_custom():
+            try:
+                w, h = float(cw_var.get().strip()), float(ch_var.get().strip())
+            except ValueError:
+                w = h = 0.0
+            if not (_CUSTOM_PAPER_MIN <= w <= _CUSTOM_PAPER_MAX and
+                    _CUSTOM_PAPER_MIN <= h <= _CUSTOM_PAPER_MAX):
+                messagebox.showwarning(
+                    tr("图幅设置"),
+                    tr("宽高需在 {}–{} mm 之间").format(
+                        int(_CUSTOM_PAPER_MIN), int(_CUSTOM_PAPER_MAX)),
+                    parent=dlg)
+                return
+            key = f"custom-{w:g}x{h:g}"
+            custom_local[key] = [w, h]
+            _refresh_paper_values()
+            _frame_paper_set(key)
+            on_pick_paper()
+            _sync_del_btn()
+
+        def del_custom():
+            pk = _frame_paper_key()
+            if _custom_paper_size(pk) is None:
+                return
+            out_pk = str(self.render_settings.get("paper", "tabloid")).lower()
+            if pk == out_pk:
+                messagebox.showwarning(
+                    tr("图幅设置"),
+                    tr("该幅面正用于出图设置，请先在出图设置里换幅面"),
+                    parent=dlg)
+                return
+            custom_local.pop(pk, None)
+            papers = (self._layout_draft or {}).get("papers")
+            if isinstance(papers, dict):
+                papers.pop(pk, None)
+            _refresh_paper_values()
+            _frame_paper_set(out_pk)
+            on_pick_paper()
+            _sync_del_btn()
+
+        ttkb.Button(crow, text=tr("添加"), width=6, command=add_custom,
+                    bootstyle=SUCCESS).pack(side=LEFT, padx=(8, 0))
+        btn_del = ttkb.Button(crow, text=tr("删除幅面"), width=8,
+                              command=del_custom,
+                              bootstyle=(DANGER, OUTLINE))
+        btn_del.pack(side=LEFT, padx=(6, 0))
+        cb_paper.bind("<<ComboboxSelected>>", _sync_del_btn, add="+")
+
+        # --- 显示开关（按幅面） ---
+        g2 = ttkb.Labelframe(dlg, text=tr("显示开关"), padding=10)
+        g2.pack(fill=X, padx=10, pady=6)
+        f = row(g2)
+        bom_vis = tk.BooleanVar(value=True)
+        cut_vis = tk.BooleanVar(value=True)
         ttkb.Checkbutton(f, text=tr("显示材料表"), variable=bom_vis,
                          bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 12))
         ttkb.Checkbutton(f, text=tr("显示切管表"), variable=cut_vis,
                          bootstyle=PRIMARY).pack(side=LEFT)
 
+        def load_show():
+            b = block()
+            bom_vis.set(bool(b.get("show_bom", True)))
+            cut_vis.set(bool(b.get("show_cut_table", True)))
+
         def sync_vis(*_a):
             d = self._layout_draft
             if d is None:
                 return
-            d["show_bom"] = bool(bom_vis.get())
-            d["show_cut_table"] = bool(cut_vis.get())
+            block()["show_bom"] = bool(bom_vis.get())
+            block()["show_cut_table"] = bool(cut_vis.get())
         for v in (bom_vis, cut_vis):
             v.trace_add("write", sync_vis)
 
-        # --- 位置与大小 ---
-        g2 = ttkb.Labelframe(dlg, text=tr("位置与大小（mm，相对图框左上角）"),
+        # --- 位置与大小（BOM 面板矩形，按幅面） ---
+        g3 = ttkb.Labelframe(dlg, text=tr("位置与大小（mm，相对图框左上角）"),
                              padding=10)
-        g2.pack(fill=X, padx=10, pady=6)
-        f = row(g2)
-        ttkb.Label(f, text=tr("调整对象:"), bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 2))
-        sel = tk.StringVar(value="bom")
-        for val in ("bom",):
-            ttkb.Radiobutton(f, text=RECT_LABEL[val], value=val, variable=sel,
-                             bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 10))
-        f = row(g2)
+        g3.pack(fill=X, padx=10, pady=6)
+        f = row(g3)
+        ttkb.Label(f, text=tr("材料表+切管表面板:"), bootstyle=PRIMARY).pack(
+            side=LEFT, padx=(0, 8))
         x_var, y_var = tk.StringVar(), tk.StringVar()
         w_var, h_var = tk.StringVar(), tk.StringVar()
         for label, var in ((tr("X:"), x_var), (tr("Y:"), y_var),
@@ -2768,11 +3014,9 @@ class PcfApp:
             ttkb.Entry(f, textvariable=var, width=7).pack(side=LEFT, padx=(0, 10))
 
         def load_fields():
-            d = self._layout_draft or {}
-            key = self._LAYOUT_RECT_KEY.get(sel.get(), "bom_panel")
-            r = d.get(key)
-            if r is None and key == "bom_panel":
-                r = default_bom()
+            r = block().get("bom_panel")
+            if r is None:
+                r = default_bom_for(_frame_paper_key())
             for var, v in zip((x_var, y_var, w_var, h_var), r or (None,) * 4):
                 var.set("" if v is None else f"{float(v):.1f}")
 
@@ -2780,27 +3024,20 @@ class PcfApp:
             d = self._layout_draft
             if d is None:
                 return
-            key = self._LAYOUT_RECT_KEY.get(sel.get(), "bom_panel")
             try:
                 vals = [float(x_var.get()), float(y_var.get()),
                         float(w_var.get()), float(h_var.get())]
             except ValueError:
-                d.pop(key, None)
+                block().pop("bom_panel", None)
             else:
                 if all(math.isfinite(v) for v in vals) \
                         and vals[2] >= 20.0 and vals[3] >= 20.0:
-                    d[key] = vals
+                    block()["bom_panel"] = vals
                 else:
-                    d.pop(key, None)
-
-        sel.trace_add("write", lambda *_: save_fields() or load_fields())
-        self._layout_dialog_load = load_fields
-        load_fields()
+                    block().pop("bom_panel", None)
 
         def reset_rect():
-            d = self._layout_draft
-            key = self._LAYOUT_RECT_KEY.get(sel.get(), "bom_panel")
-            d.pop(key, None)
+            block().pop("bom_panel", None)
             load_fields()
             if getattr(self, "_layout_edit", False):
                 self._rerender_layout_scene()
@@ -2809,10 +3046,79 @@ class PcfApp:
                     bootstyle=(SECONDARY, OUTLINE),
                     command=reset_rect).pack(side=LEFT)
 
-        # --- 标题栏字段（活动字段：可显隐 / 自填值 / 拖位，逐字段控制） ---
-        g3 = ttkb.Labelframe(dlg, text=tr("标题栏字段"), padding=10)
-        g3.pack(fill=X, padx=10, pady=6)
-        tree = ttkb.Treeview(g3, columns=("k", "v", "s", "p"), show="headings",
+        # --- BOM/切管分割线（按幅面） ---
+        g4 = ttkb.Labelframe(dlg, text=tr("BOM/切管分割线"), padding=10)
+        g4.pack(fill=X, padx=10, pady=6)
+        f = row(g4)
+        ttkb.Label(f, text=tr("距面板顶 mm，留空=自动:"),
+                   bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 2))
+        div_var = tk.StringVar()
+        ttkb.Entry(f, textvariable=div_var, width=7).pack(side=LEFT, padx=(0, 10))
+
+        def load_divider():
+            dv = block().get("bom_cut_divider")
+            div_var.set("" if dv is None else f"{float(dv):.1f}")
+
+        def save_divider():
+            d = self._layout_draft
+            if d is None:
+                return
+            raw = div_var.get().strip()
+            if raw:
+                try:
+                    dv = float(raw)
+                except ValueError:
+                    dv = None
+                if dv is not None and math.isfinite(dv):
+                    b = block()
+                    bh = b.get("bom_panel",
+                               default_bom_for(_frame_paper_key()))[3]
+                    b["bom_cut_divider"] = round(
+                        min(max(dv, 14.0), bh - 14.0), 2)
+                else:
+                    block().pop("bom_cut_divider", None)
+            else:
+                block().pop("bom_cut_divider", None)
+
+        def load_nums():
+            """拖拽同步钩子：数值框（矩形+分割线）按当前幅面块回填"""
+            load_fields()
+            load_divider()
+        self._layout_dialog_load = load_nums
+
+        # --- 编辑模式开关（拖橙点/数值框都写当前下拉幅面的块） ---
+        f2 = row(g4)
+
+        def apply_changes():
+            save_fields()
+            save_divider()
+            if getattr(self, "_layout_edit", False):
+                self._rerender_layout_scene()
+
+        def toggle_edit():
+            if not editing.get():
+                save_fields()
+                save_divider()
+                self._layout_edit_paper = _frame_paper_key()
+                if self._enter_layout_edit():
+                    editing.set(True)
+                    btn_edit.configure(text=tr("退出拖动调整"))
+            else:
+                self._exit_layout_edit()
+                editing.set(False)
+                btn_edit.configure(text=tr("在预览中拖动调整"))
+
+        editing = tk.BooleanVar(value=False)
+        btn_edit = ttkb.Button(f2, text=tr("在预览中拖动调整"), width=16,
+                               command=toggle_edit, bootstyle=INFO)
+        btn_edit.pack(side=LEFT, padx=(0, 8))
+        ttkb.Button(f2, text=tr("应用到预览"), width=10, command=apply_changes,
+                    bootstyle=(SECONDARY, OUTLINE)).pack(side=LEFT)
+
+        # --- 标题栏字段（活动字段：可显隐/自填值/拖位，逐字段控制；按幅面） ---
+        g5 = ttkb.Labelframe(dlg, text=tr("标题栏字段"), padding=10)
+        g5.pack(fill=X, padx=10, pady=6)
+        tree = ttkb.Treeview(g5, columns=("k", "v", "s", "p"), show="headings",
                              height=6)
         tree.heading("k", text=tr("键"))
         tree.heading("v", text=tr("值"))
@@ -2825,7 +3131,7 @@ class PcfApp:
         tree.pack(side=LEFT, fill=X, expand=YES)
 
         def _fields():
-            return (self._layout_draft or {}).setdefault("title_fields", [])
+            return block().setdefault("title_fields", [])
 
         def reload_rows():
             tree.delete(*tree.get_children())
@@ -2952,7 +3258,7 @@ class PcfApp:
             reload_rows()
             rerender_if_editing()
 
-        btnf = ttkb.Frame(g3)
+        btnf = ttkb.Frame(g5)
         btnf.pack(side=LEFT, padx=(8, 0))
         for txt, cmd, style in (
                 (tr("添加"), add_field, PRIMARY),
@@ -2963,42 +3269,23 @@ class PcfApp:
             ttkb.Button(btnf, text=txt, width=8, command=cmd,
                         bootstyle=style).pack(pady=2)
         self._layout_dialog_reload_fields = reload_rows
-        reload_rows()
-        # PCF 提取字段后台并入（找到即列出、默认隐藏，勾开才显示）
-        self._merge_pcf_fields_async(done=reload_rows)
 
-        # --- 编辑模式开关 ---
-        f = row(g2)
-        editing = tk.BooleanVar(value=False)
-
-        def apply_changes():
-            save_fields()
-            if getattr(self, "_layout_edit", False):
-                self._rerender_layout_scene()
-
-        def toggle_edit():
-            if not editing.get():
-                save_fields()
-                self._layout_edit_paper = None   # 图框设置编辑=出图幅面
-                if self._enter_layout_edit():
-                    editing.set(True)
-                    btn_edit.configure(text=tr("退出拖动调整"))
-            else:
-                self._exit_layout_edit()
-                editing.set(False)
-                btn_edit.configure(text=tr("在预览中拖动调整"))
-
-        btn_edit = ttkb.Button(f, text=tr("在预览中拖动调整"), width=16,
-                               command=toggle_edit, bootstyle=INFO)
-        btn_edit.pack(side=LEFT, padx=(0, 8))
-        ttkb.Button(f, text=tr("应用到预览"), width=10, command=apply_changes,
-                    bootstyle=(SECONDARY, OUTLINE)).pack(side=LEFT)
+        self._layout_dialog_refresh_frame = refresh_frame
+        sync_paper_ui()
+        _sync_del_btn()
+        # PCF 提取字段后台并入当前幅面块（找到即列出、默认隐藏，勾开才显示）
+        self._merge_pcf_fields_async(done=reload_rows, pk=_frame_paper_key())
 
         def on_ok():
             save_fields()
+            save_divider()
             d = dict(self._layout_draft or {})
-            d["show_bom"] = bool(bom_vis.get())
-            d["show_cut_table"] = bool(cut_vis.get())
+            # 自定义幅面表先落内存（取消即丢弃，不写回出图设置）：幅面块清理
+            # 要按新表判断自定义键是否仍登记
+            if custom_local:
+                self.render_settings["custom_papers"] = dict(custom_local)
+            else:
+                self.render_settings.pop("custom_papers", None)
             clean = self._prune_orphan_papers(self._sanitize_layout(d))
             self.render_settings["layout"] = clean
             self._persist_settings()
@@ -3007,369 +3294,20 @@ class PcfApp:
             self._layout_dialog = None
             self._layout_dialog_load = None
             self._layout_dialog_reload_fields = None
-            # 幅面设置弹窗还开着就保留共享 draft（那边可能还有未保存改动）
-            pd = getattr(self, "_paper_dialog", None)
-            if pd is None or not pd.winfo_exists():
-                self._layout_draft = None
+            self._layout_dialog_refresh_frame = None
+            self._layout_draft = None
             self._rerender_preview()
             self.status_var.set(
-                tr("图框设置已保存") if clean else tr("图框布局已是默认"))
+                tr("图幅设置已保存") if clean else tr("图框布局已是默认"))
 
         def on_cancel():
             self._exit_layout_edit()
-            pd = getattr(self, "_paper_dialog", None)
-            if pd is None or not pd.winfo_exists():
-                self._layout_draft = None
+            self._layout_draft = None
             self._layout_dialog_load = None
             self._layout_dialog_reload_fields = None
+            self._layout_dialog_refresh_frame = None
             dlg.destroy()
             self._layout_dialog = None
-
-        btns = ttkb.Frame(dlg)
-        btns.pack(fill=X, padx=10, pady=(2, 10))
-        ttkb.Button(btns, text=tr("确定"), command=on_ok,
-                    bootstyle=SUCCESS).pack(side=RIGHT, padx=4)
-        ttkb.Button(btns, text=tr("取消"), command=on_cancel,
-                    bootstyle=(SECONDARY, OUTLINE)).pack(side=RIGHT)
-        dlg.protocol("WM_DELETE_WINDOW", on_cancel)
-
-    def _open_paper_settings(self):
-        """幅面设置弹窗（非模态）：按幅面导入外部 DXF 图框 + 调 BOM/切管
-        分割线（两者都随幅面存）。幅面下拉与预览联动——编辑中切幅面即重画
-        该幅面页面（合并总图固定 a1 忽略覆盖）；与图框设置弹窗共享同一份
-        draft，确定才落 render_settings"""
-        dlg = getattr(self, "_paper_dialog", None)
-        if dlg is not None and dlg.winfo_exists():
-            dlg.deiconify()
-            dlg.lift()
-            dlg.focus_set()
-            return
-        dlg = ttkb.Toplevel(self.root)
-        self._paper_dialog = dlg
-        dlg.title(tr("幅面设置"))
-        dlg.transient(self.root)
-        dlg.resizable(False, False)
-        # 图框设置弹窗开着/编辑中就沿用它的 draft，否则新建一份
-        if self._layout_draft is None:
-            cur = self._sanitize_layout(self.render_settings.get("layout")) or {}
-            self._layout_draft = dict(cur)
-            self._ensure_title_fields(self._layout_draft)
-        def row(parent):
-            f = ttkb.Frame(parent)
-            f.pack(fill=X, pady=3)
-            return f
-
-        def default_bom_for(pk):
-            pw, ph = _paper_size_mm(pk)
-            bom_w = pw * 0.24
-            title_h = ph * 0.16
-            return (pw - 6.0 - bom_w, 8.0, bom_w - 2.0,
-                    ph - 12.0 - title_h - 4.0)
-
-        # --- 外部 DXF 图框（按幅面导入，替代程序默认边框+标题栏） ---
-        g1 = ttkb.Labelframe(dlg, text=tr("外部 DXF 图框"), padding=10)
-        g1.pack(fill=X, padx=10, pady=6)
-        frame_status = tk.StringVar()
-        # 幅面下拉默认跟随出图设置；每个幅面各自导入一张 DXF。
-        # 下拉存显示名（内置大写/自定义 500×300），键经 _frame_paper_key 反查
-        custom_local = dict(self.render_settings.get("custom_papers") or {})
-
-        def _paper_items():
-            """下拉项 [(显示名, 键)]：内置幅面在前、自定义按添加序"""
-            items = [(_paper_display(k), k) for k in _PAPER_KEYS]
-            items += [(_paper_display(k), str(k).lower())
-                      for k in custom_local]
-            return items
-
-        _frame_paper = tk.StringVar(value=_paper_display(
-            str(self.render_settings.get("paper", "tabloid")).lower()))
-
-        def _frame_paper_key():
-            disp = _frame_paper.get()
-            for _n, k in _paper_items():
-                if _n == disp:
-                    return k
-            return str(self.render_settings.get("paper", "tabloid")).lower()
-
-        def _frame_paper_set(key):
-            """按幅面键回填下拉显示名；未知键回退出图幅面"""
-            names = [n for n, k in _paper_items() if k == str(key).lower()]
-            _frame_paper.set(names[0] if names else _paper_display(
-                str(self.render_settings.get("paper", "tabloid")).lower()))
-
-        def refresh_status_line():
-            ft = (self._layout_draft or {}).get("frame_templates") or {}
-            pk = _frame_paper_key()
-            out_pk = str(self.render_settings.get("paper", "tabloid")).lower()
-            ents = ft.get(pk)
-            suffix = "" if pk == out_pk else \
-                tr("（出图按幅面 {}）").format(_paper_display(out_pk))
-            if ents:
-                frame_status.set(tr("幅面 {}：已导入（{} 个实体）")
-                                 .format(_paper_display(pk), len(ents)) + suffix)
-            else:
-                frame_status.set(tr("幅面 {}：未导入（使用默认图框）")
-                                 .format(_paper_display(pk)) + suffix)
-
-        def sync_paper_ui():
-            """下拉幅面变化后同步两处 UI：分割线数值框 + 图框状态行
-            （load_divider 定义在后，调用时已就绪）"""
-            load_divider()
-            refresh_status_line()
-
-        def preview_paper():
-            """预览跟随下拉幅面：编辑中记覆盖幅面并重画该幅面页面；
-            未编辑先记住幅面再进布局编辑（合并图固定 a1，渲染端会忽略）"""
-            self._layout_edit_paper = _frame_paper_key()
-            if getattr(self, "_layout_edit", False):
-                self._rerender_layout_scene()
-            else:
-                self._enter_layout_edit()
-
-        def refresh_frame(paper=None):
-            # 出图设置保存幅面后联动：下拉跟上新幅面再刷新（编辑中同步重画）
-            if paper:
-                _frame_paper_set(paper)
-                if getattr(self, "_layout_edit", False):
-                    preview_paper()
-            sync_paper_ui()
-            _sync_del_btn()
-
-        def on_pick_paper(*_a):
-            if getattr(self, "_layout_edit", False):
-                preview_paper()
-            sync_paper_ui()
-
-        def show_frame_preview():
-            """导入/清除后让预览立即反映新图框：无预览/锁忙时
-            _enter_layout_edit 内部提示，保持现状"""
-            preview_paper()
-
-        def import_frame():
-            path = filedialog.askopenfilename(
-                parent=dlg, title=tr("选择 DXF 图框"),
-                filetypes=[("DXF", "*.dxf"), ("All", "*.*")])
-            if not path:
-                return
-            from pcf.dxf_frame import read_frame
-            try:
-                dlg.config(cursor="watch")
-                dlg.update_idletasks()
-                ents = read_frame(path)
-            except Exception as exc:
-                messagebox.showerror(
-                    tr("导入 DXF 图框"),
-                    tr("解析失败：{}").format(exc), parent=dlg)
-                return
-            finally:
-                dlg.config(cursor="")
-            (self._layout_draft or {}).setdefault(
-                "frame_templates", {})[_frame_paper_key()] = ents
-            refresh_status_line()
-            show_frame_preview()
-
-        def clear_frame():
-            ft = (self._layout_draft or {}).get("frame_templates")
-            if isinstance(ft, dict):
-                ft.pop(_frame_paper_key(), None)
-                if not ft:
-                    self._layout_draft.pop("frame_templates", None)
-            refresh_status_line()
-            show_frame_preview()
-
-        prow = ttkb.Frame(g1)
-        prow.pack(anchor=W)
-        ttkb.Label(prow, text=tr("幅面")).pack(side=LEFT)
-        cb_paper = ttkb.Combobox(
-            prow, textvariable=_frame_paper, width=9, state="readonly",
-            values=[n for n, _ in _paper_items()])
-        cb_paper.pack(side=LEFT, padx=(4, 12))
-        cb_paper.bind("<<ComboboxSelected>>", on_pick_paper)
-        ttkb.Label(g1, textvariable=frame_status,
-                   bootstyle=SECONDARY).pack(anchor=W)
-        fr = ttkb.Frame(g1)
-        fr.pack(anchor=W, pady=(4, 0))
-        ttkb.Button(fr, text=tr("导入 DXF..."), width=11,
-                    command=import_frame,
-                    bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 6))
-        ttkb.Button(fr, text=tr("清除"), width=8, command=clear_frame,
-                    bootstyle=(SECONDARY, OUTLINE)).pack(side=LEFT)
-
-        # --- 自定义幅面（宽×高落键 custom-宽x高，确定时随出图设置存） ---
-        crow = ttkb.Frame(g1)
-        crow.pack(anchor=W, pady=(4, 0))
-        ttkb.Label(crow, text=tr("自定义幅面 (mm):"),
-                   bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 4))
-        cw_var, ch_var = tk.StringVar(), tk.StringVar()
-        ttkb.Entry(crow, textvariable=cw_var, width=6).pack(side=LEFT)
-        ttkb.Label(crow, text="×").pack(side=LEFT, padx=2)
-        ttkb.Entry(crow, textvariable=ch_var, width=6).pack(side=LEFT)
-
-        def _refresh_paper_values():
-            cb_paper["values"] = [n for n, _ in _paper_items()]
-
-        def _sync_del_btn(*_a):
-            # 内置幅面不可删：删除按钮随当前选中项置灰/解禁
-            btn_del.state([] if _custom_paper_size(_frame_paper_key())
-                          else ["disabled"])
-
-        def add_custom():
-            try:
-                w, h = float(cw_var.get().strip()), float(ch_var.get().strip())
-            except ValueError:
-                w = h = 0.0
-            if not (_CUSTOM_PAPER_MIN <= w <= _CUSTOM_PAPER_MAX and
-                    _CUSTOM_PAPER_MIN <= h <= _CUSTOM_PAPER_MAX):
-                messagebox.showwarning(
-                    tr("幅面设置"),
-                    tr("宽高需在 {}–{} mm 之间").format(
-                        int(_CUSTOM_PAPER_MIN), int(_CUSTOM_PAPER_MAX)),
-                    parent=dlg)
-                return
-            key = f"custom-{w:g}x{h:g}"
-            custom_local[key] = [w, h]
-            _refresh_paper_values()
-            _frame_paper_set(key)
-            on_pick_paper()
-            _sync_del_btn()
-
-        def del_custom():
-            pk = _frame_paper_key()
-            if _custom_paper_size(pk) is None:
-                return
-            out_pk = str(self.render_settings.get("paper", "tabloid")).lower()
-            if pk == out_pk:
-                messagebox.showwarning(
-                    tr("幅面设置"),
-                    tr("该幅面正用于出图设置，请先在出图设置里换幅面"),
-                    parent=dlg)
-                return
-            custom_local.pop(pk, None)
-            draft = self._layout_draft or {}
-            ft = draft.get("frame_templates")
-            if isinstance(ft, dict):
-                ft.pop(pk, None)
-            dv = draft.get("bom_cut_divider")
-            if isinstance(dv, dict):
-                dv.pop(pk, None)
-            _refresh_paper_values()
-            _frame_paper_set(out_pk)
-            on_pick_paper()
-            _sync_del_btn()
-
-        ttkb.Button(crow, text=tr("添加"), width=6, command=add_custom,
-                    bootstyle=SUCCESS).pack(side=LEFT, padx=(8, 0))
-        btn_del = ttkb.Button(crow, text=tr("删除幅面"), width=8,
-                              command=del_custom,
-                              bootstyle=(DANGER, OUTLINE))
-        btn_del.pack(side=LEFT, padx=(6, 0))
-        cb_paper.bind("<<ComboboxSelected>>", _sync_del_btn, add="+")
-        _sync_del_btn()
-
-        # --- BOM/切管分割线（数值随幅面存） ---
-        g2 = ttkb.Labelframe(dlg, text=tr("BOM/切管分割线"), padding=10)
-        g2.pack(fill=X, padx=10, pady=6)
-        f = row(g2)
-        ttkb.Label(f, text=tr("距面板顶 mm，留空=自动:"),
-                   bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 2))
-        div_var = tk.StringVar()
-        ttkb.Entry(f, textvariable=div_var, width=7).pack(side=LEFT, padx=(0, 10))
-
-        def load_divider():
-            d = self._layout_draft or {}
-            dv = d.get("bom_cut_divider")
-            if isinstance(dv, dict):
-                dv = dv.get(_frame_paper_key())
-            div_var.set("" if dv is None else f"{float(dv):.1f}")
-
-        def save_divider():
-            d = self._layout_draft
-            if d is None:
-                return
-            raw = div_var.get().strip()
-            dd = d.get("bom_cut_divider")
-            dd = dict(dd) if isinstance(dd, dict) else {}
-            pk = _frame_paper_key()
-            if raw:
-                try:
-                    dv = float(raw)
-                except ValueError:
-                    dv = None
-                if dv is not None and math.isfinite(dv):
-                    bp = d.get("bom_panel")
-                    bh = bp[3] if bp else default_bom_for(pk)[3]
-                    dd[pk] = round(min(max(dv, 14.0), bh - 14.0), 2)
-                else:
-                    dd.pop(pk, None)
-            else:
-                dd.pop(pk, None)
-            if dd:
-                d["bom_cut_divider"] = dd
-            else:
-                d.pop("bom_cut_divider", None)
-
-        # --- 编辑模式开关（拖橙点/数值框都写当前下拉幅面的键） ---
-        editing = tk.BooleanVar(value=False)
-
-        def toggle_edit():
-            if not editing.get():
-                save_divider()
-                self._layout_edit_paper = _frame_paper_key()
-                if self._enter_layout_edit():
-                    editing.set(True)
-                    btn_edit.configure(text=tr("退出拖动调整"))
-            else:
-                self._exit_layout_edit()
-                editing.set(False)
-                btn_edit.configure(text=tr("在预览中拖动调整"))
-
-        btn_edit = ttkb.Button(f, text=tr("在预览中拖动调整"), width=16,
-                               command=toggle_edit, bootstyle=INFO)
-        btn_edit.pack(side=LEFT)
-        ttkb.Label(g2, text=tr("分割线随幅面保存，预览拖动橙点可即时调整"),
-                   bootstyle=SECONDARY).pack(anchor=W)
-        self._paper_dialog_load = load_divider
-        self._layout_dialog_refresh_frame = refresh_frame
-        refresh_frame()
-
-        def on_ok():
-            save_divider()
-            # 自定义幅面表先落内存（取消即丢弃，不写回出图设置）：图框清理
-            # 要按新表判断自定义键是否仍登记
-            if custom_local:
-                self.render_settings["custom_papers"] = dict(custom_local)
-            else:
-                self.render_settings.pop("custom_papers", None)
-            clean = self._prune_orphan_papers(
-                self._sanitize_layout(dict(self._layout_draft or {})))
-            self.render_settings["layout"] = clean
-            self._persist_settings()
-            self._exit_layout_edit()
-            dlg.destroy()
-            self._paper_dialog = None
-            self._paper_dialog_load = None
-            self._layout_dialog_refresh_frame = None
-            # 图框设置弹窗还开着就保留共享 draft（那边可能还有未保存改动）
-            ad = getattr(self, "_layout_dialog", None)
-            if ad is None or not ad.winfo_exists():
-                self._layout_draft = None
-                self._layout_dialog_load = None
-                self._layout_dialog_reload_fields = None
-            self._rerender_preview()
-            self.status_var.set(
-                tr("幅面设置已保存") if clean else tr("图框布局已是默认"))
-
-        def on_cancel():
-            self._exit_layout_edit()
-            ad = getattr(self, "_layout_dialog", None)
-            if ad is None or not ad.winfo_exists():
-                self._layout_draft = None
-                self._layout_dialog_load = None
-                self._layout_dialog_reload_fields = None
-            self._paper_dialog_load = None
-            self._layout_dialog_refresh_frame = None
-            dlg.destroy()
-            self._paper_dialog = None
 
         btns = ttkb.Frame(dlg)
         btns.pack(fill=X, padx=10, pady=(2, 10))
@@ -3484,17 +3422,19 @@ class PcfApp:
         refreshers = []
 
         def panel_w_mm():
-            # 图框设置配置了材料面板宽度就用它（出图与列宽条同一口径），
-            # 未配置走旧默认公式
+            # 图幅设置里当前幅面配置了材料面板宽度就用它（出图与列宽条同一
+            # 口径），未配置走旧默认公式
+            pk = next((k for n, k in out_items if n == paper_var.get()),
+                      "tabloid")
             lay = self.render_settings.get("layout") or {}
-            bp = lay.get("bom_panel") if isinstance(lay, dict) else None
+            block = (((lay.get("papers") or {}).get(pk)) if isinstance(lay, dict)
+                     else None) or {}
+            bp = block.get("bom_panel")
             if isinstance(bp, (list, tuple)) and len(bp) == 4:
                 try:
                     return float(bp[2])
                 except (TypeError, ValueError):
                     pass
-            pk = next((k for n, k in out_items if n == paper_var.get()),
-                      "tabloid")
             return _paper_size_mm(pk)[0] * 0.24 - 2.0
 
         def default_ratios(n_cols):
@@ -3616,7 +3556,7 @@ class PcfApp:
                                    if v == s["encoding"]), self.encoding_options[0][0]))
             self._update_render_summary()
             self._persist_settings()
-            # 幅面可能变化：图框设置弹窗开着就同步下拉与 DXF 图框状态行
+            # 幅面可能变化：图幅设置弹窗开着就同步下拉与 DXF 图框状态行
             refresh_frame = getattr(self, "_layout_dialog_refresh_frame", None)
             if refresh_frame is not None:
                 refresh_frame(s["paper"])
@@ -3946,7 +3886,7 @@ class PcfApp:
         参数留存 _merged_preview_last：北向标单击临时切象限后按原参数
         重渲染（象限取 _preview_quadrant 覆盖值，见 _rerender_preview）。
         layout 缺省（_UNSET）= 重放时取当前 render_settings——象限重放
-        等场景下跟随最新图框设置。"""
+        等场景下跟随最新图幅设置。"""
         if not self._render_lock.acquire(blocking=False):
             return
         if layout is _UNSET:

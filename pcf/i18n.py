@@ -218,10 +218,11 @@ _EN = {
         "A render/export/scan is running; exiting may leave incomplete "
         "output files.\nQuit anyway?",
     "界面异常（已记录日志）": "UI Error (logged)",
-    # ---- 图框设置 ----
+    # ---- 图幅设置（原「图框设置」+「幅面设置」合并，设置按幅面分套） ----
     "图框": "Frame",
-    "图框设置": "Frame Settings",
-    "图框设置...": "Frame Settings...",
+    "图幅设置": "Sheet Setup",
+    "图幅设置...": "Sheet Setup...",
+    "幅面与外部 DXF 图框": "Paper & External DXF Frame",
     "重置图框布局": "Reset Frame Layout",
     "显示开关": "Visibility",
     "显示材料表": "Show BOM table",
@@ -261,9 +262,6 @@ _EN = {
     "导入 DXF 图框": "Import DXF Frame",
     "解析失败：{}": "Parse failed: {}",
     "幅面": "Paper",
-    "幅面设置": "Paper Setup",
-    "幅面设置...": "Paper Setup...",
-    "幅面设置已保存": "Paper setup saved",
     "自定义幅面 (mm):": "Custom paper (mm):",
     "添加": "Add",
     "删除幅面": "Delete Paper",
@@ -287,7 +285,7 @@ _EN = {
         "entering layout edit",
     "已有渲染任务进行中，请等待完成":
         "A render job is running; please wait for it to finish",
-    "图框设置已保存": "Frame settings saved",
+    "图幅设置已保存": "Sheet setup saved",
     "已恢复默认图框布局": "Default frame layout restored",
     "图框布局已是默认，无需重置":
         "Frame layout is already default; nothing to reset",
