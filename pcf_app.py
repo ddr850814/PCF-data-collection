@@ -1083,6 +1083,10 @@ class PcfApp:
             k = self._preview_zoom
             ox, oy = self._preview_off
         self._preview_view = (k, ox, oy)
+        # 布局编辑记录 fit 系数：覆盖层绿点标识以它为基准随缩放跟随图面
+        # （定稿 2026-12-22：标识固定像素，放大后相对图面越来越小）
+        if getattr(self, "_layout_edit", False):
+            self._layout_fit_k = k
         c.delete("all")
         PX = lambda v: v * k + ox           # 页 mm → 画布 px
         PY = lambda v: v * k + oy
@@ -2769,15 +2773,22 @@ class PcfApp:
             c.create_oval(mx - 5, dy * k + oy - 5, mx + 5, dy * k + oy + 5,
                           fill="#e37400", outline="", tags="layoutov")
         # 标题栏字段锚点：小方块 + 键名标签（拖动中/按下字段蓝色，其余青绿）
+        # 标识随缩放跟随图面（定稿 2026-12-22）：以 fit 系数为基准等比放大
+        # （只增不减，封顶 3×），放大预览不再相对变小；缩小时保持原尺寸可点
+        ref = getattr(self, "_layout_fit_k", None) or k
+        ms = min(max(k / ref, 1.0), 3.0)
+        half = max(3, round(3 * ms))
         drag_field = getattr(self, "_layout_drag_field", None)
         for key, ax, ay, idx in fields:
             fx, fy = ax * k + ox, ay * k + oy
             active = idx == drag_field
             col = "#1a73e8" if active else "#0b8043"
-            c.create_rectangle(fx - 3, fy - 3, fx + 3, fy + 3, fill=col,
-                               outline="white", width=1, tags="layoutov")
-            c.create_text(fx + 5, fy - 1, anchor="w", text=key,
-                          fill=col, font=("Microsoft YaHei", 8),
+            c.create_rectangle(fx - half, fy - half, fx + half, fy + half,
+                               fill=col, outline="white", width=1,
+                               tags="layoutov")
+            c.create_text(fx + half + 2, fy - 1, anchor="w", text=key,
+                          fill=col, font=("Microsoft YaHei",
+                                          max(8, round(8 * ms))),
                           tags="layoutov")
         c.create_text(ox + 8, oy + ph * k - 8, anchor="sw",
                       text=tr("布局编辑：拖动块移动 · 拖手柄缩放 · 拖橙点调分割线 · 拖绿点移动标题栏字段 · 数值见设置弹窗"),
