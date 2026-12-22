@@ -315,6 +315,7 @@ class PcfApp:
         self._layout_active = None
         self._layout_draft = None
         self._layout_dialog = None
+        self._layout_scene_fixed_paper = None  # 合并/系统图固定 a1（进入编辑时定）
         # 图幅设置弹窗钩子：_layout_dialog_load=数值框回填、
         # _layout_edit_paper=编辑预览幅面覆盖（None=出图幅面；合并总图固定
         # a1 忽略覆盖）
@@ -2122,10 +2123,11 @@ class PcfApp:
 
     def _layout_scene_paper_key(self):
         """布局编辑场景实际渲染的幅面键（draft 读写都以它为准）：合并/系统
-        总图固定 a1，单管=幅面覆盖键（_layout_edit_paper，默认出图幅面）"""
-        src = getattr(self, "_layout_source", None)
-        if src is not None and src[0] != "single":
-            return "a1"
+        总图固定 a1（_enter_layout_edit 时探测缓存，含单管系统图），其余=
+        幅面覆盖键（_layout_edit_paper，默认出图幅面）"""
+        fixed = getattr(self, "_layout_scene_fixed_paper", None)
+        if fixed:
+            return fixed
         return self._layout_paper_key()
 
     def _merge_pcf_title_fields(self, draft, pcf_path, encoding, pk=None):
@@ -2234,6 +2236,19 @@ class PcfApp:
             self._layout_draft = self._sanitize_layout(
                 self.render_settings.get("layout")) or {}
         self._layout_source = src
+        # 合并总图/系统图渲染固定 a1（单管系统图也一样）：场景幅面键不跟
+        # 下拉/出图幅面走，否则编辑写错块、渲染读 a1 块对不上
+        self._layout_scene_fixed_paper = None
+        if src[0] != "single":
+            self._layout_scene_fixed_paper = "a1"
+        else:
+            try:
+                import pcf_renderer
+                if pcf_renderer.is_system_pcf(
+                        src[1], self.render_settings.get("encoding", "auto")):
+                    self._layout_scene_fixed_paper = "a1"
+            except Exception:
+                pass
         # 默认字段补进编辑场景幅面块（合并固定 a1；须先定 source 再取场景键）
         self._ensure_title_fields(self._layout_draft)
         self._preview_token = getattr(self, "_preview_token", 0) + 1
@@ -2253,7 +2268,7 @@ class PcfApp:
                 merged_fields = None
                 try:
                     import pcf_renderer
-                    pk = self._layout_paper_key()
+                    pk = self._layout_scene_paper_key()
                     self._merge_pcf_title_fields(
                         draft, pcf_path, s.get("encoding", "auto"), pk)
                     merged_fields = (((draft.get("papers") or {})
@@ -2378,6 +2393,7 @@ class PcfApp:
         self._layout_active = None
         self._layout_draft = None
         self._layout_edit_paper = None
+        self._layout_scene_fixed_paper = None
         self.preview_canvas.config(cursor="")
         dlg = getattr(self, "_layout_dialog", None)
         if dlg is not None and dlg.winfo_exists():
@@ -2391,6 +2407,7 @@ class PcfApp:
         """退出编辑（确定/取消/关闭弹窗）：清编辑态并回普通预览缓存场景。
         draft 归打开中的设置弹窗共有，由最后关闭的弹窗清（此处不清）"""
         self._layout_edit_paper = None
+        self._layout_scene_fixed_paper = None
         if not getattr(self, "_layout_edit", False):
             return
         self._layout_edit = False
@@ -2433,7 +2450,9 @@ class PcfApp:
         border = 6.0
         title_h = ph * 0.16
         rects = {}
-        if block.get("show_bom", True):
+        # 合并/系统图带管线图例（pipeline_colors）：即使关材料表，渲染端
+        # _sheet_layout 仍保留面板画图例——这里同条件保留，避免框位错位
+        if block.get("show_bom", True) or self._layout_scene_fixed_paper:
             r = block.get("bom_panel")
             if r is None:
                 bom_w = pw * 0.24
@@ -2632,6 +2651,8 @@ class PcfApp:
                 return
             store = "draw_region" if key == "draw" else "bom_panel"
             pad = 7.0 if key == "draw" else 2.0
+            # 图面区渲染端 _clamp_draw_region 最小 40×40，这里同口径
+            min_h = 40.0 if key == "draw" else 30.0
             rx0, ry0, rw, rh = r0
             x0, y0, x1, y1 = rx0, ry0, rx0 + rw, ry0 + rh
             if name.endswith("w"):
@@ -2639,9 +2660,9 @@ class PcfApp:
             elif name.endswith("e"):
                 x1 = min(max(x, x0 + 40.0), pw - pad)
             if name.startswith("n"):
-                y0 = max(min(y, y1 - 30.0), pad)
+                y0 = max(min(y, y1 - min_h), pad)
             elif name.startswith("s"):
-                y1 = min(max(y, y0 + 30.0), ph - pad)
+                y1 = min(max(y, y0 + min_h), ph - pad)
             block[store] = [
                 round(x0, 2), round(y0, 2), round(x1 - x0, 2), round(y1 - y0, 2)]
             self._preview_dragged = True

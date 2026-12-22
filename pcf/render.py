@@ -1122,6 +1122,8 @@ def _clamp_draw_region(dr, page_w: float, page_h: float,
                        border: float = 6.0) -> tuple | None:
     """图面区用户值 clamp 回页框（渲染端 _sheet_layout 与 GUI 编辑层共用
     同一口径：内缩 border+1、最小 40×40）；非法输入返回 None。"""
+    if not isinstance(dr, (list, tuple)) or len(dr) != 4:
+        return None
     try:
         x, y, w, h = (float(v) for v in dr)
     except (TypeError, ValueError):

@@ -1050,6 +1050,7 @@ def _frame_for_paper(options: "RenderOptions", lay: dict | None) -> None:
     按当前幅面块重取几何与家具（面板矩形/分割线/图面区/标题栏字段/DXF 图框）。
     显隐开关不重取——合并样式随后强制关闭，重取会复活。"""
     options.frame_entities = None
+    options.draw_region = None
     p = _paper_block(lay, options.paper)
     if not p:
         return
