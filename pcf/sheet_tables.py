@@ -235,6 +235,14 @@ _CUT_TAIL_MM = 12.0      # 切割表行区底部保留（含 WELDS 摘要）
 _CUT_BAND_MM = 30.0      # 带切割表时 BOM 行区的底部总预留（旧版魔数 30）
 
 
+def _bom_row_mm(font_pt: float = _BOM_FONT_PT) -> float:
+    """材料表单行行高随正文字号等比缩放（默认 5.5pt → 3.0mm）。
+
+    行高变→_bom_panel_pages 贪心分片与 _bom_capacity 容量预算随之变化，
+    即改字号会重算翻页（续页张数）。"""
+    return _BOM_ROW_MM * (font_pt / _BOM_FONT_PT)
+
+
 def _wrap_lines(pdf, text: str, width_mm: float) -> list[str]:
     """按当前字体把单元格文字折成不超过列宽的多行（逐字符贪心，空串占一行）。"""
     if not text:
@@ -304,89 +312,105 @@ def _wrapped_row(pdf, cells: list[str],
     return [_wrap_lines(pdf, text, width) for text, width in zip(cells, widths)]
 
 
-def _row_height(cell_lines: list[list[str]]) -> float:
-    """折行后行高：取该行各列最多折行数 × 单行高。"""
-    return max(len(lines) for lines in cell_lines) * _BOM_ROW_MM
+def _row_height(cell_lines: list[list[str]],
+                row_mm: float = _BOM_ROW_MM) -> float:
+    """折行后行高：取该行各列最多折行数 × 单行高（row_mm 随字号缩放）。"""
+    return max(len(lines) for lines in cell_lines) * row_mm
 
 
 def _bom_avg_row_height(pdf, rows, panel_w: float,
                         bom_ratios: list[float] | None,
-                        metric_qty: bool) -> float:
-    """材料表所有行按当前列宽折行后的平均行高（供 _bom_capacity 缩放容量）。"""
+                        metric_qty: bool,
+                        font_pt: float = _BOM_FONT_PT) -> float:
+    """材料表所有行按当前列宽折行后的平均行高（供 _bom_capacity 缩放容量）。
+
+    font_pt 为正文字号（图幅设置可调），折行度量的字体与行高同源。"""
+    row_mm = _bom_row_mm(font_pt)
     rows = list(rows)
     if not rows or panel_w <= 0:
-        return _BOM_ROW_MM
+        return row_mm
     anchors = _bom_column_anchors(0.0, panel_w, bom_ratios)
     widths = _column_widths(anchors, 0.0, panel_w)
-    pdf.set_font("Helvetica", size=_BOM_FONT_PT)
+    pdf.set_font("Helvetica", size=font_pt)
     total = sum(_row_height(_wrapped_row(pdf, _bom_row_cells(row, metric_qty),
-                                         widths))
+                                         widths), row_mm)
                 for row in rows)
     return total / len(rows)
 
 
 def _bom_capacity(region_h: float, show_cut_table: bool,
                   avg_row_mm: float | None = None,
-                  split_y: float | None = None) -> int:
+                  split_y: float | None = None,
+                  font_pt: float = _BOM_FONT_PT) -> int:
     """单页 BOM 行容量估算（分页装箱约束，取整保守）。
 
-    avg_row_mm 为材料表行平均行高（文字折行后可大于 _BOM_ROW_MM）：容量按
-    行高比例缩放，拆页预算与折行后的实际占用一致；缺省按单行高估算。
+    avg_row_mm 为材料表行平均行高（文字折行后可大于单行高）：容量按行高
+    比例缩放，拆页预算与折行后的实际占用一致；缺省按单行高估算。
     split_y（图幅设置分割线，距面板顶 mm）给定时：BOM 行只装分割线以上
     区域（无尾部让位），切管区独立装行、互不挤压。
+    font_pt 为材料表正文字号（图幅设置可调）：行高与表头/尾部保留均按
+    font_pt/_BOM_FONT_PT 等比缩放，字号变大每页行数变少。
     """
+    scale = font_pt / _BOM_FONT_PT
+    row_mm = _BOM_ROW_MM * scale
     if split_y is not None and show_cut_table:
-        slots = max(4, int((split_y - _BOM_HEAD_MM) / _BOM_ROW_MM))
-        row = max(avg_row_mm or _BOM_ROW_MM, _BOM_ROW_MM)
-        return max(4, int(slots * _BOM_ROW_MM / row))
-    head = _BOM_HEAD_MM + (_CUT_HEAD_MM if show_cut_table else 0.0)
-    tail = _CUT_TAIL_MM if show_cut_table else _BOM_TAIL_MM
-    slots = max(4, int((region_h - head - tail) / _BOM_ROW_MM))
-    row = max(avg_row_mm or _BOM_ROW_MM, _BOM_ROW_MM)
-    return max(4, int(slots * _BOM_ROW_MM / row))
+        slots = max(4, int((split_y - _BOM_HEAD_MM * scale) / row_mm))
+        row = max(avg_row_mm or row_mm, row_mm)
+        return max(4, int(slots * row_mm / row))
+    head = (_BOM_HEAD_MM + (_CUT_HEAD_MM if show_cut_table else 0.0)) * scale
+    tail = (_CUT_TAIL_MM if show_cut_table else _BOM_TAIL_MM) * scale
+    slots = max(4, int((region_h - head - tail) / row_mm))
+    row = max(avg_row_mm or row_mm, row_mm)
+    return max(4, int(slots * row_mm / row))
 
 
 def _bom_panel_pages(bom_heights: list[float], cut_heights: list[float],
                      h: float, show_cut_table: bool,
-                     divider: float | None = None
+                     divider: float | None = None,
+                     font_pt: float = _BOM_FONT_PT
                      ) -> list[tuple[int, int, int, int]]:
     """BOM 面板行分片的唯一权威：材料表满自动续页的预判与绘制共用。
 
-    bom_heights/cut_heights 是逐行折行后的行高（单行 = _BOM_ROW_MM，折行
-    按行数倍增）。返回 [(bom_lo, bom_hi, cut_lo, cut_hi), ...]——第 0 片
-    对应主图页面板，其后每片对应一张"材料表续"页（同面板几何，从上片截断
-    处继续）。按行高贪心累加分片（全部单行高时与旧版固定槽位分片逐片
-    等价），含截断时 "..." 占 _BOM_ROW_MM 挤压后续切割行空间的效果，保证
-    分片边界与实际绘制完全一致。
+    bom_heights/cut_heights 是逐行折行后的行高（单行 = row_mm，折行按行
+    数倍增）。返回 [(bom_lo, bom_hi, cut_lo, cut_hi), ...]——第 0 片对应
+    主图页面板，其后每片对应一张"材料表续"页（同面板几何，从上片截断处
+    继续）。按行高贪心累加分片（全部单行高时与旧版固定槽位分片逐片等
+    价），含截断时 "..." 占 row_mm 挤压后续切割行空间的效果，保证分片
+    边界与实际绘制完全一致。
 
     divider（图幅设置分割线，距面板顶 mm）给定时：两区独立装行——BOM 区
     止于分割线（"..." 不再挤压），切管区自分割线以下固定起排。
+
+    font_pt 为材料表正文字号（图幅设置可调）：行高/表头/尾部保留按
+    font_pt/_BOM_FONT_PT 等比缩放，改字号即重算分片与续页张数。
     """
-    tail = _CUT_BAND_MM if show_cut_table else _BOM_TAIL_MM
-    cut_bottom = h - _CUT_TAIL_MM + _BOM_ROW_MM
+    scale = font_pt / _BOM_FONT_PT
+    row_mm = _BOM_ROW_MM * scale
+    tail = (_CUT_BAND_MM if show_cut_table else _BOM_TAIL_MM) * scale
+    cut_bottom = h - _CUT_TAIL_MM * scale + row_mm
     if divider is not None and show_cut_table:
         bom_bottom = divider            # BOM 区止于分割线
         cut_start = divider             # 切管区自分割线下方起排
     else:
         # 行区底界沿用旧槽位公式的 1 行容差（h - tail + 1 行）
-        bom_bottom = h - tail + _BOM_ROW_MM
+        bom_bottom = h - tail + row_mm
         cut_start = None                # 流式：跟随 BOM 游标
     n_bom, n_cut = len(bom_heights), len(cut_heights)
     pages: list[tuple[int, int, int, int]] = []
     bom_lo = cut_lo = 0
     for _ in range(10000):
-        cursor = _BOM_HEAD_MM
+        cursor = _BOM_HEAD_MM * scale
         bom_hi = bom_lo
         while (bom_hi < n_bom
                and cursor + bom_heights[bom_hi] <= bom_bottom + 1e-9):
             cursor += bom_heights[bom_hi]
             bom_hi += 1
         if bom_hi < n_bom and cut_start is None:
-            cursor += _BOM_ROW_MM       # "..." 占位，挤压后续切割行空间（仅流式）
+            cursor += row_mm            # "..." 占位，挤压后续切割行空间（仅流式）
         cut_hi = cut_lo
         if show_cut_table and n_cut:
             cut_cursor = (cursor if cut_start is None else cut_start) \
-                + _CUT_HEAD_MM
+                + _CUT_HEAD_MM * scale
             while (cut_hi < n_cut
                    and cut_cursor + cut_heights[cut_hi] <= cut_bottom + 1e-9):
                 cut_cursor += cut_heights[cut_hi]
@@ -426,61 +450,68 @@ def _draw_bom_panel(canvas: _Canvas, bom_rows: dict, cut_pieces: list[CutPiece],
                     bom_ratios: list[float] | None = None,
                     cut_ratios: list[float] | None = None,
                     part: int = 0,
-                    divider: float | None = None) -> tuple[bool, bool, int]:
+                    divider: float | None = None,
+                    font_pt: float = _BOM_FONT_PT) -> tuple[bool, bool, int]:
     """Draw the BOM/cut-list panel; return (bom_truncated, cut_truncated,
     n_parts).
 
     ``part`` selects which slice of ``_bom_panel_pages`` to draw: 0 = the
     on-drawing panel, >=1 = a "material list continued" page that resumes
     from the previous slice's truncation point.  单元格文字超过列宽自动折行，
-    行高 = 最多折行数 × _BOM_ROW_MM（单行与旧版 3mm 行高一致）；分页由
+    行高 = 最多折行数 × 单行高（单行与旧版 3mm 行高一致）；分页由
     _bom_panel_pages 按折行后的行高贪心累加决定，n_parts 为面板总片数
     （含主图页），续页循环直接使用。
 
     divider（图幅设置分割线，距面板顶 mm）给定时：BOM 区止于分割线并画出
     分割横线，切管区自分割线下方起排（两区独立装行，与分片算法同口径）。
+
+    font_pt（图幅设置可调，默认 5.5）：正文/表头/标题/行高/行距按
+    font_pt/_BOM_FONT_PT 等比缩放，分片与容量同步重算（改字号影响翻页）。
     """
     bom_truncated = False
     cut_truncated = False
+    scale = font_pt / _BOM_FONT_PT
+    row_mm = _BOM_ROW_MM * scale
+    base = row_mm - 0.4              # 行内基线：默认 5.5pt→3.0mm 行高时 2.6
     pdf = canvas.pdf
     pdf.set_line_width(0.3)
 
     cursor = y + 4
     metric_qty = is_metric_units(doc.units_coords)
-    canvas.text((x + w / 2, cursor), "BILL OF MATERIALS", size=7.5)
-    cursor += 2.0
+    canvas.text((x + w / 2, cursor), "BILL OF MATERIALS", size=7.5 * scale)
+    cursor += 2.0 * scale
 
     bom_anchors = _bom_column_anchors(x, w, bom_ratios)
     bom_widths = _column_widths(bom_anchors, x, w)
     col_item, col_desc, col_nps, col_qty = bom_anchors
 
-    pdf.set_font("Helvetica", size=_BOM_FONT_PT)
-    pdf.text(col_item, cursor + 2.4, "PC")
-    pdf.text(col_desc, cursor + 2.4, "DESCRIPTION")
-    pdf.text(col_nps, cursor + 2.4, "NPS")
-    pdf.text(col_qty, cursor + 2.4, "QTY")
-    cursor += 3.4
+    pdf.set_font("Helvetica", size=font_pt)
+    pdf.text(col_item, cursor + 2.4 * scale, "PC")
+    pdf.text(col_desc, cursor + 2.4 * scale, "DESCRIPTION")
+    pdf.text(col_nps, cursor + 2.4 * scale, "NPS")
+    pdf.text(col_qty, cursor + 2.4 * scale, "QTY")
+    cursor += 3.4 * scale
     pdf.line(x, cursor, x + w, cursor)
 
     rows = sorted(bom_rows.values(), key=lambda r: _item_sort_key(r["item"]))
     cuts_sorted = sorted(cut_pieces, key=lambda p: -p.cut_length)
-    # 折行度量与绘制共用同一份折行结果（字号 5.5 已在表头前设好）
+    # 折行度量与绘制共用同一份折行结果（正文字号已在表头前设好）
     bom_wrapped = [_wrapped_row(pdf, _bom_row_cells(row, metric_qty),
                                 bom_widths) for row in rows]
-    bom_heights = [_row_height(cells) for cells in bom_wrapped]
+    bom_heights = [_row_height(cells, row_mm) for cells in bom_wrapped]
     if show_cut_table and cut_pieces:
         cut_anchors = _cut_column_anchors(x, w, bom_anchors, cut_ratios)
         cut_widths = _column_widths(cut_anchors, x, w)
         cut_wrapped = [_wrapped_row(pdf, _cut_row_cells(piece,
                                                         doc.units_coords),
                                     cut_widths) for piece in cuts_sorted]
-        cut_heights = [_row_height(cells) for cells in cut_wrapped]
+        cut_heights = [_row_height(cells, row_mm) for cells in cut_wrapped]
     else:
         cut_anchors = []
         cut_wrapped = []
         cut_heights = []
     pages = _bom_panel_pages(bom_heights, cut_heights, h, show_cut_table,
-                             divider=divider)
+                             divider=divider, font_pt=font_pt)
     bom_lo, bom_hi, cut_lo, cut_hi = pages[part]
 
     for cell_lines in bom_wrapped[bom_lo:bom_hi]:
@@ -488,14 +519,14 @@ def _draw_bom_panel(canvas: _Canvas, bom_rows: dict, cut_pieces: list[CutPiece],
         for li in range(n_lines):
             for col_x, lines in zip(bom_anchors, cell_lines):
                 if li < len(lines):
-                    pdf.text(col_x, cursor + 2.6 + li * _BOM_ROW_MM, lines[li])
-        cursor += n_lines * _BOM_ROW_MM
+                    pdf.text(col_x, cursor + base + li * row_mm, lines[li])
+        cursor += n_lines * row_mm
     if bom_hi < len(rows):
         bom_truncated = True
         # 分割线制："..." 须在线上方装得下才画（行顶满线时不越线溢写）
-        if divider is None or cursor + 3.0 <= y + divider + 1e-9:
-            pdf.set_font("Helvetica", size=_BOM_FONT_PT)
-            pdf.text(col_item, cursor + 2.6, "...")
+        if divider is None or cursor + row_mm <= y + divider + 1e-9:
+            pdf.set_font("Helvetica", size=font_pt)
+            pdf.text(col_item, cursor + base, "...")
 
     if show_cut_table and cut_pieces:
         cut_item, cut_nps, cut_len = cut_anchors
@@ -503,26 +534,26 @@ def _draw_bom_panel(canvas: _Canvas, bom_rows: dict, cut_pieces: list[CutPiece],
             # 分割线制：从分割线起排并画横线（与 _bom_panel_pages 同口径）
             cursor = y + divider
             pdf.line(x, cursor, x + w, cursor)
-        cursor += 3.0
-        canvas.text((x + w / 2, cursor + 2), "CUT LIST", size=7.0)
-        cursor += 4.0
-        pdf.set_font("Helvetica", size=_BOM_FONT_PT)
-        pdf.text(cut_item, cursor + 2.4, "CUT")
-        pdf.text(cut_nps, cursor + 2.4, "NPS")
-        pdf.text(cut_len, cursor + 2.4, "LENGTH")
-        cursor += 3.2
+        cursor += 3.0 * scale
+        canvas.text((x + w / 2, cursor + 2 * scale), "CUT LIST", size=7.0 * scale)
+        cursor += 4.0 * scale
+        pdf.set_font("Helvetica", size=font_pt)
+        pdf.text(cut_item, cursor + 2.4 * scale, "CUT")
+        pdf.text(cut_nps, cursor + 2.4 * scale, "NPS")
+        pdf.text(cut_len, cursor + 2.4 * scale, "LENGTH")
+        cursor += 3.2 * scale
         pdf.line(x, cursor, x + w, cursor)
         for cell_lines in cut_wrapped[cut_lo:cut_hi]:
             n_lines = max(len(ls) for ls in cell_lines)
             for li in range(n_lines):
                 for col_x, lines in zip(cut_anchors, cell_lines):
                     if li < len(lines):
-                        pdf.text(col_x, cursor + 2.6 + li * _BOM_ROW_MM,
+                        pdf.text(col_x, cursor + base + li * row_mm,
                                  lines[li])
-            cursor += n_lines * _BOM_ROW_MM
+            cursor += n_lines * row_mm
         if cut_hi < len(cuts_sorted):
-            pdf.set_font("Helvetica", size=_BOM_FONT_PT)
-            pdf.text(col_item, cursor + 2.6, "...")
+            pdf.set_font("Helvetica", size=font_pt)
+            pdf.text(col_item, cursor + base, "...")
             cut_truncated = True
 
     # Weld summary at panel bottom.
@@ -531,7 +562,8 @@ def _draw_bom_panel(canvas: _Canvas, bom_rows: dict, cut_pieces: list[CutPiece],
         counts[weld.label] = counts.get(weld.label, 0) + 1
     if counts:
         summary = "  ".join(f"{label}: {n}" for label, n in sorted(counts.items()))
-        canvas.text((x + w / 2, y + h - 2.0), f"WELDS - {summary}", size=6.0)
+        canvas.text((x + w / 2, y + h - 2.0), f"WELDS - {summary}",
+                    size=6.0 * scale)
 
     return bom_truncated, cut_truncated, len(pages)
 
@@ -631,14 +663,20 @@ def _auto_field_value(doc: PcfDocument, options: "RenderOptions",
 def _draw_title_block(canvas: _Canvas, doc: PcfDocument, options: RenderOptions,
                       x: float, y: float, w: float, h: float,
                       sheet: tuple[int, int] | None = None,
-                      border: float = 6.0) -> None:
+                      border: float = 6.0,
+                      font_pt: float = _SHEET_FONT) -> None:
     """标题栏：未配置 title_fields 时画现行默认字段（老图无感）；配置后
     逐字段画活动字段——value 空=自动值、非空=自填覆盖，visible=False 隐
     藏；键名恒留标题栏默认槽位（两列槽，第 7 个起落页右下瀑布位），
     pos=[x,y]（相对图框左上角 mm）只移动值（值画在固定位）。
 
     sheet=(n, m) 时 SHEET 自动值给出 n/m（NTS 1:1 多页输出）。
+    font_pt 为属性值字号（图幅设置可调，默认 8.0）：键名与行距按
+    font_pt/_SHEET_FONT 等比缩放（保持原 6.5pt 键/8pt 值层次）。
     """
+    scale = font_pt / _SHEET_FONT
+    label_pt = _TITLE_LABEL_FONT * scale
+    line_gap = 3.4 * scale
     pdf = canvas.pdf
     pdf.set_line_width(0.4)
     pdf.line(x, y, x + w, y)
@@ -684,10 +722,10 @@ def _draw_title_block(canvas: _Canvas, doc: PcfDocument, options: RenderOptions,
             row = n // 2
             fx = fields_x + col * col_w
             fy = y + 4 + row * (h - 6) / n_field_rows
-            pdf.set_font("Helvetica", size=_TITLE_LABEL_FONT)
+            pdf.set_font("Helvetica", size=label_pt)
             pdf.text(fx, fy, label)
-            pdf.set_font("Helvetica", size=_SHEET_FONT)
-            pdf.text(fx, fy + 3.4, _fit_text(pdf, str(value), col_w - 4))
+            pdf.set_font("Helvetica", size=font_pt)
+            pdf.text(fx, fy + line_gap, _fit_text(pdf, str(value), col_w - 4))
     else:
         entries: list[tuple[str, str, float | None, float | None]] = []
         for f in options.title_fields:
@@ -707,7 +745,7 @@ def _draw_title_block(canvas: _Canvas, doc: PcfDocument, options: RenderOptions,
                     vx = vy = None
             entries.append((key, val, vx, vy))
         n_rows = max(1, math.ceil(len(entries) / 2))
-        cap_rows = max(1, int((h - 6.0) / 2.6))    # 标题栏最多容纳行数
+        cap_rows = max(1, int((h - 6.0) / (2.6 * scale)))  # 标题栏最多容纳行数
         n_used = min(n_rows, cap_rows)
         page_w = x + w + border
         page_h = y + h + border
@@ -719,16 +757,16 @@ def _draw_title_block(canvas: _Canvas, doc: PcfDocument, options: RenderOptions,
             else:                       # 标题栏挤不下：页右下竖排瀑布位
                 seq = i - n_used * 2
                 fx = page_w - 6.0 - 70.0
-                fy = page_h - 6.0 - h - 6.0 - seq * 3.4
+                fy = page_h - 6.0 - h - 6.0 - seq * line_gap
             # 键名恒留标题栏槽位；pos 只移动值（键名不随值挪出图框）
-            pdf.set_font("Helvetica", size=_TITLE_LABEL_FONT)
+            pdf.set_font("Helvetica", size=label_pt)
             pdf.text(fx, fy, key)
-            pdf.set_font("Helvetica", size=_SHEET_FONT)
+            pdf.set_font("Helvetica", size=font_pt)
             if vx is not None:
                 if val:
                     pdf.text(vx, vy, _fit_text(pdf, val, col_w - 4))
             elif val:
-                pdf.text(fx, fy + 3.4, _fit_text(pdf, val, col_w - 4))
+                pdf.text(fx, fy + line_gap, _fit_text(pdf, val, col_w - 4))
 
     # REQUIREMENTS / quality notes column on the right end.
     list_x = fields_x + 2 * col_w + 4
@@ -752,15 +790,22 @@ def _draw_title_list(pdf, x: float, y: float, h: float, heading: str,
 
 def _draw_title_fields_only(canvas, doc, options, page_w: float,
                             page_h: float, sheet: tuple[int, int] | None,
-                            border: float = 6.0) -> None:
+                            border: float = 6.0,
+                            font_pt: float = _SHEET_FONT) -> None:
     """外部 DXF 图框模式：只画活动字段，线框由 DXF 实体提供。
 
     键名恒留页底 border 内沿一行流式排布（超宽换行）；pos=[x,y]（页左上角
     (border,border) 偏移）只移动值——值画在固定位（编辑模式拖绿点直接命中
     DXF 标题栏格子），无 pos 的值跟键名同行内联。
+
+    font_pt 为属性值字号（图幅设置可调，默认 8.0）：键名字号与换行行距按
+    font_pt/_SHEET_FONT 等比缩放（保持原 6.5pt 键/8pt 值层次）。
     """
     if not options.title_fields:
         return
+    scale = font_pt / _SHEET_FONT
+    label_pt = _TITLE_LABEL_FONT * scale
+    line_h = 4.5 * scale
     pdf = canvas.pdf
     entries: list[tuple[str, str, float | None, float | None]] = []
     for f in options.title_fields:
@@ -782,11 +827,11 @@ def _draw_title_fields_only(canvas, doc, options, page_w: float,
     x = border + 2.0
     y = page_h - border - 2.0
     for key, val, vx, vy in entries:
-        pdf.set_font("Helvetica", size=_TITLE_LABEL_FONT)
+        pdf.set_font("Helvetica", size=label_pt)
         pdf.text(x, y, key)
         kw = pdf.get_string_width(key)
         disp = _fit_text(pdf, val, 60.0) if (val and vx is None) else ""
-        pdf.set_font("Helvetica", size=_SHEET_FONT)
+        pdf.set_font("Helvetica", size=font_pt)
         if disp:
             pdf.text(x + kw + 2.5, y, disp)
         if vx is not None and val:
@@ -794,4 +839,4 @@ def _draw_title_fields_only(canvas, doc, options, page_w: float,
         x += kw + 2.5 + (pdf.get_string_width(disp) if disp else 0.0) + 10.0
         if x > page_w - border - 30.0:
             x = border + 2.0
-            y += 4.5
+            y += line_h

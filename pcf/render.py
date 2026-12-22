@@ -197,6 +197,12 @@ class RenderOptions:
     # 外部 DXF 图框实体（当前幅面，read_frame 归一化输出）：非空时替代
     # 程序默认边框+标题栏线框，活动字段改走 _draw_title_fields_only。
     frame_entities: list | None = None
+    # 材料表/切管表正文字号 pt（图幅设置，默认 5.5）：行高、表头/尾部
+    # 保留、容量预算随字号等比缩放——改字号即重算翻页（续页张数）
+    bom_font_pt: float = 5.5
+    # 标题栏属性值字号 pt（图幅设置，默认 8.0）：键名与行距按原 6.5:8
+    # 比例同步缩放
+    title_font_pt: float = 8.0
 
 
 @dataclass
@@ -1519,12 +1525,15 @@ def _render_pdf_nts(doc: PcfDocument, options: RenderOptions, backend, pdf,
     if options.show_bom and bom_rect:
         avg_row = _bom_avg_row_height(
             _metrics(), _build_bom(doc, comps).values(), bom_rect[2],
-            options.bom_col_ratios, is_metric_units(doc.units_coords))
+            options.bom_col_ratios, is_metric_units(doc.units_coords),
+            font_pt=options.bom_font_pt)
         # 分割线制（图幅设置可拖）：BOM 行容量只装分割线以上区域
         capacity = _bom_capacity(bom_rect[3], options.show_cut_table, avg_row,
-                                 split_y=options.bom_cut_divider)
+                                 split_y=options.bom_cut_divider,
+                                 font_pt=options.bom_font_pt)
     else:
-        capacity = _bom_capacity(draw_region[3], options.show_cut_table, avg_row)
+        capacity = _bom_capacity(draw_region[3], options.show_cut_table, avg_row,
+                                 font_pt=options.bom_font_pt)
     tol = geometry.model_tolerance(doc)
     # 双写副本/排除件画虚线，塌缩叠画判定不看它们，避免对虚线件强拆
     skip = frozenset(i for i, (comp, _ref) in enumerate(comps)
@@ -2875,7 +2884,8 @@ def _render_document(
                 show_cut_table=options.show_cut_table,
                 bom_ratios=options.bom_col_ratios,
                 cut_ratios=options.cut_col_ratios,
-                divider=options.bom_cut_divider)
+                divider=options.bom_cut_divider,
+                font_pt=options.bom_font_pt)
         elif options.pipeline_colors and bom_rect:
             # 合并总图：原材料表栏位改画管线图例（带框面板，几何同 BOM 面板）
             _draw_pipeline_legend(canvas, options.pipeline_colors,
@@ -2892,13 +2902,14 @@ def _render_document(
             _draw_title_fields_only(
                 canvas, doc, options, page_w, page_h,
                 (sheet_no, sheet_total) if sheet_total > 1 else None,
-                border=border)
+                border=border, font_pt=options.title_font_pt)
         else:
             _draw_title_block(canvas, doc, options, x=title_rect[0],
                               y=title_rect[1], w=title_rect[2],
                               h=title_rect[3], border=border,
                               sheet=(sheet_no, sheet_total)
-                              if sheet_total > 1 else None)
+                              if sheet_total > 1 else None,
+                              font_pt=options.title_font_pt)
 
         # 材料表满自动续页：图框/标题栏沿用本页 SHEET 号，图面区留白并标明
         # "材料表接上页"，BOM/切割面板从截断处继续画（项号/球标跨页对齐）
@@ -2923,19 +2934,21 @@ def _render_document(
                     show_cut_table=options.show_cut_table,
                     bom_ratios=options.bom_col_ratios,
                     cut_ratios=options.cut_col_ratios, part=j,
-                    divider=options.bom_cut_divider)
+                    divider=options.bom_cut_divider,
+                    font_pt=options.bom_font_pt)
                 if options.frame_entities:
                     _draw_title_fields_only(
                         canvas, doc, options, page_w, page_h,
                         (sheet_no, sheet_total) if sheet_total > 1 else None,
-                        border=border)
+                        border=border, font_pt=options.title_font_pt)
                 else:
                     _draw_title_block(
                         canvas, doc, options, x=title_rect[0],
                         y=title_rect[1], w=title_rect[2], h=title_rect[3],
                         border=border,
                         sheet=(sheet_no, sheet_total)
-                        if sheet_total > 1 else None)
+                        if sheet_total > 1 else None,
+                        font_pt=options.title_font_pt)
             cont_pages = bom_parts - 1
 
     bom_lines = [

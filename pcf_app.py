@@ -2073,6 +2073,16 @@ class PcfApp:
                 v = b.get(k)
                 if isinstance(v, bool):
                     c[k] = v
+            for k in ("bom_font", "title_font"):
+                v = b.get(k)
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    try:
+                        fv = float(v)
+                    except (TypeError, ValueError):
+                        fv = None
+                    if fv is not None and math.isfinite(fv) \
+                            and 3.0 <= fv <= 20.0:
+                        c[k] = fv
             tfs = b.get("title_fields")
             if isinstance(tfs, list):
                 ff = []
@@ -2566,8 +2576,11 @@ class PcfApp:
         avail_w = title_w - logo_w - 4.0
         col_w = avail_w / 2.0
         title_y = ph - border - title_h
+        tf = block.get("title_font")
+        tscale = (float(tf) / 8.0) if isinstance(tf, (int, float)) \
+            and not isinstance(tf, bool) and tf else 1.0
         n_rows = max(1, math.ceil(len(items) / 2))
-        cap_rows = max(1, int((title_h - 6.0) / 2.6))
+        cap_rows = max(1, int((title_h - 6.0) / (2.6 * tscale)))
         n_used = min(n_rows, cap_rows)
         for i, (key, idx, vpos) in enumerate(items):
             if vpos is not None:
@@ -2580,8 +2593,8 @@ class PcfApp:
             else:
                 seq = i - n_used * 2
                 fx = pw - 6.0 - 70.0
-                fy = ph - 6.0 - title_h - 6.0 - seq * 3.4
-            fields.append((key, fx, fy + 3.4, idx))
+                fy = ph - 6.0 - title_h - 6.0 - seq * 3.4 * tscale
+            fields.append((key, fx, fy + 3.4 * tscale, idx))
         return (pw, ph), rects, divider, fields
 
     @staticmethod
@@ -2840,6 +2853,16 @@ class PcfApp:
             from pcf.sheet_tables import _TITLE_LABEL_FONT as _label_pt
         except Exception:
             _label_pt = 6.5
+        # 属性字号可调（图幅设置）：覆盖层键名随本幅面 title_font 等比缩放
+        try:
+            _blk = (((self._layout_draft or {}).get("papers") or {})
+                    .get(self._layout_scene_paper_key()) or {})
+            _tf = _blk.get("title_font")
+            if isinstance(_tf, (int, float)) and not isinstance(_tf, bool) \
+                    and _tf:
+                _label_pt = _label_pt * (float(_tf) / 8.0)
+        except Exception:
+            pass
         label_font, label_asc = self._scene_font(_label_pt, False, k, cjk=True)
         drag_field = getattr(self, "_layout_drag_field", None)
         for key, ax, ay, idx in fields:
@@ -2955,6 +2978,7 @@ class PcfApp:
             ensure_fields_local()
             load_show()
             load_fields()
+            load_fonts()
             load_divider()
             reload_rows()
             refresh_status_line()
@@ -3165,6 +3189,45 @@ class PcfApp:
                     bootstyle=(SECONDARY, OUTLINE),
                     command=reset_rect).pack(side=LEFT)
 
+        # --- 字体大小（pt，按幅面）：材料表行高/翻页随字号等比缩放 ---
+        gfont = ttkb.Labelframe(dlg, text=tr("字体大小（pt，材料表改字号会重算翻页）"),
+                                padding=10)
+        gfont.pack(fill=X, padx=10, pady=6)
+        f = row(gfont)
+        bom_font_var, title_font_var = tk.StringVar(), tk.StringVar()
+        ttkb.Label(f, text=tr("材料表:"), bootstyle=PRIMARY).pack(
+            side=LEFT, padx=(0, 2))
+        ttkb.Entry(f, textvariable=bom_font_var, width=6).pack(
+            side=LEFT, padx=(0, 14))
+        ttkb.Label(f, text=tr("属性（标题栏字段）:"), bootstyle=PRIMARY).pack(
+            side=LEFT, padx=(0, 2))
+        ttkb.Entry(f, textvariable=title_font_var, width=6).pack(side=LEFT)
+
+        def load_fonts():
+            b = block()
+            bf, tf = b.get("bom_font"), b.get("title_font")
+            bom_font_var.set(f"{float(bf):g}"
+                             if isinstance(bf, (int, float)) else "5.5")
+            title_font_var.set(f"{float(tf):g}"
+                               if isinstance(tf, (int, float)) else "8.0")
+
+        def save_fonts():
+            d = self._layout_draft
+            if d is None:
+                return
+            for var, key in ((bom_font_var, "bom_font"),
+                             (title_font_var, "title_font")):
+                raw = var.get().strip()
+                try:
+                    val = float(raw) if raw else None
+                except ValueError:
+                    val = None
+                if val is not None and math.isfinite(val) \
+                        and 3.0 <= val <= 20.0:
+                    block()[key] = val
+                else:
+                    block().pop(key, None)
+
         # --- BOM/切管分割线（按幅面） ---
         g4 = ttkb.Labelframe(dlg, text=tr("BOM/切管分割线"), padding=10)
         g4.pack(fill=X, padx=10, pady=6)
@@ -3211,6 +3274,7 @@ class PcfApp:
         def apply_changes():
             save_fields()
             save_divider()
+            save_fonts()
             if getattr(self, "_layout_edit", False):
                 self._rerender_layout_scene()
 
@@ -3218,6 +3282,7 @@ class PcfApp:
             if not editing.get():
                 save_fields()
                 save_divider()
+                save_fonts()
                 self._layout_edit_paper = _frame_paper_key()
                 if self._enter_layout_edit():
                     editing.set(True)
@@ -3398,6 +3463,7 @@ class PcfApp:
         def on_ok():
             save_fields()
             save_divider()
+            save_fonts()
             d = dict(self._layout_draft or {})
             # 自定义幅面表先落内存（取消即丢弃，不写回出图设置）：幅面块清理
             # 要按新表判断自定义键是否仍登记

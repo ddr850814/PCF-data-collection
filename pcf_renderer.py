@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import math
 import os
 import re
 import threading
@@ -1045,12 +1046,25 @@ def _parse_title_fields(tfs) -> list:
     return fields
 
 
+def _layout_font_pt(v, lo: float = 3.0, hi: float = 20.0) -> float | None:
+    """图幅设置字号值（pt）清洗：数值有限且在 [lo, hi] 内才接受，否则 None。"""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) and lo <= f <= hi else None
+
+
 def _frame_for_paper(options: "RenderOptions", lay: dict | None) -> None:
     """paper 定稿晚于 _apply_layout 的路径（合并/系统图随后改 a1）：
     按当前幅面块重取几何与家具（面板矩形/分割线/图面区/标题栏字段/DXF 图框）。
     显隐开关不重取——合并样式随后强制关闭，重取会复活。"""
     options.frame_entities = None
     options.draw_region = None
+    options.bom_font_pt = 5.5
+    options.title_font_pt = 8.0
     p = _paper_block(lay, options.paper)
     if not p:
         return
@@ -1066,6 +1080,12 @@ def _frame_for_paper(options: "RenderOptions", lay: dict | None) -> None:
     dv = p.get("bom_cut_divider")
     if dv is not None:
         options.bom_cut_divider = float(dv)
+    bf = _layout_font_pt(p.get("bom_font"))
+    tf = _layout_font_pt(p.get("title_font"))
+    if bf is not None:
+        options.bom_font_pt = bf
+    if tf is not None:
+        options.title_font_pt = tf
     tfs = p.get("title_fields")
     if isinstance(tfs, list) and tfs:
         fields = _parse_title_fields(tfs)
@@ -1083,7 +1103,8 @@ def _apply_layout(options: "RenderOptions", lay: dict | None) -> None:
 
     结构：{papers: {幅面键: {bom_panel [x,y,w,h] / bom_cut_divider
     (距面板顶 mm 浮点) / draw_region [x,y,w,h] / show_bom /
-    show_cut_table / title_fields [{key,value,visible,pos},...] /
+    show_cut_table / bom_font (材料表字号 pt) / title_font (属性字号 pt) /
+    title_fields [{key,value,visible,pos},...] /
     frame_entities [DXF 实体,...]}}}，
     只应用 options.paper 对应幅面块（标题栏活动字段：value 空=自动值、
     visible=False 隐藏、pos=[x,y] 相对图框左上角 mm，None=默认槽位）。
@@ -1110,6 +1131,12 @@ def _apply_layout(options: "RenderOptions", lay: dict | None) -> None:
         options.show_bom = bool(p["show_bom"])
     if "show_cut_table" in p:
         options.show_cut_table = bool(p["show_cut_table"])
+    bf = _layout_font_pt(p.get("bom_font"))
+    tf = _layout_font_pt(p.get("title_font"))
+    if bf is not None:
+        options.bom_font_pt = bf
+    if tf is not None:
+        options.title_font_pt = tf
     tfs = p.get("title_fields")
     if isinstance(tfs, list) and tfs:
         fields = _parse_title_fields(tfs)
