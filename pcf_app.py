@@ -1085,7 +1085,10 @@ class PcfApp:
         self._preview_view = (k, ox, oy)
         # 布局编辑记录 fit 系数：覆盖层绿点标识以它为基准随缩放跟随图面
         # （定稿 2026-12-22：标识固定像素，放大后相对图面越来越小）
-        if getattr(self, "_layout_edit", False):
+        # 只在自动 fit 时更新基准——滚轮缩放重画时若也用当前 k 覆盖，
+        # k/基准 恒为 1，标识永远不随缩放放大
+        if getattr(self, "_layout_edit", False) \
+                and getattr(self, "_preview_zoom", None) is None:
             self._layout_fit_k = k
         c.delete("all")
         PX = lambda v: v * k + ox           # 页 mm → 画布 px
