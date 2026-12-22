@@ -330,8 +330,62 @@ def _ensure_cjk(pdf) -> bool:
     return True
 
 
-def _set_font_for(pdf, text: str, size: float, style: str = "") -> None:
-    """按文本内容选字体：中文走嵌入黑体，西文保持 Helvetica。"""
+# DXF 图框文字按原样式还原系统字体：提示 → (Windows Fonts 文件名,
+# Tk 字体族)。PDF 端 add_font 子集嵌入，预览端 Tk/PIL 直用；文件缺失
+# 或注册失败 → 回退黑体链（保底不缺字）。族名即 SceneItem.font 提示。
+_DXF_TTF_FILES = {
+    "fangsong": "simfang.ttf", "kaiti": "simkai.ttf",
+    "simsun": "simsun.ttc", "simhei": "simhei.ttf", "msyh": "msyh.ttc",
+}
+_DXF_TK_FAMILY = {
+    "fangsong": "FangSong", "kaiti": "KaiTi", "simsun": "SimSun",
+    "simhei": "SimHei", "msyh": "Microsoft YaHei",
+}
+
+
+def _windows_font_path(fname: str) -> str:
+    path = os.path.join(os.environ.get("WINDIR", r"C:\Windows"),
+                        "Fonts", fname)
+    return path if os.path.isfile(path) else ""
+
+
+def _register_ttf(pdf, family: str, fname: str) -> bool:
+    """给 fpdf 实例惰性注册具名 TTF（幂等；输出端与度量单例各注册一次）。"""
+    ok = getattr(pdf, "_ttf_registered", None)
+    if ok is None:
+        try:
+            pdf._ttf_registered = ok = set()
+        except Exception:
+            return False
+    if family in ok:
+        return True
+    path = _windows_font_path(fname)
+    if not path:
+        return False
+    try:
+        pdf.add_font(family, fname=path)
+    except Exception:
+        return False
+    ok.add(family)
+    return True
+
+
+def _set_font_for(pdf, text: str, size: float, style: str = "",
+                  hint: str = "") -> None:
+    """按文本内容选字体：中文走嵌入黑体，西文保持 Helvetica。
+
+    hint 为 DXF 图框文字样式的中文字体提示（fangsong/kaiti/simsun/
+    simhei/msyh）：命中且系统字体存在时按原样式注册具名 TTF（PDF 子集
+    嵌入、度量单例同步注册），否则回退黑体链保底。场景后端没有
+    add_font，跳过输出端注册、只依赖度量单例。"""
+    if hint and _needs_cjk(text):
+        fname = _DXF_TTF_FILES.get(hint)
+        family = _DXF_TK_FAMILY.get(hint)
+        if fname and family and (not hasattr(pdf, "add_font")
+                                 or _register_ttf(pdf, family, fname)) \
+                and _register_ttf(_metrics(), family, fname):
+            pdf.set_font(family, style=style, size=size)
+            return
     if _needs_cjk(text) and _ensure_cjk(pdf):
         pdf.set_font(_CJK_FAMILY, style=style, size=size)
     else:
@@ -396,6 +450,7 @@ class SceneItem:
     bold: bool = False                         # 文字加粗（回放端字体权重）
     widths: tuple[float, ...] = ()             # 逐字符字宽 mm（斜切文字排布用）
     tags: tuple = ()                           # 语义标签 ("weld", 3) 等
+    font: str = ""                             # DXF 具名字体（Tk 族名，""=默认）
 
 
 @dataclass
@@ -460,6 +515,10 @@ class _SceneBackend:
     def set_font(self, family, style="", size=8.0):
         self._size = size
         self._bold = "B" in (style or "")
+        # DXF 具名族（FangSong 等）记下来：text() 度量按原字形、
+        # SceneItem.font 带给预览端选 Tk 字体
+        self._cur_family = "" if family in ("Helvetica", _CJK_FAMILY) \
+            else str(family)
         if family == _CJK_FAMILY and not _ensure_cjk(_metrics()):
             family = "Helvetica"   # 度量单例没有 CJK 字体：退西文度量
         _metrics().set_font(family, style=style, size=size)
@@ -577,21 +636,26 @@ class _SceneBackend:
             self._ink(x, y, x + w, y + h)
 
     def text(self, x, y, txt):
-        cjk = _needs_cjk(txt)
-        if cjk and not _ensure_cjk(_metrics()):
-            # 字体不可用：退回 cp1252 降级（？保底），出图不中断
-            txt = _metric_safe_text(txt)
-            cjk = False
+        fam = getattr(self, "_cur_family", "")
         met = _metrics()
-        if cjk:
-            met.set_font(_CJK_FAMILY, size=self._size)
+        if fam:
+            # DXF 具名字体：set_font 时度量单例已注册，按原字形度量
+            met.set_font(fam, size=self._size)
+        else:
+            cjk = _needs_cjk(txt)
+            if cjk and not _ensure_cjk(_metrics()):
+                # 字体不可用：退回 cp1252 降级（？保底），出图不中断
+                txt = _metric_safe_text(txt)
+                cjk = False
+            if cjk:
+                met.set_font(_CJK_FAMILY, size=self._size)
         w = met.get_string_width(txt)
         widths = tuple(met.get_string_width(ch) for ch in txt)
         cap = _cap_height_mm(self._size)
         self.scene.items.append(SceneItem(
             "text", pts=((x, y),), text=txt, size=self._size,
             color=self._text, bold=self._bold, matrix=self._ctm,
-            widths=widths, tags=self._tags))
+            widths=widths, tags=self._tags, font=fam))
         corners = [(x, y - cap), (x + w, y - cap), (x, y), (x + w, y)]
         if self._ctm is not None:
             corners = [_mat_apply(self._ctm, c) for c in corners]
@@ -766,9 +830,10 @@ class _Canvas:
         self.pdf.ellipse(centre[0] - r, centre[1] - r, r * 2, r * 2, style="F")
 
     def text(self, pos: Vec2, message: str, size: float = 7.0, angle: float = 0.0,
-             centred: bool = True) -> None:
-        # 中文（cp1252 外字符）切嵌入黑体；西文保持 Helvetica 版式不变
-        _set_font_for(self.pdf, message, size)
+             centred: bool = True, hint: str = "") -> None:
+        # 中文（cp1252 外字符）切嵌入黑体；西文保持 Helvetica 版式不变；
+        # hint 命中 DXF 样式提示时按原样式注册系统字体
+        _set_font_for(self.pdf, message, size, hint=hint)
         width = self.pdf.get_string_width(message)
         x, y = pos
         if angle:
@@ -1795,18 +1860,19 @@ def _draw_dxf_frame(canvas, entities: list, page_w: float,
                 size = max(3.0, h_mm * 2.835)
                 rot = float(ent.get("r", 0.0) or 0.0)
                 ha = int(ent.get("ha", 0) or 0)
+                hint = str(ent.get("f", "") or "")
                 pdf.set_text_color(*rgb)
                 # DXF rotation 与 fpdf rotation 视觉同为逆时针为正（90°=
                 # 从下往上读），直接同值传入；此前取负的"y 翻转补偿"把
                 # 竖排文字调头了 180°。右对齐的宽度退进旋转坐标沿基线退。
                 if ha == 2:
-                    _set_font_for(pdf, s, size)
+                    _set_font_for(pdf, s, size, hint=hint)
                     w = pdf.get_string_width(s)
                     with pdf.rotation(rot, px, py):
                         pdf.text(px - w, py, s)
                 else:
                     canvas.text((px, py), s, size=size,
-                                angle=rot, centred=(ha == 1))
+                                angle=rot, centred=(ha == 1), hint=hint)
                 pdf.set_text_color(0, 0, 0)
 
 

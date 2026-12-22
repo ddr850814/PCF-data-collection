@@ -19,7 +19,8 @@ LEADER / INSERT(递归展开块) / DIMENSION(按块展开)。
   {"t":"a","p":[cx,cy,r,a0,a1],"c","lt"}                    圆弧(度,CCW)
   {"t":"p","v":[x,y,...],"o":0/1,"c","lt"}                  折线(o=闭合)
   {"t":"s","v":[x,y ×N(N≥3)],"c"[,"w":1 孔洞白底擦除]}      SOLID/HATCH 填充
-  {"t":"t","p":[x,y],"s":文字,"h":字高mm,"r":角度,"ha":0/1/2,"va":0/1/2,"c":aci}
+  {"t":"t","p":[x,y],"s":文字,"h":字高mm,"r":角度,"ha":0/1/2,"va":0/1/2,"c":aci
+     [,"f":中文字体提示 fangsong/kaiti/simsun/simhei/msyh（按原样式还原）]}
 """
 import math
 import re
@@ -36,13 +37,47 @@ _CAD_ESCAPE = [
 
 
 def _clean_text(text: str) -> str:
-    """CAD 转义码 → Unicode，去掉 MTEXT 格式码。"""
+    """CAD 转义码 → Unicode，去掉 MTEXT 格式码（字体/字高/宽度因子/
+    倾斜/颜色/字距等带分号的切换码 + 单字符开关码）。"""
     for code, ch in _CAD_ESCAPE:
         text = text.replace(code, ch)
-    text = re.sub(r"\\[AaPp][^;]*;", "", text)
+    text = re.sub(r"\\[AaPpFfHhWwTtQqCcDdBbIiSs][^;]*;", "", text)
+    text = re.sub(r"\\[LOKlok]", "", text)
     text = text.replace("\\P", " ").replace("\\~", " ")
     text = text.replace("{", "").replace("}", "")
     return text
+
+
+# DXF 文字样式 → 规范中文字体提示（渲染端按此注册对应系统 TTF）。
+# 关键词逐个在候选字符串（大字体文件名 → 主字体文件名 → 样式名）里找
+# 子串，专有词在前（gbcbig 含 gb，必须先于通用词命中）。
+_CJK_HINT_KEYWORDS = (
+    ("fangsong", ("gbcbig", "hzfs", "gbfs", "simfang", "fangsong", "仿宋")),
+    ("kaiti", ("simkai", "kaiti", "楷体", "hzk")),
+    ("simsun", ("simsun", "songti", "宋体")),
+    ("msyh", ("msyh", "yahei", "微软雅黑", "雅黑")),
+    ("simhei", ("simhei", "heiti", "黑体", "simh")),
+)
+_CJK_HINTS = frozenset(h for h, _ in _CJK_HINT_KEYWORDS)
+
+
+def _cjk_font_hint(style: str, styles: dict) -> str:
+    """DXF 文字样式名 → 规范中文字体提示（""=无提示，走原黑体链）。
+
+    样式表记录（大字体/主字体文件名）优先于样式名本身——AutoCAD 中文
+    TTF 样式常把样式名直接写成中文字体名（如"仿宋"），而文件名组可能
+    为空。"""
+    st = styles.get((style or "").strip().upper()) or {}
+    for cand in (st.get("big", ""), st.get("font", ""), style or ""):
+        low = str(cand).strip().lower()
+        if not low:
+            continue
+        base = low.rsplit(".", 1)[0].rsplit("\\", 1)[-1].rsplit("/", 1)[-1]
+        for hint, keys in _CJK_HINT_KEYWORDS:
+            for k in keys:
+                if k in base or k in low:
+                    return hint
+    return ""
 
 
 # ---------- 图层/线型 ----------
@@ -62,6 +97,7 @@ class _Parser:
         self.entities = []
         self.blocks = {}
         self.layer_colors = {}
+        self.styles = {}      # 文字样式名 → {"font":主字体,"big":大字体}
         self.layer_linetypes = {}
 
     # -- 文件读取（自动编码探测）--
@@ -129,6 +165,21 @@ class _Parser:
                     self.layer_colors[name] = color
                     self.layer_linetypes[name] = groups.get(6,
                                                             "CONTINUOUS")
+                i = j
+            elif code == 0 and value == "STYLE":
+                # 文字样式：2=样式名 3=主字体文件 4=大字体文件（AutoCAD
+                # 中文 TTF 样式的文件名组常为空、样式名即字体名）
+                groups = {}
+                j = i + 1
+                while j < n and pairs[j][0] != 0:
+                    groups[pairs[j][0]] = pairs[j][1]
+                    j += 1
+                name = groups.get(2, "").strip().upper()
+                if name:
+                    self.styles[name] = {
+                        "font": (groups.get(3, "") or "").strip(),
+                        "big": (groups.get(4, "") or "").strip(),
+                    }
                 i = j
             else:
                 i += 1
@@ -303,7 +354,7 @@ class _Parser:
                     "align": (f(11), f(21)),
                     "text": _clean_text(g.get(1, "")), "height": f(40, 2.5),
                     "rotation": f(50), "halign": iv(72), "valign": iv(73),
-                    "color": color}
+                    "color": color, "style": g.get(7, "STANDARD")}
 
         if etype == "MTEXT":
             full = "".join(m.get(3, [])) + g.get(1, "")
@@ -316,7 +367,8 @@ class _Parser:
                     "align": (f(10), f(20)), "text": _clean_text(full),
                     "height": f(40, 2.5), "rotation": rot,
                     "halign": iv(71) if iv(71) in (1, 2) else 0,
-                    "valign": 0, "color": color}
+                    "valign": 0, "color": color,
+                    "style": g.get(7, "STANDARD")}
 
         if etype == "INSERT":
             return {"type": "INSERT", "block": g.get(2, ""),
@@ -762,7 +814,9 @@ def _flatten(entities, blocks, mat, rot_extra, depth, out):
                         "ha": 1 if ha == 1 else (2 if ha == 4 else
                                                  (2 if ha == 2 else 0)),
                         "va": 0,
-                        "c": color})
+                        "c": color,
+                        "style": str(ent.get("style", "STANDARD") or
+                                     "STANDARD")})
 
 
 def _arc_points(p0, p1, bulge, pts):
@@ -797,6 +851,13 @@ def read_frame(path: str) -> list[dict]:
     _flatten(parser.entities, parser.blocks, identity, 0.0, 0, raw)
     if not raw:
         raise ValueError("DXF 中没有可识别的图框实体")
+    # 文字样式名 → 规范中文字体提示（无提示则剔除 style 键保持紧凑）
+    for ent in raw:
+        if ent.get("t") == "t" and ent.get("style"):
+            hint = _cjk_font_hint(ent["style"], parser.styles)
+            ent.pop("style", None)
+            if hint:
+                ent["f"] = hint
     # bbox（仅统计几何点）
     xs, ys = [], []
     for ent in raw:
@@ -885,6 +946,9 @@ def sanitize_entities(data) -> list[dict] | None:
                 clean["ha"] = min(2, max(0, int(ent.get("ha", 0))))
             except (TypeError, ValueError):
                 clean["ha"] = 0
+            f = str(ent.get("f", "")).strip().lower()[:16]
+            if f in _CJK_HINTS:
+                clean["f"] = f           # 中文字体提示（渲染端按原样式还原）
             clean["va"] = 0
         out.append(clean)
     return out or None

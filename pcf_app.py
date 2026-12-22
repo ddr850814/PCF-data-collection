@@ -54,20 +54,40 @@ _SS = 2   # 超采样倍数：按 2× 分辨率画矢量层后 LANCZOS 降采样
 _PIL_FONT_CACHE: dict = {}
 
 
-def _pil_font(px: int, bold: bool, cjk: bool):
+# DXF 图框文字具名字体（Tk 族名）→ Windows Fonts 文件名（PIL 矩阵
+# 文字贴图用；与 render._DXF_TK_FAMILY 对应，缺文件时回退默认链）
+_PIL_TTF_FILES = {
+    "FangSong": "simfang.ttf", "KaiTi": "simkai.ttf",
+    "SimSun": "simsun.ttc", "SimHei": "simhei.ttf",
+    "Microsoft YaHei": "msyh.ttc",
+}
+
+
+def _pil_font(px: int, bold: bool, cjk: bool, family=None):
     from PIL import ImageFont
-    key = (int(px), bool(bold), bool(cjk))
+    key = (int(px), bool(bold), bool(cjk), family or "")
     f = _PIL_FONT_CACHE.get(key)
     if f is None:
-        try:
-            if cjk:
-                f = ImageFont.truetype("msyh.ttc", px)
-            elif bold:
-                f = ImageFont.truetype("arialbd.ttf", px)
-            else:
-                f = ImageFont.truetype("arial.ttf", px)
-        except OSError:
-            f = ImageFont.load_default()
+        f = None
+        if family:
+            fname = _PIL_TTF_FILES.get(family)
+            path = os.path.join(os.environ.get("WINDIR", r"C:\Windows"),
+                                "Fonts", fname or "")
+            if fname and os.path.isfile(path):
+                try:
+                    f = ImageFont.truetype(path, px)
+                except OSError:
+                    f = None
+        if f is None:
+            try:
+                if cjk:
+                    f = ImageFont.truetype("msyh.ttc", px)
+                elif bold:
+                    f = ImageFont.truetype("arialbd.ttf", px)
+                else:
+                    f = ImageFont.truetype("arial.ttf", px)
+            except OSError:
+                f = ImageFont.load_default()
         if len(_PIL_FONT_CACHE) > 96:
             _PIL_FONT_CACHE.clear()
         _PIL_FONT_CACHE[key] = f
@@ -1030,20 +1050,31 @@ class PcfApp:
         self.status_var.set(
             (tr("预览：{label}").format(label=label) if label else tr("预览完成")) + qtag)
 
-    def _scene_font(self, size_pt, bold, k, cjk=False):
+    def _scene_font(self, size_pt, bold, k, cjk=False, family=None):
         """pt 字号 × 缩放系数 → Tk 像素字体（负字号=像素）。返回 (Font, ascent)，
         ascent 用于把 fpdf 的基线 y 换算成 Tk 的文字顶 y。cjk=True 时用系统
-        雅黑（PCF 中文 MESSAGE 等文本，Tk 的 Helvetica 族无中文字形）。"""
+        雅黑（PCF 中文 MESSAGE 等文本，Tk 的 Helvetica 族无中文字形）。
+        family 为 DXF 图框文字的具名字体提示（FangSong/KaiTi/SimSun/
+        SimHei/Microsoft YaHei），系统没有该族时回退雅黑。"""
         px = max(4, round(size_pt / 72 * 25.4 * k))
-        key = (bool(bold), px, bool(cjk))
+        name = family or ("Microsoft YaHei" if cjk else "Helvetica")
+        if family and name not in self._tk_families():
+            name = "Microsoft YaHei"   # 系统缺该字体：回退雅黑
+        key = (bool(bold), px, name)
         cached = self._font_cache.get(key)
         if cached is None:
-            f = tkfont.Font(
-                family=("Microsoft YaHei" if cjk else "Helvetica"),
-                size=-px, weight=("bold" if bold else "normal"))
+            f = tkfont.Font(family=name, size=-px,
+                            weight=("bold" if bold else "normal"))
             cached = (f, f.metrics("ascent"))
             self._font_cache[key] = cached
         return cached
+
+    def _tk_families(self):
+        """系统 Tk 字体族集合（懒加载一次）。"""
+        fams = getattr(self, "_tk_fam_set", None)
+        if fams is None:
+            self._tk_fam_set = fams = set(tkfont.families())
+        return fams
 
     @staticmethod
     def _scene_color(rgb):
@@ -1264,8 +1295,10 @@ class PcfApp:
         对纯旋转帧退化为同视觉，无需分流。"""
         col = self._scene_color(item.color)
         cjk = self._text_has_cjk(item.text)
+        fam = getattr(item, "font", "") or None   # DXF 具名字体提示
         if item.matrix is None:
-            font, ascent = self._scene_font(item.size, item.bold, k, cjk=cjk)
+            font, ascent = self._scene_font(item.size, item.bold, k,
+                                            cjk=cjk, family=fam)
             x, y = item.pts[0]
             # fpdf text() 的 y 是基线；Tk anchor=nw 从顶画，先减 ascent
             c.create_text(PX(x), PY(y) - ascent, text=item.text,
@@ -1275,7 +1308,8 @@ class PcfApp:
         dx, dy = m[0], m[1]             # CTM x 轴 = 基线方向（页 mm，y 向下）
         ux, uy = -m[2], -m[3]           # CTM (0,-1) = 字形上方向
         font, _asc = self._scene_font(
-            item.size * (math.hypot(dx, dy) or 1.0), item.bold, k, cjk=cjk)
+            item.size * (math.hypot(dx, dy) or 1.0), item.bold, k,
+            cjk=cjk, family=fam)
         # Tk 正角为视觉逆时针（屏幕 y 向下时旋转阵为
         # [[cosθ, sinθ], [-sinθ, cosθ]]）。angle=0 字形向上 (0,-1)，
         # 转 θ 后为 (-sinθ, -cosθ)；令其等于 (ux, uy) 得
@@ -1396,7 +1430,8 @@ class PcfApp:
         cjk = self._text_has_cjk(item.text)
         scale = math.hypot(m[0], m[1]) or 1.0
         px = max(4, round(item.size * scale / 72 * 25.4 * k * ss))
-        font = _pil_font(px, item.bold, cjk)
+        font = _pil_font(px, item.bold, cjk,
+                         getattr(item, "font", "") or None)
         ascent, descent = font.getmetrics()
         try:
             tlen = font.getlength(item.text)
