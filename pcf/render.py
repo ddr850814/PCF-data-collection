@@ -52,7 +52,7 @@ from .chain_layout import (_RIDER_EDGE, _RIDER_EXTRA, _WELD_GAP_BREAK_MM,
 from .sheet_tables import (_bom_avg_row_height, _bom_capacity, _bom_class,
                            _bom_key, _bom_row_key,
                            _build_bom, _draw_bom_panel,
-                           _draw_border, _draw_north_arrow,
+                           _draw_border, _draw_frame_divider, _draw_north_arrow,
                            _draw_notes, _draw_nts_stamp,
                            _draw_overflow_warning,
                            _draw_title_block, _draw_title_fields_only,
@@ -2686,6 +2686,8 @@ def _render_document(
             _draw_dxf_frame(canvas, options.frame_entities, page_w, page_h)
         else:
             _draw_border(canvas, page_w, page_h, border)
+            if options.show_bom and bom_rect:
+                _draw_frame_divider(canvas, page_w, page_h, border)
         if options.show_bom and bom_rect:
             bom_truncated, cut_truncated, bom_parts = _draw_bom_panel(
                 canvas, bom_rows, cut_pieces, welds, doc,
@@ -2729,6 +2731,8 @@ def _render_document(
                                     page_w, page_h)
                 else:
                     _draw_border(canvas, page_w, page_h, border)
+                    if options.show_bom and bom_rect:
+                        _draw_frame_divider(canvas, page_w, page_h, border)
                 canvas.text(((draw_region[0] + draw_region[2]) / 2,
                              (draw_region[1] + draw_region[3]) / 2),
                             "MATERIAL LIST CONTINUED FROM PREVIOUS SHEET",

@@ -200,6 +200,21 @@ def _draw_border(canvas: _Canvas, page_w: float, page_h: float, border: float) -
              page_h - 2 * border + 3.2)
 
 
+def _draw_frame_divider(canvas: _Canvas, page_w: float, page_h: float,
+                        border: float) -> None:
+    """图框右侧栏竖分隔线（属图框，固定默认 BOM 左边界，不随 BOM 面板移动）。
+
+    默认幅面下与旧 _draw_bom_panel 的左边线逐毫米一致：x=页宽-边距-24%
+    页宽、y 从内框上留 2mm 到标题栏上留 2mm。外部 DXF 图框模式不调用
+    （分隔线由 DXF 图框实体自带）。"""
+    pdf = canvas.pdf
+    title_h = page_h * 0.16
+    bom_w = page_w * 0.24
+    x = page_w - border - bom_w
+    pdf.set_line_width(0.3)
+    pdf.line(x, border + 2.0, x, page_h - border - title_h - 2.0)
+
+
 def _draw_north_arrow(canvas: _Canvas, proj: Projector, at: Vec2) -> None:
     """North arrow: shaft along the projected north, "N" beyond the tip."""
     angle = math.radians(proj.north_arrow_angle())
@@ -429,7 +444,6 @@ def _draw_bom_panel(canvas: _Canvas, bom_rows: dict, cut_pieces: list[CutPiece],
     cut_truncated = False
     pdf = canvas.pdf
     pdf.set_line_width(0.3)
-    pdf.line(x, y, x, y + h)
 
     cursor = y + 4
     metric_qty = is_metric_units(doc.units_coords)
