@@ -176,6 +176,9 @@ class RenderOptions:
     properties_rect: tuple[float, float, float, float] | None = None
     # 属性块显隐：False=任何位置都不画（标题栏也不再内嵌）。
     show_properties: bool = True
+    # 图框设置手动属性行 [[k,v],...]：追加在自动内容（_auto_properties
+    # 固定 LINE/DATE/SHEET + PCF 管线字段）之后，同名键覆盖自动值。
+    properties_extra: list = field(default_factory=list)
 
 
 @dataclass
@@ -1093,15 +1096,49 @@ def _largest_free_rect(inner: tuple, blockers: list[tuple]) -> tuple:
     return best
 
 
+_PROP_SKIP_KEYS = {"HIGHEST-WELD-NUMBER"}
+_PROP_SKIP_VALUES = {"", "UNDEFINED", "NONE", "-"}
+
+
+def _auto_properties(doc: PcfDocument, options: "RenderOptions",
+                     sheet_no: int = 0, sheet_total: int = 0) -> list:
+    """DRAWING PROPERTIES 内容自动生成（定稿 2026-12-22）：
+
+    固定属性（LINE 管线号 / DATE 日期 / SHEET 页数[仅分页]）+ 首条管线
+    PIPELINE-REFERENCE 块下的字段（找到且值有效才列；空值/UNDEFINED/NONE
+    与 HIGHEST-WELD-NUMBER 内部字段跳过；合并图取首管线）。手动添加已废止。
+    """
+    rows = []
+    refs = [p.reference for p in doc.pipelines[:3] if p.reference]
+    line = ", ".join(refs)
+    if len(doc.pipelines) > 3 and line:
+        line += f" (+{len(doc.pipelines) - 3})"
+    if line:
+        rows.append(("LINE", line))
+    rows.append(("DATE", options.date or _date.today().isoformat()))
+    if sheet_total > 1:
+        rows.append(("SHEET", f"{sheet_no}/{sheet_total}"))
+    pipe = doc.pipelines[0] if doc.pipelines else None
+    if pipe is not None:
+        for attr in pipe.header_lines:
+            key = (attr.key or "").strip()
+            val = str(attr.value or "").strip()
+            if not key or key in _PROP_SKIP_KEYS:
+                continue
+            if val.upper() in _PROP_SKIP_VALUES:
+                continue
+            rows.append((key, val))
+    return rows
+
+
 def _sheet_layout(page_w: float, page_h: float,
                   options: "RenderOptions") -> tuple:
     """解析图框布局设置 → (border, bom_rect, title_rect, prop_rect, draw_region)。
 
     bom_rect/prop_rect 为 None=该块不画。bom_rect 存在条件 = 显示材料表
-    或管线图例；prop_rect = 显示属性块且配置了独立面板（None 时属性仍内
-    嵌标题栏，不出块）。draw_region 是图面可用区：内框减去外扩 2mm 的
-    BOM 面板/标题栏/独立属性块后的最大空白矩形——默认布局下与旧公式
-    (border+2, border+2, page_w-2b-bom_w-4, page_h-2b-title_h-4) 逐毫米一致。
+    或管线图例；prop_rect = 显示属性块且有内容（矩形=配置值，缺省给默认
+    左下角块）。draw_region 是图面可用区：内框减去外扩 2mm 的
+    BOM 面板/标题栏/独立属性块后的最大空白矩形。
     """
     border = 6.0
     title_h = page_h * 0.16
@@ -1116,9 +1153,12 @@ def _sheet_layout(page_w: float, page_h: float,
             bom_rect = (page_w - border - bom_w, border + 2,
                         bom_w - 2, page_h - 2 * border - title_h - 4)
     prop_rect = None
-    if (options.show_properties and options.properties
-            and options.properties_rect):
-        prop_rect = _clamp_rect(options.properties_rect, page_w, page_h)
+    if options.show_properties and options.properties:
+        if options.properties_rect:
+            prop_rect = _clamp_rect(options.properties_rect, page_w, page_h)
+        else:
+            # 默认矩形：绘图区左下、标题栏上方（图框设置可拖改）
+            prop_rect = (8.0, page_h - border - title_h - 46.0, 70.0, 40.0)
     inner = (border + 2, border + 2, page_w - border - 2, page_h - border - 2)
     blockers = []
     if bom_rect:
@@ -1272,6 +1312,9 @@ def _render_pdf_nts(doc: PcfDocument, options: RenderOptions, backend, pdf,
     链式失败时回退旧整页路径（warp 兜底缩），保证出图不中断。
     """
     warnings: list[str] = []
+    # DRAWING PROPERTIES 自动内容先填（SHEET 行差一行不影响矩形几何）：
+    # 测量遍与绘制遍的 prop_rect/draw_region 必须一致
+    options.properties = dict(_auto_properties(doc, options))
     # 图框布局统一解析（图框设置：面板/属性块固定 mm 定位；None=默认布局）
     border, bom_rect, title_rect, prop_rect, draw_region = _sheet_layout(
         page_w, page_h, options)
@@ -1617,6 +1660,14 @@ def _render_document(
     # 同源」）：占位即图面几何——清零会让预览的 fit 布局/尺寸链/等级分界
     # 侧与 PDF 分叉（同 PCF 预览 22037 vs PDF 21656 实锤）。预览仍不画
     # 表格/图框本体（绘制层照旧按 preview 跳过），只共享空间占位。
+    # DRAWING PROPERTIES 自动内容（定稿 2026-12-22「属性不是自己添加的」：
+    # 固定 LINE/DATE/SHEET + PCF 管线字段找到即列）+ 图框设置手动行追加
+    options.properties = dict(_auto_properties(doc, options,
+                                               sheet_no, sheet_total))
+    for k, v in (options.properties_extra or []):
+        key = str(k).strip()
+        if key:
+            options.properties[key] = str(v)
     # 图框布局统一解析（图框设置：面板/属性块固定 mm 定位；None=默认布局）
     border, bom_rect, title_rect, prop_rect, draw_region = _sheet_layout(
         page_w, page_h, options)

@@ -1908,7 +1908,7 @@ class PcfApp:
     @staticmethod
     def _sanitize_layout(lay):
         """清洗 layout 配置（settings.json 载入/保存共用）：rect 四值浮点、
-        divider≥14、布尔键、属性行两列字符串；全空返回 None（=默认布局）"""
+        divider≥14、布尔键、手动属性行；全空返回 None（=默认布局）"""
         if not isinstance(lay, dict):
             return None
         clean = {}
@@ -2157,10 +2157,12 @@ class PcfApp:
                 r = (pw - 6.0 - bom_w, 8.0, bom_w - 2.0,
                      ph - 12.0 - title_h - 4.0)
             rects["bom"] = tuple(r)
-        if draft.get("properties_visible", True) \
-                and draft.get("properties_rows") \
-                and draft.get("properties_panel"):
-            rects["props"] = tuple(draft["properties_panel"])
+        if draft.get("properties_visible", True):
+            r = draft.get("properties_panel")
+            if r is None:
+                # 与渲染端默认一致：绘图区左下、标题栏上方
+                r = (8.0, ph - 6.0 - ph * 0.16 - 46.0, 70.0, 40.0)
+            rects["props"] = tuple(r)
         divider = None
         if draft.get("show_cut_table", True) and "bom" in rects:
             dv = draft.get("bom_cut_divider")
@@ -2461,8 +2463,12 @@ class PcfApp:
             d = self._layout_draft or {}
             key = self._LAYOUT_RECT_KEY.get(sel.get(), "bom_panel")
             r = d.get(key)
-            if r is None and key == "bom_panel":
-                r = default_bom()
+            if r is None:
+                if key == "bom_panel":
+                    r = default_bom()
+                else:
+                    # 与渲染端默认一致：绘图区左下、标题栏上方
+                    r = (8.0, ph - 6.0 - ph * 0.16 - 46.0, 70.0, 40.0)
             for var, v in zip((x_var, y_var, w_var, h_var), r or (None,) * 4):
                 var.set("" if v is None else f"{float(v):.1f}")
             dv = d.get("bom_cut_divider")
@@ -2518,21 +2524,18 @@ class PcfApp:
                     bootstyle=(SECONDARY, OUTLINE),
                     command=reset_rect).pack(side=LEFT)
 
-        # 勾选属性块时没有位置就给默认块（右下、标题栏上方），勾选即可拖
+        # 勾选属性块时没有位置就给默认块（左下、标题栏上方），勾选即可拖
         def on_prop_toggle(*_a):
             d = self._layout_draft
             if d is not None and prop_vis.get() \
                     and "properties_panel" not in d:
-                w0 = pw * 0.24 - 2.0
                 d["properties_panel"] = [
-                    round(pw - 6.0 - w0, 1),
-                    round(ph - 6.0 - ph * 0.16 - 46.0, 1),
-                    round(w0, 1), 40.0]
+                    8.0, round(ph - 6.0 - ph * 0.16 - 46.0, 1), 70.0, 40.0]
                 if sel.get() == "props":
                     load_fields()
         prop_vis.trace_add("write", on_prop_toggle)
 
-        # --- 属性内容 ---
+        # --- 属性内容（自动 LINE/DATE/SHEET+PCF 字段 + 手动增删改行） ---
         g3 = ttkb.Labelframe(dlg, text=tr("属性内容（DRAWING PROPERTIES 键值对）"),
                              padding=10)
         g3.pack(fill=X, padx=10, pady=6)
@@ -2605,6 +2608,8 @@ class PcfApp:
         ttkb.Button(btnf, text=tr("删除"), width=6, command=del_row,
                     bootstyle=(SECONDARY, OUTLINE)).pack(pady=2)
         reload_rows()
+        ttkb.Label(g3, text=tr("属性内容自动生成：管线号、日期、页数与 PCF 管线字段（找到即列）"),
+                   bootstyle=SECONDARY).pack(anchor=W, pady=(4, 0))
 
         # --- 编辑模式开关 ---
         f = row(g2)

@@ -591,12 +591,11 @@ def _draw_title_block(canvas: _Canvas, doc: PcfDocument, options: RenderOptions,
         fields.append(("SHEET", f"{sheet[0]}/{sheet[1]}"))
     n_field_rows = max(1, math.ceil(len(fields) / 2))
     # Split the width right of the logo between the two field columns and the
-    # optional DRAWING PROPERTIES / REQUIREMENTS list columns.
+    # optional REQUIREMENTS list column.
     avail_w = w - logo_w - 4
-    # 图框设置：属性块拖成独立面板（properties_rect）或整体隐藏时，标题栏
-    # 不再内嵌 DRAWING PROPERTIES 列（requirements 照旧）
-    embed_props = (bool(options.properties) and options.show_properties
-                   and options.properties_rect is None)
+    # 图框设置定稿：属性块独立（默认矩形或配置矩形），标题栏不再内嵌
+    # DRAWING PROPERTIES 列（requirements 照旧）
+    embed_props = False
     n_lists = (1 if embed_props else 0) + (1 if options.requirements else 0)
     fields_frac = {0: 1.0, 1: 0.64, 2: 0.5}[n_lists]
     col_w = avail_w * fields_frac / 2
@@ -640,8 +639,9 @@ def _draw_properties_block(canvas: _Canvas, options: RenderOptions,
     """DRAWING PROPERTIES 独立属性块（图框设置：位置/大小可拖、可整体隐藏）。
 
     有框面板：居中标题 + 逐行 KEY: VALUE（超宽截断，超行数出 "..."）。
-    默认布局（properties_rect 未设）不走这里——属性仍内嵌标题栏右端列；
-    render 端仅在 _sheet_layout 解析出 prop_rect 时调用。
+    内容自动生成（LINE/DATE/SHEET + PCF 管线字段，render 端 _auto_properties）；
+    矩形 = 图框设置配置值或默认左下角块，render 端在 _sheet_layout
+    解析出 prop_rect 时调用。
     """
     if not options.properties:
         return

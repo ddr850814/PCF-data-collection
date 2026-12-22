@@ -359,16 +359,16 @@ def render_preview_scene(pcf_path, north_axis=None, quadrant=None, paper=None,
                          skew_deg=None, encoding="auto",
                          bom_col_ratios=None, cut_col_ratios=None,
                          layout=None, show_bom=None, show_cut_table=None,
-                         properties_rows=None, full_furniture=False,
+                         full_furniture=False,
                          weld_number_overrides=None):
     """实时预览（全矢量）：渲染单条管线的纯图面，返回 (SceneModel, RenderResult)。
 
     走矢量场景后端——不经临时 PDF/PyMuPDF 栅格化，GUI 主线程直接回
     放 SceneModel；RenderResult 携带焊点页坐标等元数据。
     layout=图框布局设置（占位几何随面板矩形走）；show_bom/show_cut_table=
-    显隐开关；properties_rows=属性键值对 [[k,v],...]；full_furniture=True
-    时 preview=False——连同图框/BOM 面板/标题栏/属性块一起画进场景
-    （图框设置预览编辑模式用），普通预览保持纯图面。
+    显隐开关；full_furniture=True 时 preview=False——连同图框/BOM 面板/
+    标题栏/属性块一起画进场景（图框设置预览编辑模式用），普通预览保持
+    纯图面。属性块内容自动生成（LINE/DATE/SHEET + PCF 管线字段）。
     """
     from pcf import RenderOptions, load, render_scene
 
@@ -378,8 +378,6 @@ def render_preview_scene(pcf_path, north_axis=None, quadrant=None, paper=None,
         lay["show_bom"] = bool(show_bom)
     if show_cut_table is not None:
         lay["show_cut_table"] = bool(show_cut_table)
-    if properties_rows is not None:
-        lay["properties_rows"] = properties_rows
     _apply_layout(options, lay)
     if north_axis:
         options.north_axis = north_axis
@@ -1010,7 +1008,8 @@ def _apply_layout(options: "RenderOptions", lay: dict | None) -> None:
 
     键：bom_panel [x,y,w,h] / bom_cut_divider mm / properties_panel
     [x,y,w,h] / properties_visible bool / show_bom / show_cut_table /
-    properties_rows [[k,v],...]（属性键值对 GUI 编辑）。空/None=现行默认。
+    properties_rows [[k,v],...]（手动属性行 → properties_extra，追加在
+    自动内容之后）。空/None=现行默认。
     """
     if not lay:
         return
@@ -1030,13 +1029,13 @@ def _apply_layout(options: "RenderOptions", lay: dict | None) -> None:
         options.show_cut_table = bool(lay["show_cut_table"])
     rows = lay.get("properties_rows")
     if rows:
-        props = {}
+        extra = []
         for row in rows:
             if isinstance(row, (list, tuple)) and len(row) >= 2 \
                     and str(row[0]).strip():
-                props[str(row[0]).strip()] = str(row[1])
-        if props:
-            options.properties = props
+                extra.append((str(row[0]).strip(), str(row[1])))
+        if extra:
+            options.properties_extra = extra
 
 
 def _prepare_options(path: Path, common: dict, continuations,

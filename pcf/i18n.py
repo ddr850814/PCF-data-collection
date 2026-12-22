@@ -249,6 +249,9 @@ _EN = {
     "键：": "Key:",
     "值（如 CS150）：": "Value (e.g. CS150):",
     "值：": "Value:",
+    "属性内容自动生成：管线号、日期、页数与 PCF 管线字段（找到即列）":
+        "Content generated automatically: LINE NO, DATE, SHEET and PCF "
+        "pipeline fields (listed when found)",
     "在预览中拖动调整": "Drag in Preview",
     "退出拖动调整": "Exit Drag Mode",
     "应用到预览": "Apply to Preview",
