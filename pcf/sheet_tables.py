@@ -807,8 +807,8 @@ def _draw_title_fields_only(canvas, doc, options, page_w: float,
     label_pt = _TITLE_LABEL_FONT * scale
     line_h = 4.5 * scale
     pdf = canvas.pdf
-    entries: list[tuple[str, str, float | None, float | None]] = []
-    for f in options.title_fields:
+    entries: list[tuple[int, str, str, float | None, float | None]] = []
+    for idx, f in enumerate(options.title_fields):
         if not isinstance(f, dict) or not f.get("visible", True):
             continue
         key = str(f.get("key") or "").strip()
@@ -823,10 +823,11 @@ def _draw_title_fields_only(canvas, doc, options, page_w: float,
                 vx, vy = border + float(pos[0]), border + float(pos[1])
             except (TypeError, ValueError):
                 vx = vy = None
-        entries.append((key, val, vx, vy))
+        entries.append((idx, key, val, vx, vy))
     x = border + 2.0
     y = page_h - border - 2.0
-    for key, val, vx, vy in entries:
+    anchors: list[tuple[str, float, float, int]] = []
+    for idx, key, val, vx, vy in entries:
         pdf.set_font("Helvetica", size=label_pt)
         pdf.text(x, y, key)
         kw = pdf.get_string_width(key)
@@ -836,7 +837,15 @@ def _draw_title_fields_only(canvas, doc, options, page_w: float,
             pdf.text(x + kw + 2.5, y, disp)
         if vx is not None and val:
             pdf.text(vx, vy, _fit_text(pdf, val, 70.0))
+        # 锚点=值位置（pos 优先，无 pos 取内联值起点）：场景模式回传给
+        # 布局编辑，_layout_rects 的拖拽热区才与本流式排布逐毫米对齐
+        anchors.append((key, vx if vx is not None else x + kw + 2.5,
+                        vy if vx is not None else y, idx))
         x += kw + 2.5 + (pdf.get_string_width(disp) if disp else 0.0) + 10.0
         if x > page_w - border - 30.0:
             x = border + 2.0
             y += line_h
+    scene = getattr(pdf, "scene", None)
+    if scene is not None:
+        prev = getattr(scene, "title_field_anchors", None) or []
+        scene.title_field_anchors = prev + anchors

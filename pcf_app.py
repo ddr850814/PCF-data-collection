@@ -2552,6 +2552,20 @@ class PcfApp:
         rects["draw"] = tuple(draw)
         fields = []
         tfs = block.get("title_fields") or []
+        anchors = (getattr(page, "title_field_anchors", None)
+                   if block.get("frame_entities") else None)
+        if anchors:
+            # DXF 图框模式：字段在页底一行流式排布（sheet_tables.
+            # _draw_title_fields_only），锚点直接用渲染端场景回传的同源
+            # 坐标（key, 值x, 值y, options 字段序号）；不按默认标题栏
+            # 槽位公式算——否则绿字/热区与图上属性错位，拖不动
+            valid = [i for i, f in enumerate(tfs)
+                     if isinstance(f, dict)
+                     and str(f.get("key") or "").strip()]
+            for key, ax, ay, idx in anchors:
+                di = valid[idx] if 0 <= idx < len(valid) else idx
+                fields.append((key, ax, ay, di))
+            return (pw, ph), rects, divider, fields
         items = []          # (key, idx, 值自填位 (x,y) 或 None)
         for idx, f in enumerate(tfs):
             if not isinstance(f, dict) or not f.get("visible", True):
