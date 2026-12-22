@@ -6,7 +6,7 @@ organised::
     <project>/
         project.json    render settings: north axis, quadrant, logo, paper,
                         company block, requirements/quality notes, drawing
-                        notes, drawing properties
+                        notes
         wiki.md         running log of what was done to which file and why
         source/         original PCFs -- never modified, never deleted
         working/        editable copies, split parts, merge results
@@ -131,10 +131,9 @@ class ProjectConfig:
     project: str = ""
     job: str = ""
     requirements: list[str] = field(default_factory=list)
-    # Standing drawing notes (numbered NOTES block on every sheet) and drawing
-    # properties (title-block key/value column), applied to every render in this job.
+    # Standing drawing notes (numbered NOTES block on every sheet), applied
+    # to every render in this job.
     notes: list[str] = field(default_factory=list)
-    properties: dict[str, str] = field(default_factory=dict)
     detect_ffw: bool = False
     # Balloon crowding preference; adjusted semantically via
     # render_iso.py --spread-welds / --pack-welds and remembered per job.
@@ -185,7 +184,6 @@ class ProjectConfig:
             job=self.job,
             requirements=list(self.requirements),
             notes=list(self.notes),
-            properties=dict(self.properties),
             detect_ffw=self.detect_ffw,
             balloon_spread=self.balloon_spread,
             not_to_scale=self.not_to_scale,
@@ -193,14 +191,11 @@ class ProjectConfig:
             flange_bar_mm=self.flange_bar_mm,
             spool_key=self.spool_key if self.split_mode == "hybrid" else None,
         )
-        # Standing notes/properties are additive: a per-render --note or
-        # --property must never silently drop the job's standing entries.
+        # Standing notes are additive: a per-render --note must never
+        # silently drop the job's standing entries.
         extra_notes = overrides.pop("notes", None)
         if extra_notes:
             options.notes.extend(n for n in extra_notes if n not in options.notes)
-        extra_properties = overrides.pop("properties", None)
-        if extra_properties:
-            options.properties.update(extra_properties)
         for key, value in overrides.items():
             if value is not None and hasattr(options, key):
                 setattr(options, key, value)

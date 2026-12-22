@@ -34,6 +34,7 @@ from pcf import (
     write_sidecar,
 )
 from pcf.continuations import _pipeline_refs, reference_names
+from pcf.dxf_frame import sanitize_entities
 
 
 # ========== CSV 导出（与 pcf2iso scripts/_common.py 一致） ==========
@@ -367,12 +368,15 @@ def render_preview_scene(pcf_path, north_axis=None, quadrant=None, paper=None,
     放 SceneModel；RenderResult 携带焊点页坐标等元数据。
     layout=图框布局设置（占位几何随面板矩形走）；show_bom/show_cut_table=
     显隐开关；full_furniture=True 时 preview=False——连同图框/BOM 面板/
-    标题栏/属性块一起画进场景（图框设置预览编辑模式用），普通预览保持
-    纯图面。属性块内容自动生成（LINE/DATE/SHEET + PCF 管线字段）。
+    标题栏一起画进场景（图框设置预览编辑模式用），普通预览保持纯图面。
+    标题栏活动字段（layout.title_fields）按显隐/自填值/拖位逐字段画。
     """
     from pcf import RenderOptions, load, render_scene
 
     options = RenderOptions(preview=not full_furniture)
+    # paper 必须先于 _apply_layout 定稿：divider/frame_templates 按幅面键取
+    if paper:
+        options.paper = paper
     lay = dict(layout) if layout else {}
     if show_bom is not None:
         lay["show_bom"] = bool(show_bom)
@@ -383,8 +387,6 @@ def render_preview_scene(pcf_path, north_axis=None, quadrant=None, paper=None,
         options.north_axis = north_axis
     if quadrant:
         options.quadrant = quadrant
-    if paper:
-        options.paper = paper
     options.not_to_scale = not to_scale
     if nts_min_mm is not None:
         options.nts_min_mm = float(nts_min_mm)
@@ -414,6 +416,7 @@ def render_preview_scene(pcf_path, north_axis=None, quadrant=None, paper=None,
         options.show_dimensions = False
         options.show_welds = False
         options.pipeline_colors = _pipeline_colors(doc)
+        _frame_for_paper(options, lay)
         # 系统图自身的 END-CONNECTION-PIPELINE 声明照常出 SEE ISO 标注
         # （CWR.pcf 实锤：虚线三通等边界副本就是接图点）；单文件体系里
         # 对侧不在集合 → 按未解析处理：只画文字块+坐标，不画邻图幻影
@@ -431,7 +434,7 @@ def render_preview_scene(pcf_path, north_axis=None, quadrant=None, paper=None,
 
 def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
                      paper=None, project="", job="", revision=None,
-                     notes=None, properties=None, to_scale=False,
+                     notes=None, to_scale=False,
                      spool_key=None, detect_ffw=False,
                      nts_min_mm=None, nts_max_mm=None, skew_deg=None,
                      encoding="auto", csv_encoding=None,
@@ -449,7 +452,7 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
         north_axis:  哪根 PCF 轴是 plant north（Y/X/Y-decreasing/X-decreasing）
         quadrant:    轴测视角象限（NE/NW/SW/SE，重叠时换象限重画）
         paper:       图纸尺寸（tabloid/a3/letter/a4）
-        project/job/revision/notes/properties: 标题栏内容
+        project/job/revision/notes: 标题栏内容
         to_scale:    True=按真实比例；False=示意画法（默认，压缩/拉伸管段便于阅读）
         spool_key:   分段属性名（如 SPOOL-IDENTIFIER）。设置后按该属性值标注分段，
                      跨段焊缝自动判定为现场焊（F.W.）。仅影响图面，不改数据
@@ -512,7 +515,7 @@ def render_pcf_files(pcf_paths, out_dir, north_axis=None, quadrant=None,
         encoding=encoding,
         north_axis=north_axis, quadrant=quadrant, paper=paper,
         project=project, job=job, revision=revision, notes=notes,
-        properties=properties, to_scale=to_scale, spool_key=spool_key,
+        to_scale=to_scale, spool_key=spool_key,
         detect_ffw=detect_ffw, nts_min_mm=nts_min_mm,
         nts_max_mm=nts_max_mm, skew_deg=skew_deg,
         bom_col_ratios=list(bom_col_ratios) if bom_col_ratios else None,
@@ -786,7 +789,7 @@ def _pipeline_colors(doc) -> dict:
 
 def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
                       project="", job="", revision=None,
-                      notes=None, properties=None, to_scale=False,
+                      notes=None, to_scale=False,
                       spool_key=None, detect_ffw=False,
                       nts_min_mm=None, nts_max_mm=None, skew_deg=None,
                       encoding="auto", bom_col_ratios=None,
@@ -822,7 +825,7 @@ def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
     common = dict(
         out_dir=str(out.resolve()), north_axis=north_axis, quadrant=quadrant,
         paper="a1", project=project, job=job, revision=revision, notes=notes,
-        properties=properties, to_scale=to_scale, spool_key=spool_key,
+        to_scale=to_scale, spool_key=spool_key,
         detect_ffw=detect_ffw, nts_min_mm=nts_min_mm,
         nts_max_mm=nts_max_mm, skew_deg=skew_deg,
         bom_col_ratios=list(bom_col_ratios) if bom_col_ratios else None,
@@ -923,6 +926,7 @@ def _render_system_sheet(path: Path, doc, common: dict,
     options.show_bom = False
     options.show_welds = False
     options.pipeline_colors = _pipeline_colors(doc)
+    _frame_for_paper(options, common.get("layout"))
     if weld_override:
         options.weld_number_overrides = weld_override
 
@@ -973,6 +977,7 @@ def render_merged_scene(entries, north_axis=None, quadrant=None,
         options.quadrant = quadrant
     # 合并总图固定 A1（同 render_merged_pdf 定稿）
     options.paper = "a1"
+    _frame_for_paper(options, layout)
     options.not_to_scale = not to_scale
     if nts_min_mm is not None:
         options.nts_min_mm = float(nts_min_mm)
@@ -1003,39 +1008,63 @@ def _auto_workers(n_files: int) -> int:
     return max(1, min(cpu, 8, n_files))
 
 
+def _frame_for_paper(options: "RenderOptions", lay: dict | None) -> None:
+    """按 options.paper 幅面键取外部 DXF 图框实体（frame_templates）。
+
+    合并图在 _apply_layout 之后才定稿 paper="a1"，须回头重取 a1 键。
+    """
+    options.frame_entities = None
+    ft = (lay or {}).get("frame_templates")
+    if isinstance(ft, dict):
+        clean = sanitize_entities(ft.get(str(options.paper).lower()))
+        if clean:
+            options.frame_entities = clean
+
+
 def _apply_layout(options: "RenderOptions", lay: dict | None) -> None:
     """图框布局设置（GUI「图框设置」）→ RenderOptions：固定 mm 定位。
 
-    键：bom_panel [x,y,w,h] / bom_cut_divider mm / properties_panel
-    [x,y,w,h] / properties_visible bool / show_bom / show_cut_table /
-    properties_rows [[k,v],...]（手动属性行 → properties_extra，追加在
-    自动内容之后）。空/None=现行默认。
+    键：bom_panel [x,y,w,h] / bom_cut_divider 按幅面分开记录
+    {paper: 距面板顶 mm}（取 options.paper 对应键，未记录幅面=浮动）/
+    show_bom / show_cut_table / title_fields [{key,value,visible,pos},...]
+    （标题栏活动字段：value 空=自动值、visible=False 隐藏、pos=[x,y] 相对
+    图框左上角 mm，None=默认槽位）。空/None=现行默认。
     """
     if not lay:
         return
     rect = lay.get("bom_panel")
     if isinstance(rect, (list, tuple)) and len(rect) == 4:
         options.bom_panel_rect = tuple(float(v) for v in rect)
-    if lay.get("bom_cut_divider") is not None:
-        options.bom_cut_divider = float(lay["bom_cut_divider"])
-    rect = lay.get("properties_panel")
-    if isinstance(rect, (list, tuple)) and len(rect) == 4:
-        options.properties_rect = tuple(float(v) for v in rect)
-    if "properties_visible" in lay:
-        options.show_properties = bool(lay["properties_visible"])
+    dv = lay.get("bom_cut_divider")
+    if isinstance(dv, dict):
+        v = dv.get(str(options.paper).lower())
+        if v is not None:
+            options.bom_cut_divider = float(v)
     if "show_bom" in lay:
         options.show_bom = bool(lay["show_bom"])
     if "show_cut_table" in lay:
         options.show_cut_table = bool(lay["show_cut_table"])
-    rows = lay.get("properties_rows")
-    if rows:
-        extra = []
-        for row in rows:
-            if isinstance(row, (list, tuple)) and len(row) >= 2 \
-                    and str(row[0]).strip():
-                extra.append((str(row[0]).strip(), str(row[1])))
-        if extra:
-            options.properties_extra = extra
+    tfs = lay.get("title_fields")
+    if isinstance(tfs, list) and tfs:
+        fields = []
+        for f in tfs:
+            if not isinstance(f, dict):
+                continue
+            key = str(f.get("key") or "").strip()
+            if not key:
+                continue
+            item = {"key": key, "value": str(f.get("value") or "").strip(),
+                    "visible": bool(f.get("visible", True)), "pos": None}
+            pos = f.get("pos")
+            if isinstance(pos, (list, tuple)) and len(pos) == 2:
+                try:
+                    item["pos"] = [float(pos[0]), float(pos[1])]
+                except (TypeError, ValueError):
+                    pass
+            fields.append(item)
+        if fields:
+            options.title_fields = fields
+    _frame_for_paper(options, lay)
 
 
 def _prepare_options(path: Path, common: dict, continuations,
@@ -1054,8 +1083,6 @@ def _prepare_options(path: Path, common: dict, continuations,
         options.revision = common["revision"]
     if common.get("notes"):
         options.notes = list(common["notes"])
-    if common.get("properties"):
-        options.properties = dict(common["properties"])
     options.not_to_scale = not common.get("to_scale", False)
     # 非比例伸缩与斜管倾斜的可调参数（GUI 出图设置弹窗用）
     if common.get("nts_min_mm") is not None:

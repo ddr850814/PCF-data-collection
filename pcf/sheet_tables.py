@@ -3,10 +3,11 @@
 Split out of render.py: everything drawn outside the piping picture --
 the material-list and cut-table panels (with page capacity, column-ratio
 anchors and item ordering), the numbered NOTES block, the NTS stamp, the
-overflow warning, the border, the north arrow and the DRAWING PROPERTIES
-title block. Panel drawing receives the canvas from the caller; the BOM
-aggregation helpers (``_bom_class``/``_bom_key``/``_bom_row_key``/
-``_build_bom``) also serve render.py's callout and measure paths.
+overflow warning, the border, the north arrow and the title block with its
+configurable field slots (options.title_fields). Panel drawing receives the
+canvas from the caller; the BOM aggregation helpers (``_bom_class``/
+``_bom_key``/``_bom_row_key``/``_build_bom``) also serve render.py's callout
+and measure paths.
 """
 
 from __future__ import annotations
@@ -552,11 +553,78 @@ def _fit_text(pdf, text: str, width_mm: float) -> str:
     return cut + ellipsis if cut else ""
 
 
+# 标题栏活动字段（options.title_fields）自动值跳过项：内部字段与无效值
+_PROP_SKIP_KEYS = {"HIGHEST-WELD-NUMBER"}
+_PROP_SKIP_VALUES = {"", "UNDEFINED", "NONE", "-"}
+
+
+def _pcf_field_keys(doc: PcfDocument) -> list[str]:
+    """首管线 PIPELINE-REFERENCE 块下可展示的字段键（图框设置字段列表用）。
+
+    跳过内部字段（HIGHEST-WELD-NUMBER）与空值/UNDEFINED/NONE 值；合并图
+    取首管线。找到的键默认隐藏（visible=False），勾开才显示。
+    """
+    pipe = doc.pipelines[0] if doc.pipelines else None
+    if pipe is None:
+        return []
+    keys: list[str] = []
+    for attr in pipe.header_lines:
+        key = (attr.key or "").strip()
+        val = str(attr.value or "").strip()
+        if not key or key in _PROP_SKIP_KEYS or val.upper() in _PROP_SKIP_VALUES:
+            continue
+        if key not in keys:
+            keys.append(key)
+    return keys
+
+
+def _auto_field_value(doc: PcfDocument, options: "RenderOptions",
+                      sheet: tuple[int, int] | None, key: str) -> str:
+    """标题栏字段自动值（字段 value 留空时的兜底）：LINE/DATE/SHEET/REV/
+    PROJECT/JOB/DRAWING NO. 取渲染设置口径，其它键匹配首管线 PIPELINE-
+    REFERENCE 块同名字段（找不到返回空串）。"""
+    key_u = (key or "").strip().upper()
+    if key_u == "LINE":
+        refs = [p.reference for p in doc.pipelines[:3] if p.reference]
+        line = ", ".join(refs)
+        if len(doc.pipelines) > 3 and line:
+            line += f" (+{len(doc.pipelines) - 3})"
+        return line
+    if key_u == "DATE":
+        return options.date or _date.today().isoformat()
+    if key_u == "SHEET":
+        return f"{sheet[0]}/{sheet[1]}" if sheet is not None else ""
+    if key_u == "REV":
+        return options.revision or ""
+    if key_u == "PROJECT":
+        return options.project or ""
+    if key_u == "JOB":
+        return options.job or ""
+    if key_u == "DRAWING NO.":
+        return options.drawing_no or (Path(doc.source_path).stem
+                                      if doc.source_path else "")
+    pipe = doc.pipelines[0] if doc.pipelines else None
+    if pipe is not None:
+        for attr in pipe.header_lines:
+            if (attr.key or "").strip().upper() == key_u:
+                val = str(attr.value or "").strip()
+                if val.upper() not in _PROP_SKIP_VALUES:
+                    return val
+                break
+    return ""
+
+
 def _draw_title_block(canvas: _Canvas, doc: PcfDocument, options: RenderOptions,
                       x: float, y: float, w: float, h: float,
-                      sheet: tuple[int, int] | None = None) -> None:
-    """sheet=(n, m) 时追加 SHEET n/m 字段（NTS 1:1 多页输出），字段网格
-    按实际字段数自动分行。"""
+                      sheet: tuple[int, int] | None = None,
+                      border: float = 6.0) -> None:
+    """标题栏：未配置 title_fields 时画现行默认字段（老图无感）；配置后
+    逐字段画活动字段——value 空=自动值、非空=自填覆盖，visible=False 隐
+    藏，pos=[x,y]（相对图框左上角 mm）画固定位，无 pos 走标题栏两列默认
+    槽位（第 7 个起落页右下瀑布位）。
+
+    sheet=(n, m) 时 SHEET 自动值给出 n/m（NTS 1:1 多页输出）。
+    """
     pdf = canvas.pdf
     pdf.set_line_width(0.4)
     pdf.line(x, y, x + w, y)
@@ -575,47 +643,81 @@ def _draw_title_block(canvas: _Canvas, doc: PcfDocument, options: RenderOptions,
             canvas.text((x + logo_w / 2, y + 5 + n * 4), line, size=6.5)
     pdf.line(x + logo_w, y, x + logo_w, y + h)
 
-    pipeline_refs = ", ".join(p.reference for p in doc.pipelines[:3])
-    if len(doc.pipelines) > 3:
-        pipeline_refs += f" (+{len(doc.pipelines) - 3})"
-
-    printed_date = options.date or _date.today().isoformat()
-    fields = [
-        ("PROJECT", options.project), ("JOB", options.job),
-        ("LINE", pipeline_refs),
-        ("DRAWING NO.", options.drawing_no or (Path(doc.source_path).stem
-                                               if doc.source_path else "")),
-        ("DATE", printed_date), ("REV", options.revision),
-    ]
-    if sheet is not None:
-        fields.append(("SHEET", f"{sheet[0]}/{sheet[1]}"))
-    n_field_rows = max(1, math.ceil(len(fields) / 2))
     # Split the width right of the logo between the two field columns and the
     # optional REQUIREMENTS list column.
+    n_lists = 1 if options.requirements else 0
     avail_w = w - logo_w - 4
-    # 图框设置定稿：属性块独立（默认矩形或配置矩形），标题栏不再内嵌
-    # DRAWING PROPERTIES 列（requirements 照旧）
-    embed_props = False
-    n_lists = (1 if embed_props else 0) + (1 if options.requirements else 0)
-    fields_frac = {0: 1.0, 1: 0.64, 2: 0.5}[n_lists]
+    fields_frac = {0: 1.0, 1: 0.64}[n_lists]
     col_w = avail_w * fields_frac / 2
-    list_w = (avail_w * (1 - fields_frac) / n_lists) if n_lists else 0.0
-    for n, (label, value) in enumerate(fields):
-        col = n % 2
-        row = n // 2
-        fx = fields_x + col * col_w
-        fy = y + 4 + row * (h - 6) / n_field_rows
-        pdf.set_font("Helvetica", size=_TITLE_LABEL_FONT)
-        pdf.text(fx, fy, label)
-        pdf.set_font("Helvetica", size=_SHEET_FONT)
-        pdf.text(fx, fy + 3.4, _fit_text(pdf, str(value), col_w - 4))
 
-    # Drawing properties and requirements / quality notes on the right end.
+    if not options.title_fields:
+        pipeline_refs = ", ".join(p.reference for p in doc.pipelines[:3])
+        if len(doc.pipelines) > 3:
+            pipeline_refs += f" (+{len(doc.pipelines) - 3})"
+        printed_date = options.date or _date.today().isoformat()
+        fields = [
+            ("PROJECT", options.project), ("JOB", options.job),
+            ("LINE", pipeline_refs),
+            ("DRAWING NO.", options.drawing_no or (Path(doc.source_path).stem
+                                                   if doc.source_path else "")),
+            ("DATE", printed_date), ("REV", options.revision),
+        ]
+        if sheet is not None:
+            fields.append(("SHEET", f"{sheet[0]}/{sheet[1]}"))
+        n_field_rows = max(1, math.ceil(len(fields) / 2))
+        for n, (label, value) in enumerate(fields):
+            col = n % 2
+            row = n // 2
+            fx = fields_x + col * col_w
+            fy = y + 4 + row * (h - 6) / n_field_rows
+            pdf.set_font("Helvetica", size=_TITLE_LABEL_FONT)
+            pdf.text(fx, fy, label)
+            pdf.set_font("Helvetica", size=_SHEET_FONT)
+            pdf.text(fx, fy + 3.4, _fit_text(pdf, str(value), col_w - 4))
+    else:
+        placed: list[tuple[str, str, float, float]] = []
+        free: list[tuple[str, str]] = []
+        for f in options.title_fields:
+            if not isinstance(f, dict) or not f.get("visible", True):
+                continue
+            key = str(f.get("key") or "").strip()
+            if not key:
+                continue
+            val = (str(f.get("value") or "").strip()
+                   or _auto_field_value(doc, options, sheet, key))
+            pos = f.get("pos")
+            if isinstance(pos, (list, tuple)) and len(pos) == 2:
+                try:
+                    placed.append((key, val, border + float(pos[0]),
+                                   border + float(pos[1])))
+                    continue
+                except (TypeError, ValueError):
+                    pass
+            free.append((key, val))
+        n_rows = max(1, math.ceil(len(free) / 2))
+        cap_rows = max(1, int((h - 6.0) / 2.6))    # 标题栏最多容纳行数
+        n_used = min(n_rows, cap_rows)
+        page_w = x + w + border
+        page_h = y + h + border
+        for i, (key, val) in enumerate(free):
+            r, c = divmod(i, 2)
+            if r < n_used:
+                fx = fields_x + c * col_w
+                fy = y + 4 + r * (h - 6.0) / n_used
+            else:                       # 标题栏挤不下：页右下竖排瀑布位
+                seq = i - n_used * 2
+                fx = page_w - 6.0 - 70.0
+                fy = page_h - 6.0 - h - 6.0 - seq * 3.4
+            placed.append((key, val, fx, fy))
+        for key, val, fx, fy in placed:
+            pdf.set_font("Helvetica", size=_TITLE_LABEL_FONT)
+            pdf.text(fx, fy, key)
+            pdf.set_font("Helvetica", size=_SHEET_FONT)
+            if val:
+                pdf.text(fx, fy + 3.4, _fit_text(pdf, val, col_w - 4))
+
+    # REQUIREMENTS / quality notes column on the right end.
     list_x = fields_x + 2 * col_w + 4
-    if embed_props:
-        _draw_title_list(pdf, list_x, y, h, "DRAWING PROPERTIES",
-                         [f"{k}: {v}" for k, v in options.properties.items()])
-        list_x += list_w
     if options.requirements:
         _draw_title_list(pdf, list_x, y, h, "REQUIREMENTS", options.requirements)
 
@@ -625,7 +727,7 @@ def _draw_title_block(canvas: _Canvas, doc: PcfDocument, options: RenderOptions,
 
 def _draw_title_list(pdf, x: float, y: float, h: float, heading: str,
                      lines: list[str]) -> None:
-    """One headed list column in the title block (properties, requirements)."""
+    """One headed list column in the title block (requirements)."""
     pdf.line(x - 2, y, x - 2, y + h)
     pdf.set_font("Helvetica", size=5.0)
     pdf.text(x, y + 4, heading)
@@ -634,25 +736,54 @@ def _draw_title_list(pdf, x: float, y: float, h: float, heading: str,
         pdf.text(x, y + 7.5 + n * 3.0, str(line)[:60])
 
 
-def _draw_properties_block(canvas: _Canvas, options: RenderOptions,
-                           x: float, y: float, w: float, h: float) -> None:
-    """DRAWING PROPERTIES 独立属性块（图框设置：位置/大小可拖、可整体隐藏）。
+def _draw_title_fields_only(canvas, doc, options, page_w: float,
+                            page_h: float, sheet: tuple[int, int] | None,
+                            border: float = 6.0) -> None:
+    """外部 DXF 图框模式：只画活动字段，线框由 DXF 实体提供。
 
-    有框面板：居中标题 + 逐行 KEY: VALUE（超宽截断，超行数出 "..."）。
-    内容自动生成（LINE/DATE/SHEET + PCF 管线字段，render 端 _auto_properties）；
-    矩形 = 图框设置配置值或默认左下角块，render 端在 _sheet_layout
-    解析出 prop_rect 时调用。
+    pos 有 = 页左上角 (border,border) 偏移固定位（与 _draw_title_block
+    配置分支同款口径，编辑模式拖绿点直接命中 DXF 标题栏格子）；无 pos
+    的字段沿页底 border 内沿一行键值流式排布（超宽换行）。
     """
-    if not options.properties:
+    if not options.title_fields:
         return
     pdf = canvas.pdf
-    pdf.set_line_width(0.3)
-    pdf.rect(x, y, w, h, style="D")
-    canvas.text((x + w / 2, y + 4), "DRAWING PROPERTIES", size=5.5)
-    pdf.set_font("Helvetica", size=5.2)
-    n_rows = max(1, int((h - 8.0) // 3.0))
-    rows = list(options.properties.items())
-    for n, (k, v) in enumerate(rows[:n_rows]):
-        pdf.text(x + 1.5, y + 8.0 + n * 3.0, _fit_text(pdf, f"{k}: {v}", w - 3.0))
-    if len(rows) > n_rows:
-        pdf.text(x + 1.5, y + 8.0 + n_rows * 3.0, "...")
+    placed: list[tuple[str, str, float, float]] = []
+    free: list[tuple[str, str]] = []
+    for f in options.title_fields:
+        if not isinstance(f, dict) or not f.get("visible", True):
+            continue
+        key = str(f.get("key") or "").strip()
+        if not key:
+            continue
+        val = (str(f.get("value") or "").strip()
+               or _auto_field_value(doc, options, sheet, key))
+        pos = f.get("pos")
+        if isinstance(pos, (list, tuple)) and len(pos) == 2:
+            try:
+                placed.append((key, val, border + float(pos[0]),
+                               border + float(pos[1])))
+                continue
+            except (TypeError, ValueError):
+                pass
+        free.append((key, val))
+    for key, val, fx, fy in placed:
+        pdf.set_font("Helvetica", size=_TITLE_LABEL_FONT)
+        pdf.text(fx, fy, key)
+        if val:
+            pdf.set_font("Helvetica", size=_SHEET_FONT)
+            pdf.text(fx, fy + 3.4, _fit_text(pdf, val, 70.0))
+    if free:
+        x = border + 2.0
+        y = page_h - border - 2.0
+        for key, val in free:
+            pdf.set_font("Helvetica", size=_TITLE_LABEL_FONT)
+            pdf.text(x, y, key)
+            kw = pdf.get_string_width(key)
+            disp = _fit_text(pdf, val, 60.0) if val else ""
+            pdf.set_font("Helvetica", size=_SHEET_FONT)
+            pdf.text(x + kw + 2.5, y, disp)
+            x += kw + 2.5 + pdf.get_string_width(disp) + 10.0
+            if x > page_w - border - 30.0:
+                x = border + 2.0
+                y += 4.5
