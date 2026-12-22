@@ -620,8 +620,8 @@ def _draw_title_block(canvas: _Canvas, doc: PcfDocument, options: RenderOptions,
                       border: float = 6.0) -> None:
     """标题栏：未配置 title_fields 时画现行默认字段（老图无感）；配置后
     逐字段画活动字段——value 空=自动值、非空=自填覆盖，visible=False 隐
-    藏，pos=[x,y]（相对图框左上角 mm）画固定位，无 pos 走标题栏两列默认
-    槽位（第 7 个起落页右下瀑布位）。
+    藏；键名恒留标题栏默认槽位（两列槽，第 7 个起落页右下瀑布位），
+    pos=[x,y]（相对图框左上角 mm）只移动值（值画在固定位）。
 
     sheet=(n, m) 时 SHEET 自动值给出 n/m（NTS 1:1 多页输出）。
     """
@@ -675,8 +675,7 @@ def _draw_title_block(canvas: _Canvas, doc: PcfDocument, options: RenderOptions,
             pdf.set_font("Helvetica", size=_SHEET_FONT)
             pdf.text(fx, fy + 3.4, _fit_text(pdf, str(value), col_w - 4))
     else:
-        placed: list[tuple[str, str, float, float]] = []
-        free: list[tuple[str, str]] = []
+        entries: list[tuple[str, str, float | None, float | None]] = []
         for f in options.title_fields:
             if not isinstance(f, dict) or not f.get("visible", True):
                 continue
@@ -685,21 +684,20 @@ def _draw_title_block(canvas: _Canvas, doc: PcfDocument, options: RenderOptions,
                 continue
             val = (str(f.get("value") or "").strip()
                    or _auto_field_value(doc, options, sheet, key))
+            vx = vy = None
             pos = f.get("pos")
             if isinstance(pos, (list, tuple)) and len(pos) == 2:
                 try:
-                    placed.append((key, val, border + float(pos[0]),
-                                   border + float(pos[1])))
-                    continue
+                    vx, vy = border + float(pos[0]), border + float(pos[1])
                 except (TypeError, ValueError):
-                    pass
-            free.append((key, val))
-        n_rows = max(1, math.ceil(len(free) / 2))
+                    vx = vy = None
+            entries.append((key, val, vx, vy))
+        n_rows = max(1, math.ceil(len(entries) / 2))
         cap_rows = max(1, int((h - 6.0) / 2.6))    # 标题栏最多容纳行数
         n_used = min(n_rows, cap_rows)
         page_w = x + w + border
         page_h = y + h + border
-        for i, (key, val) in enumerate(free):
+        for i, (key, val, vx, vy) in enumerate(entries):
             r, c = divmod(i, 2)
             if r < n_used:
                 fx = fields_x + c * col_w
@@ -708,12 +706,14 @@ def _draw_title_block(canvas: _Canvas, doc: PcfDocument, options: RenderOptions,
                 seq = i - n_used * 2
                 fx = page_w - 6.0 - 70.0
                 fy = page_h - 6.0 - h - 6.0 - seq * 3.4
-            placed.append((key, val, fx, fy))
-        for key, val, fx, fy in placed:
+            # 键名恒留标题栏槽位；pos 只移动值（键名不随值挪出图框）
             pdf.set_font("Helvetica", size=_TITLE_LABEL_FONT)
             pdf.text(fx, fy, key)
             pdf.set_font("Helvetica", size=_SHEET_FONT)
-            if val:
+            if vx is not None:
+                if val:
+                    pdf.text(vx, vy, _fit_text(pdf, val, col_w - 4))
+            elif val:
                 pdf.text(fx, fy + 3.4, _fit_text(pdf, val, col_w - 4))
 
     # REQUIREMENTS / quality notes column on the right end.
@@ -741,15 +741,14 @@ def _draw_title_fields_only(canvas, doc, options, page_w: float,
                             border: float = 6.0) -> None:
     """外部 DXF 图框模式：只画活动字段，线框由 DXF 实体提供。
 
-    pos 有 = 页左上角 (border,border) 偏移固定位（与 _draw_title_block
-    配置分支同款口径，编辑模式拖绿点直接命中 DXF 标题栏格子）；无 pos
-    的字段沿页底 border 内沿一行键值流式排布（超宽换行）。
+    键名恒留页底 border 内沿一行流式排布（超宽换行）；pos=[x,y]（页左上角
+    (border,border) 偏移）只移动值——值画在固定位（编辑模式拖绿点直接命中
+    DXF 标题栏格子），无 pos 的值跟键名同行内联。
     """
     if not options.title_fields:
         return
     pdf = canvas.pdf
-    placed: list[tuple[str, str, float, float]] = []
-    free: list[tuple[str, str]] = []
+    entries: list[tuple[str, str, float | None, float | None]] = []
     for f in options.title_fields:
         if not isinstance(f, dict) or not f.get("visible", True):
             continue
@@ -758,32 +757,27 @@ def _draw_title_fields_only(canvas, doc, options, page_w: float,
             continue
         val = (str(f.get("value") or "").strip()
                or _auto_field_value(doc, options, sheet, key))
+        vx = vy = None
         pos = f.get("pos")
         if isinstance(pos, (list, tuple)) and len(pos) == 2:
             try:
-                placed.append((key, val, border + float(pos[0]),
-                               border + float(pos[1])))
-                continue
+                vx, vy = border + float(pos[0]), border + float(pos[1])
             except (TypeError, ValueError):
-                pass
-        free.append((key, val))
-    for key, val, fx, fy in placed:
+                vx = vy = None
+        entries.append((key, val, vx, vy))
+    x = border + 2.0
+    y = page_h - border - 2.0
+    for key, val, vx, vy in entries:
         pdf.set_font("Helvetica", size=_TITLE_LABEL_FONT)
-        pdf.text(fx, fy, key)
-        if val:
-            pdf.set_font("Helvetica", size=_SHEET_FONT)
-            pdf.text(fx, fy + 3.4, _fit_text(pdf, val, 70.0))
-    if free:
-        x = border + 2.0
-        y = page_h - border - 2.0
-        for key, val in free:
-            pdf.set_font("Helvetica", size=_TITLE_LABEL_FONT)
-            pdf.text(x, y, key)
-            kw = pdf.get_string_width(key)
-            disp = _fit_text(pdf, val, 60.0) if val else ""
-            pdf.set_font("Helvetica", size=_SHEET_FONT)
+        pdf.text(x, y, key)
+        kw = pdf.get_string_width(key)
+        disp = _fit_text(pdf, val, 60.0) if (val and vx is None) else ""
+        pdf.set_font("Helvetica", size=_SHEET_FONT)
+        if disp:
             pdf.text(x + kw + 2.5, y, disp)
-            x += kw + 2.5 + pdf.get_string_width(disp) + 10.0
-            if x > page_w - border - 30.0:
-                x = border + 2.0
-                y += 4.5
+        if vx is not None and val:
+            pdf.text(vx, vy, _fit_text(pdf, val, 70.0))
+        x += kw + 2.5 + (pdf.get_string_width(disp) if disp else 0.0) + 10.0
+        if x > page_w - border - 30.0:
+            x = border + 2.0
+            y += 4.5

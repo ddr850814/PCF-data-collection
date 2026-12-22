@@ -2437,7 +2437,8 @@ class PcfApp:
         rects 键："bom"=材料+切管面板、"draw"=图面绘图区（用户配置或默认
         最大空白矩形，渲染端 _clamp_draw_region 同源 clamp）；fields=
         [(key, ax, ay, idx), ...] 可见标题栏字段锚点（页 mm，idx→draft
-        title_fields 序号；pos=None 的按渲染端同款两列槽位公式落位）"""
+        title_fields 序号）；锚点=值的位置（键名恒留标题栏槽位，pos 只移值：
+        pos 优先，无 pos 按渲染端同款槽位公式取键下 3.4mm 值行）"""
         scene = getattr(self, "_layout_scene", None)
         if scene is None:
             return None
@@ -2482,45 +2483,46 @@ class PcfApp:
         rects["draw"] = tuple(draw)
         fields = []
         tfs = block.get("title_fields") or []
-        free = []
+        items = []          # (key, idx, 值自填位 (x,y) 或 None)
         for idx, f in enumerate(tfs):
             if not isinstance(f, dict) or not f.get("visible", True):
                 continue
             key = str(f.get("key") or "").strip()
             if not key:
                 continue
+            vpos = None
             pos = f.get("pos")
             if isinstance(pos, (list, tuple)) and len(pos) == 2:
                 try:
-                    fields.append((key, border + float(pos[0]),
-                                   border + float(pos[1]), idx))
-                    continue
+                    vpos = (border + float(pos[0]), border + float(pos[1]))
                 except (TypeError, ValueError):
-                    pass
-            free.append((key, idx))
-        if free:
-            # 渲染端槽位口径：fields_x=x+logo_w+2，col_w=avail_w*frac/2
-            # （requirements 恒空 → frac=1.0）；挤爆标题栏才溢出瀑布位
-            title_x = border
-            title_w = pw - 2 * border
-            logo_w = title_w * 0.18
-            fields_x = title_x + logo_w + 2.0
-            avail_w = title_w - logo_w - 4.0
-            col_w = avail_w / 2.0
-            title_y = ph - border - title_h
-            n_rows = max(1, math.ceil(len(free) / 2))
-            cap_rows = max(1, int((title_h - 6.0) / 2.6))
-            n_used = min(n_rows, cap_rows)
-            for i, (key, idx) in enumerate(free):
-                r, c = divmod(i, 2)
-                if r < n_used:
-                    fx = fields_x + c * col_w
-                    fy = title_y + 4.0 + r * (title_h - 6.0) / n_used
-                else:
-                    seq = i - n_used * 2
-                    fx = pw - 6.0 - 70.0
-                    fy = ph - 6.0 - title_h - 6.0 - seq * 3.4
-                fields.append((key, fx, fy, idx))
+                    vpos = None
+            items.append((key, idx, vpos))
+        # 键名恒留标题栏槽位（渲染端 _draw_title_block 同口径，所有可见字段
+        # 都占槽）；锚点=值的位置：pos 优先，无 pos 取槽位值行（键下 3.4mm）
+        title_x = border
+        title_w = pw - 2 * border
+        logo_w = title_w * 0.18
+        fields_x = title_x + logo_w + 2.0
+        avail_w = title_w - logo_w - 4.0
+        col_w = avail_w / 2.0
+        title_y = ph - border - title_h
+        n_rows = max(1, math.ceil(len(items) / 2))
+        cap_rows = max(1, int((title_h - 6.0) / 2.6))
+        n_used = min(n_rows, cap_rows)
+        for i, (key, idx, vpos) in enumerate(items):
+            if vpos is not None:
+                fields.append((key, vpos[0], vpos[1], idx))
+                continue
+            r, c = divmod(i, 2)
+            if r < n_used:
+                fx = fields_x + c * col_w
+                fy = title_y + 4.0 + r * (title_h - 6.0) / n_used
+            else:
+                seq = i - n_used * 2
+                fx = pw - 6.0 - 70.0
+                fy = ph - 6.0 - title_h - 6.0 - seq * 3.4
+            fields.append((key, fx, fy + 3.4, idx))
         return (pw, ph), rects, divider, fields
 
     @staticmethod
@@ -2551,7 +2553,8 @@ class PcfApp:
                 if abs(x - hx) <= tol and abs(y - hy) <= tol:
                     return ("handle", key_active, name)
         for key, ax, ay, idx in fields:
-            if abs(x - ax) <= 6.0 and -1.0 <= y - ay <= 5.0:
+            # 锚点=值位置（值基线）：热区覆盖值文字行（8pt ≈ 2.2mm 高）
+            if abs(x - ax) <= 6.0 and -2.8 <= y - ay <= 2.2:
                 return ("field", idx, None)
         if divider is not None and "bom" in rects:
             bx, by, bw_, _bh = rects["bom"]
