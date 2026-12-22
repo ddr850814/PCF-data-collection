@@ -1928,11 +1928,11 @@ def _draw_dxf_frame(canvas, entities: list, page_w: float,
             if t == "l":
                 p = ent["p"]
                 canvas.line((p[0], page_h - p[1]),
-                            (p[2], page_h - p[3]), width=0.35)
+                            (p[2], page_h - p[3]), width=lw_mm)
             elif t == "c":
                 cx, cy, r = ent["p"]
                 if r > 0:
-                    canvas.circle((cx, page_h - cy), r, width=0.35)
+                    canvas.circle((cx, page_h - cy), r, width=lw_mm)
             elif t == "a":
                 cx, cy, r, a0, a1 = ent["p"]
                 if r > 0:
@@ -1946,7 +1946,7 @@ def _draw_dxf_frame(canvas, entities: list, page_w: float,
                               cy + r * math.sin(ang))
                         if prev is not None:
                             canvas.line((prev[0], page_h - prev[1]),
-                                        (pt[0], page_h - pt[1]), width=0.35)
+                                        (pt[0], page_h - pt[1]), width=lw_mm)
                         prev = pt
             elif t == "p":
                 v = ent.get("v", [])
@@ -1954,9 +1954,9 @@ def _draw_dxf_frame(canvas, entities: list, page_w: float,
                        for k in range(0, len(v) - 1, 2)]
                 if len(pts) >= 2:
                     for qa, qb in zip(pts, pts[1:]):
-                        canvas.line(qa, qb, width=0.35)
+                        canvas.line(qa, qb, width=lw_mm)
                     if ent.get("o"):
-                        canvas.line(pts[-1], pts[0], width=0.35)
+                        canvas.line(pts[-1], pts[0], width=lw_mm)
             elif t == "s":
                 v = ent.get("v", [])
                 pts = [(v[k], page_h - v[k + 1])

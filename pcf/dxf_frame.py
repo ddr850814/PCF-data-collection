@@ -913,6 +913,9 @@ def sanitize_entities(data) -> list[dict] | None:
     if not isinstance(data, list) or not data:
         return None
     out = []
+    # 消费端索引数（渲染重放 p[0..n-1] 直取）：短于该数的实体直接丢弃，
+    # 防手改/损坏存档读回时 IndexError 崩渲染
+    _P_LEN = {"l": 4, "c": 3, "a": 5, "t": 2}
     for ent in data:
         if not isinstance(ent, dict):
             continue
@@ -922,10 +925,14 @@ def sanitize_entities(data) -> list[dict] | None:
         try:
             if t in ("l", "c", "a", "t"):
                 p = [_fmt(v) for v in ent.get("p", [])]
+                if len(p) < _P_LEN[t]:
+                    continue
             else:
                 p = None
             if t in ("p", "s"):
                 v = [_fmt(x) for x in ent.get("v", [])]
+                if len(v) < 4 or len(v) % 2:
+                    continue
             else:
                 v = None
         except (TypeError, ValueError):
