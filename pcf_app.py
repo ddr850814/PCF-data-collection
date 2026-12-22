@@ -2896,9 +2896,9 @@ class PcfApp:
         cur = self._sanitize_layout(self.render_settings.get("layout")) or {}
         self._layout_draft = dict(cur)
 
-        def row(parent):
+        def row(parent, expand=False):
             f = ttkb.Frame(parent)
-            f.pack(fill=X, pady=3)
+            f.pack(fill=X, expand=expand, pady=3)
             return f
 
         def default_bom_for(pk):
@@ -3129,11 +3129,11 @@ class PcfApp:
                                 padding=10)
         gmain.pack(fill=BOTH, expand=YES)
 
-        # 显示开关（按幅面）
-        f = row(gmain)
+        # 显示开关（按幅面）；各行 expand 均分左栏组内高度，消除组底空白
+        f = row(gmain, expand=True)
         bom_vis = tk.BooleanVar(value=True)
         cut_vis = tk.BooleanVar(value=True)
-        ttkb.Label(f, text=tr("显示开关:"), width=12, anchor=W,
+        ttkb.Label(f, text=tr("显示开关:"), width=10, anchor=W,
                    bootstyle=PRIMARY).pack(side=LEFT)
         ttkb.Checkbutton(f, text=tr("显示材料表"), variable=bom_vis,
                          bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 12))
@@ -3154,16 +3154,21 @@ class PcfApp:
         for v in (bom_vis, cut_vis):
             v.trace_add("write", sync_vis)
 
-        # 位置与大小（BOM 面板矩形，按幅面）
-        f = row(gmain)
-        ttkb.Label(f, text=tr("面板位置:"), width=12, anchor=W,
-                   bootstyle=PRIMARY).pack(side=LEFT)
+        # 位置与大小（BOM 面板矩形，按幅面）：X/Y、宽/高 各占半行，
+        # 四项+按钮挤一行会把左栏拉到 450px+（过宽导致右下大片留白）
         x_var, y_var = tk.StringVar(), tk.StringVar()
         w_var, h_var = tk.StringVar(), tk.StringVar()
-        for label, var in ((tr("X:"), x_var), (tr("Y:"), y_var),
-                           (tr("宽:"), w_var), (tr("高:"), h_var)):
-            ttkb.Label(f, text=label, bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 2))
-            ttkb.Entry(f, textvariable=var, width=5).pack(side=LEFT, padx=(0, 6))
+        for head, pairs in (
+                (tr("面板位置:"), ((tr("X:"), x_var), (tr("Y:"), y_var))),
+                ("", ((tr("宽:"), w_var), (tr("高:"), h_var)))):
+            f = row(gmain, expand=True)
+            ttkb.Label(f, text=head, width=10, anchor=W,
+                       bootstyle=PRIMARY).pack(side=LEFT)
+            for label, var in pairs:
+                ttkb.Label(f, text=label, bootstyle=PRIMARY).pack(
+                    side=LEFT, padx=(0, 2))
+                ttkb.Entry(f, textvariable=var, width=5).pack(
+                    side=LEFT, padx=(0, 6))
 
         def load_fields():
             r = block().get("bom_panel")
@@ -3194,18 +3199,16 @@ class PcfApp:
             if getattr(self, "_layout_edit", False):
                 self._rerender_layout_scene()
 
-        ttkb.Button(f, text=tr("恢复默认"), width=8,
+        ttkb.Button(f, text=tr("恢复默认"),
                     bootstyle=(SECONDARY, OUTLINE),
-                    command=reset_rect).pack(side=LEFT)
+                    command=reset_rect).pack(side=LEFT, padx=(8, 0))
 
-        # 分割线（按幅面）
-        f = row(gmain)
-        ttkb.Label(f, text=tr("分割线:"), width=12, anchor=W,
+        # 分割线（按幅面）；提示文案统一放组底脚注（左栏行内不再拉宽）
+        f = row(gmain, expand=True)
+        ttkb.Label(f, text=tr("分割线:"), width=10, anchor=W,
                    bootstyle=PRIMARY).pack(side=LEFT)
         div_var = tk.StringVar()
-        ttkb.Entry(f, textvariable=div_var, width=6).pack(side=LEFT, padx=(0, 8))
-        ttkb.Label(f, text=tr("距面板顶 mm，留空=自动"),
-                   bootstyle=SECONDARY).pack(side=LEFT)
+        ttkb.Entry(f, textvariable=div_var, width=6).pack(side=LEFT)
 
         def load_divider():
             dv = block().get("bom_cut_divider")
@@ -3233,8 +3236,8 @@ class PcfApp:
                 block().pop("bom_cut_divider", None)
 
         # 字体大小（pt，按幅面）：材料表行高/翻页随字号等比缩放
-        f = row(gmain)
-        ttkb.Label(f, text=tr("字体大小:"), width=12, anchor=W,
+        f = row(gmain, expand=True)
+        ttkb.Label(f, text=tr("字体大小:"), width=10, anchor=W,
                    bootstyle=PRIMARY).pack(side=LEFT)
         bom_font_var, title_font_var = tk.StringVar(), tk.StringVar()
         ttkb.Label(f, text=tr("材料表"), bootstyle=PRIMARY).pack(
@@ -3243,10 +3246,12 @@ class PcfApp:
             side=LEFT, padx=(0, 10))
         ttkb.Label(f, text=tr("属性"), bootstyle=PRIMARY).pack(
             side=LEFT, padx=(0, 2))
-        ttkb.Entry(f, textvariable=title_font_var, width=5).pack(
-            side=LEFT, padx=(0, 8))
-        ttkb.Label(f, text=tr("pt，材料表改字号会重算翻页"),
-                   bootstyle=SECONDARY).pack(side=LEFT)
+        ttkb.Entry(f, textvariable=title_font_var, width=5).pack(side=LEFT)
+        # 组底脚注：两行内提示合并（不占内容行宽度，左栏随之收窄）
+        ttkb.Label(gmain, text=tr("分割线=距面板顶 mm（留空自动）；"
+                                 "材料表改字号会重算翻页"),
+                   bootstyle=SECONDARY, wraplength=300,
+                   justify=LEFT).pack(fill=X, pady=(2, 0))
 
         def load_fonts():
             b = block()
@@ -3307,7 +3312,7 @@ class PcfApp:
         g5 = ttkb.Labelframe(right, text=tr("标题栏字段"), padding=10)
         g5.pack(fill=BOTH, expand=YES)
         tree = ttkb.Treeview(g5, columns=("k", "v", "s", "p"), show="headings",
-                             height=6)
+                             height=7)
         tree.heading("k", text=tr("键"))
         tree.heading("v", text=tr("值"))
         tree.heading("s", text=tr("显示"))
@@ -3502,12 +3507,13 @@ class PcfApp:
             self._layout_dialog = None
 
         btns = ttkb.Frame(dlg)
-        btns.pack(fill=X, padx=10, pady=(8, 10))
-        btn_edit = ttkb.Button(btns, text=tr("在预览中拖动调整"), width=16,
+        btns.pack(fill=X, padx=10, pady=(10, 12))
+        # 不定死按钮宽度：中文按 ~2 单位/字顶满定宽时，字体度量稍变即截断
+        btn_edit = ttkb.Button(btns, text=tr("在预览中拖动调整"),
                                command=toggle_edit, bootstyle=INFO)
         btn_edit.pack(side=LEFT)
-        ttkb.Button(btns, text=tr("应用到预览"), width=10, command=apply_changes,
-                    bootstyle=(SECONDARY, OUTLINE)).pack(side=LEFT, padx=(6, 0))
+        ttkb.Button(btns, text=tr("应用到预览"), command=apply_changes,
+                    bootstyle=(SECONDARY, OUTLINE)).pack(side=LEFT, padx=(8, 0))
         ttkb.Button(btns, text=tr("确定"), command=on_ok,
                     bootstyle=SUCCESS).pack(side=RIGHT, padx=4)
         ttkb.Button(btns, text=tr("取消"), command=on_cancel,
