@@ -1083,13 +1083,6 @@ class PcfApp:
             k = self._preview_zoom
             ox, oy = self._preview_off
         self._preview_view = (k, ox, oy)
-        # 布局编辑记录 fit 系数：覆盖层绿点标识以它为基准随缩放跟随图面
-        # （定稿 2026-12-22：标识固定像素，放大后相对图面越来越小）
-        # 只在自动 fit 时更新基准——滚轮缩放重画时若也用当前 k 覆盖，
-        # k/基准 恒为 1，标识永远不随缩放放大
-        if getattr(self, "_layout_edit", False) \
-                and getattr(self, "_preview_zoom", None) is None:
-            self._layout_fit_k = k
         c.delete("all")
         PX = lambda v: v * k + ox           # 页 mm → 画布 px
         PY = lambda v: v * k + oy
@@ -2776,11 +2769,16 @@ class PcfApp:
             c.create_oval(mx - 5, dy * k + oy - 5, mx + 5, dy * k + oy + 5,
                           fill="#e37400", outline="", tags="layoutov")
         # 标题栏字段锚点：小方块 + 键名标签（拖动中/按下字段蓝色，其余青绿）
-        # 标识随缩放跟随图面（定稿 2026-12-22）：以 fit 系数为基准等比放大
-        # （只增不减，封顶 3×），放大预览不再相对变小；缩小时保持原尺寸可点
-        ref = getattr(self, "_layout_fit_k", None) or k
-        ms = min(max(k / ref, 1.0), 3.0)
-        half = max(3, round(3 * ms))
+        # 标识与图上标题栏字段键文字同尺寸、随缩放完全同步（定稿 2026-12-22）：
+        # 键名字号按图上键文字同款字号（_TITLE_LABEL_FONT pt）与 _scene_font
+        # 同公式换算成像素、负字号即像素；方块半边长按字号等比，不封顶、
+        # 不以 fit 为基准，滚动缩放时与图面文字同速率变化
+        try:
+            from pcf.sheet_tables import _TITLE_LABEL_FONT as _label_pt
+        except Exception:
+            _label_pt = 6.5
+        label_px = max(4, round(_label_pt / 72.0 * 25.4 * k))
+        half = max(3, round(label_px * 0.55))
         drag_field = getattr(self, "_layout_drag_field", None)
         for key, ax, ay, idx in fields:
             fx, fy = ax * k + ox, ay * k + oy
@@ -2790,8 +2788,7 @@ class PcfApp:
                                fill=col, outline="white", width=1,
                                tags="layoutov")
             c.create_text(fx + half + 2, fy - 1, anchor="w", text=key,
-                          fill=col, font=("Microsoft YaHei",
-                                          max(8, round(8 * ms))),
+                          fill=col, font=("Microsoft YaHei", -label_px),
                           tags="layoutov")
         c.create_text(ox + 8, oy + ph * k - 8, anchor="sw",
                       text=tr("布局编辑：拖动块移动 · 拖手柄缩放 · 拖橙点调分割线 · 拖绿点移动标题栏字段 · 数值见设置弹窗"),
