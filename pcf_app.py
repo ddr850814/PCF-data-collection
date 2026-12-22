@@ -2929,25 +2929,15 @@ class PcfApp:
             pass
         label_font, label_asc = self._scene_font(_label_pt, False, k, cjk=True)
         drag_field = getattr(self, "_layout_drag_field", None)
-        dxf_mode = bool(_blk.get("frame_entities"))
-        ext = getattr(self, "_layout_field_extents", None) or {}
         for key, ax, ay, idx in fields:
             fx, fy = ax * k + ox, ay * k + oy
             active = idx == drag_field
             col = "#1a73e8" if active else "#0b8043"
-            if dxf_mode:
-                # DXF 图框模式不显示键名（只需值）：值下方画细绿线作拖动把手
-                bx = ext.get(idx)
-                x0 = bx[0] * k + ox if bx else fx
-                x1 = bx[1] * k + ox if bx and bx[1] > bx[0] else x0 + 24
-                c.create_line(x0, fy + 2, max(x1, x0 + 8), fy + 2,
-                              fill=col, width=1, tags="layoutov")
-            else:
-                c.create_text(fx, fy - label_asc, anchor="nw",
-                              text=key, fill=col, font=label_font,
-                              tags="layoutov")
+            c.create_text(fx, fy - label_asc, anchor="nw",
+                          text=key, fill=col, font=label_font,
+                          tags="layoutov")
         c.create_text(ox + 8, oy + ph * k - 8, anchor="sw",
-                      text=tr("布局编辑：拖动块移动 · 拖手柄缩放 · 拖橙点调分割线 · 拖绿色标记移动标题栏字段 · 数值见设置弹窗"),
+                      text=tr("布局编辑：拖动块移动 · 拖手柄缩放 · 拖橙点调分割线 · 拖绿字移动标题栏字段 · 数值见设置弹窗"),
                       fill="#5f6368", font=("Microsoft YaHei", 9), tags="layoutov")
 
     def _open_paper_settings(self):
