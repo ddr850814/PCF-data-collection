@@ -229,7 +229,7 @@ class _Parser:
             return None
         return {"type": "LWPOLYLINE", "vertices": verts, "bulges": bulges,
                 "closed": closed, "color": self._color(g),
-                "lt": self._linetype(g)}
+                "lt": self._linetype(g), "lw": self._lineweight(g)}
 
     def _color(self, groups):
         raw = groups.get(62)
@@ -248,6 +248,17 @@ class _Parser:
                                           "CONTINUOUS").upper()
         return lt or "CONTINUOUS"
 
+    def _lineweight(self, groups):
+        """370 线宽（0.01mm 单位）→ mm。-3/0/缺省 = DEFAULT 0.25mm；
+        -1 BYLAYER / -2 BYBLOCK（本项目图层全 DEFAULT）按 DEFAULT。"""
+        try:
+            v = int(str(groups.get(370, 0)).strip())
+        except (TypeError, ValueError):
+            v = 0
+        if v <= 0:
+            return 0.25
+        return max(0.05, min(2.11, v / 100.0))
+
     def _build(self, etype, g, m, sub=None):
         def f(key, default=0.0):
             try:
@@ -263,19 +274,20 @@ class _Parser:
 
         color = self._color(g)
         lt = self._linetype(g)
+        lw = self._lineweight(g)
 
         if etype == "LINE":
             return {"type": "LINE", "start": (f(10), f(20)),
-                    "end": (f(11), f(21)), "color": color, "lt": lt}
+                    "end": (f(11), f(21)), "color": color, "lt": lt, "lw": lw}
 
         if etype == "CIRCLE":
             return {"type": "CIRCLE", "center": (f(10), f(20)),
-                    "radius": f(40), "color": color, "lt": lt}
+                    "radius": f(40), "color": color, "lt": lt, "lw": lw}
 
         if etype == "ARC":
             return {"type": "ARC", "center": (f(10), f(20)),
                     "radius": f(40), "a0": f(50), "a1": f(51),
-                    "color": color, "lt": lt}
+                    "color": color, "lt": lt, "lw": lw}
 
         if etype == "LWPOLYLINE":
             xs = [float(x) for x in m.get(10, []) if _isnum(x)]
@@ -284,7 +296,7 @@ class _Parser:
             verts = list(zip(xs, ys))
             return {"type": "LWPOLYLINE", "vertices": verts,
                     "bulges": bulges, "closed": bool(iv(70, 0) & 1),
-                    "color": color, "lt": lt}
+                    "color": color, "lt": lt, "lw": lw}
 
         if etype == "TEXT":
             return {"type": "TEXT", "insert": (f(10), f(20)),
@@ -343,7 +355,7 @@ class _Parser:
             flag = iv(70, 0)
             return {"type": "SPLINE", "ctrl": ctrl, "knots": knots,
                     "degree": max(1, degree), "closed": bool(flag & 1),
-                    "color": color, "lt": lt}
+                    "color": color, "lt": lt, "lw": lw}
 
         if etype == "HATCH":
             loops = _hatch_paths(sub)
@@ -642,19 +654,20 @@ def _flatten(entities, blocks, mat, rot_extra, depth, out):
 
         color = ent.get("color", 7)
         lt = ent.get("lt", "CONTINUOUS")
+        lw = round(float(ent.get("lw", 0.25)), 3)
 
         if t == "LINE":
             p0 = _xform(ent["start"], mat)
             p1 = _xform(ent["end"], mat)
             out.append({"t": "l", "p": [_fmt(p0[0]), _fmt(p0[1]),
                                         _fmt(p1[0]), _fmt(p1[1])],
-                        "c": color, "lt": lt})
+                        "c": color, "lt": lt, "lw": lw})
         elif t == "CIRCLE":
             c = _xform(ent["center"], mat)
             r = ent.get("radius", 0.0) * abs(mat[0])
             out.append({"t": "c", "p": [_fmt(c[0]), _fmt(c[1]),
                                         _fmt(r)],
-                        "c": color, "lt": lt})
+                        "c": color, "lt": lt, "lw": lw})
         elif t == "ARC":
             c = _xform(ent["center"], mat)
             r = ent.get("radius", 0.0) * abs(mat[0])
@@ -666,7 +679,7 @@ def _flatten(entities, blocks, mat, rot_extra, depth, out):
                                                 blk_rot)),
                               _fmt(_xform_angle(ent.get("a1", 0.0),
                                                 blk_rot))],
-                        "c": color, "lt": lt})
+                        "c": color, "lt": lt, "lw": lw})
         elif t in ("LWPOLYLINE", "LEADER"):
             verts = ent.get("vertices", [])
             bulges = ent.get("bulges") or []
@@ -685,7 +698,7 @@ def _flatten(entities, blocks, mat, rot_extra, depth, out):
                             "v": [_c for pt in pts for _c in
                                   (_fmt(pt[0]), _fmt(pt[1]))],
                             "o": 1 if ent.get("closed") else 0,
-                            "c": color, "lt": lt})
+                            "c": color, "lt": lt, "lw": lw})
         elif t == "SOLID":
             pts = [_xform(p, mat) for p in ent.get("points", [])]
             out.append({"t": "s",
@@ -701,7 +714,7 @@ def _flatten(entities, blocks, mat, rot_extra, depth, out):
                             "v": [_c for pt in pts for _c in
                                   (_fmt(pt[0]), _fmt(pt[1]))],
                             "o": 1 if ent.get("closed") else 0,
-                            "c": color, "lt": lt})
+                            "c": color, "lt": lt, "lw": lw})
         elif t == "HATCH":
             rings = [[_xform(p, mat) for p in loop]
                      for loop in ent.get("loops", [])]
@@ -857,6 +870,11 @@ def sanitize_entities(data) -> list[dict] | None:
             except (TypeError, ValueError):
                 clean["c"] = 7
             clean["lt"] = str(ent.get("lt", "CONTINUOUS"))[:32]
+            try:
+                lwv = float(ent.get("lw", 0.25))
+            except (TypeError, ValueError):
+                lwv = 0.25
+            clean["lw"] = round(max(0.05, min(2.11, lwv)), 3)  # 线宽 mm
             if t == "s" and ent.get("w"):
                 clean["w"] = 1          # 孔洞白底擦除标记
         if t == "t":

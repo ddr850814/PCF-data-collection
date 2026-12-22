@@ -1706,7 +1706,12 @@ def _draw_dxf_frame(canvas, entities: list, page_w: float,
         with (pdf.local_context() if dash_gap else nullcontext()):
             if dash_gap:
                 pdf.set_dash_pattern(dash=dash_gap[0], gap=dash_gap[1])
-            pdf.set_line_width(0.35)
+            try:
+                lw_mm = max(0.05, min(2.11,
+                                       float(ent.get("lw", 0.25))))
+            except (TypeError, ValueError):
+                lw_mm = 0.25
+            pdf.set_line_width(lw_mm)
             if t == "l":
                 p = ent["p"]
                 canvas.line((p[0], page_h - p[1]),
