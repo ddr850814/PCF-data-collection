@@ -1722,7 +1722,8 @@ def _draw_dxf_frame(canvas, entities: list, page_w: float,
     """重放外部 DXF 图框实体（CAD y 向上 → 页面坐标 y 向下整体翻转）。
 
     线/圆/弧/折线/SOLID 填充照画；文字用 _set_font_for（CJK 自动切
-    字体），DXF 基线锚与 fpdf text 基线锚一致，角度取负（y 翻转补偿）。
+    字体），DXF 基线锚与 fpdf text 基线锚一致，角度直接同值传入
+    （DXF 与 fpdf rotation 视觉同为逆时针为正，无需 y 翻转补偿）。
     """
     pdf = canvas.pdf
     for ent in entities:
@@ -1795,11 +1796,17 @@ def _draw_dxf_frame(canvas, entities: list, page_w: float,
                 rot = float(ent.get("r", 0.0) or 0.0)
                 ha = int(ent.get("ha", 0) or 0)
                 pdf.set_text_color(*rgb)
+                # DXF rotation 与 fpdf rotation 视觉同为逆时针为正（90°=
+                # 从下往上读），直接同值传入；此前取负的"y 翻转补偿"把
+                # 竖排文字调头了 180°。右对齐的宽度退进旋转坐标沿基线退。
                 if ha == 2:
                     _set_font_for(pdf, s, size)
-                    px -= pdf.get_string_width(s)
-                canvas.text((px, py), s, size=size,
-                            angle=-rot, centred=(ha == 1))
+                    w = pdf.get_string_width(s)
+                    with pdf.rotation(rot, px, py):
+                        pdf.text(px - w, py, s)
+                else:
+                    canvas.text((px, py), s, size=size,
+                                angle=rot, centred=(ha == 1))
                 pdf.set_text_color(0, 0, 0)
 
 
