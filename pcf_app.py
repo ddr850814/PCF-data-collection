@@ -1962,8 +1962,6 @@ class PcfApp:
 
     # ==================== 图幅设置（布局编辑模式） ====================
 
-    _LAYOUT_RECT_KEY = {"bom": "bom_panel"}
-
     # 标题栏固定字段的默认集（进入图幅设置/编辑模式初始化 draft 用；与
     # 渲染端未配置时的默认字段同序）
     _DEFAULT_TITLE_FIELDS = ("PROJECT", "JOB", "LINE", "DRAWING NO.",
@@ -2533,23 +2531,21 @@ class PcfApp:
         k, ox, oy = view
         x, y = (e.x - ox) / k, (e.y - oy) / k
         hit = self._layout_hit(x, y)
-        draft = self._layout_draft
         if hit is None:
             self._layout_active = None
             self._layout_drag_field = None
             self._draw_layout_overlay()
             return
         kind, key, name = hit
+        geo = self._layout_rects()
+        rect = tuple(geo[1][key]) if geo is not None and key in geo[1] else ()
         if kind == "handle":
             self._layout_active = key
-            rkey = self._LAYOUT_RECT_KEY[key]
-            self._layout_drag = ("resize", key, name,
-                                 tuple(draft.get(rkey) or ()))
+            self._layout_drag = ("resize", key, name, rect)
         elif kind == "field":
             self._layout_active = None
             self._layout_drag_field = key      # title_fields 序号
             anchor = (x, y)
-            geo = self._layout_rects()
             if geo is not None:
                 anchor = next(((ax, ay) for _k, ax, ay, i in geo[3]
                                if i == key), (x, y))
@@ -2557,8 +2553,7 @@ class PcfApp:
         elif kind == "body":
             self._layout_active = key
             self._layout_drag_field = None
-            rkey = self._LAYOUT_RECT_KEY[key]
-            self._layout_drag = ("move", key, (x, y), tuple(draft.get(rkey) or ()))
+            self._layout_drag = ("move", key, (x, y), rect)
         else:
             self._layout_active = None
             self._layout_drag_field = None
