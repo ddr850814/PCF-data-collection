@@ -2177,14 +2177,46 @@ class PcfApp:
                 clean.pop("papers", None)
         return clean or None
 
+    def _strip_default_title_fields(self, block):
+        """外部 DXF 图框幅面剔除“未改动的默认字段前缀”：PROJECT/JOB/LINE/
+        DRAWING NO./DATE/REV/SHEET 属程序默认图框内容（DXF 图框格子自带
+        标签），导入 DXF 后不再自动带出；用户改过（值/显隐/pos）或 PCF
+        提取追加的字段不动。"""
+        if not isinstance(block, dict):
+            return
+        tfs = block.get("title_fields")
+        if not isinstance(tfs, list):
+            return
+        n = 0
+        for k in self._DEFAULT_TITLE_FIELDS:
+            if n >= len(tfs):
+                break
+            f = tfs[n]
+            if not isinstance(f, dict):
+                break
+            if (str(f.get("key") or "").strip() != k
+                    or str(f.get("value") or "").strip()
+                    or not bool(f.get("visible", True))
+                    or f.get("pos") is not None):
+                break
+            n += 1
+        if n:
+            del tfs[:n]
+            if not tfs:
+                block.pop("title_fields", None)
+
     def _ensure_title_fields(self, d, pk=None):
         """幅面块无 title_fields 时填默认字段集（全部显示、默认槽位）——
         与渲染端未配置时的默认字段同序，保存后视觉不变。默认补当前编辑
-        场景幅面块（合并图固定 a1、单管=幅面覆盖键）"""
+        场景幅面块（合并图固定 a1、单管=幅面覆盖键）。已导入外部 DXF 图框
+        的幅面不补默认字段（只剔除残留默认前缀，字段由用户在字段表自加）"""
         if not isinstance(d, dict):
             return
         key = str(pk).lower() if pk else self._layout_scene_paper_key()
         block = d.setdefault("papers", {}).setdefault(key, {})
+        if block.get("frame_entities"):
+            self._strip_default_title_fields(block)
+            return
         if not block.get("title_fields"):
             block["title_fields"] = [
                 {"key": k, "value": "", "visible": True, "pos": None}
@@ -2202,7 +2234,8 @@ class PcfApp:
     def _merge_pcf_title_fields(self, draft, pcf_path, encoding, pk=None):
         """PCF 提取字段并入 draft.papers[幅面].title_fields（后台线程调用）：
         配置已有键保留用户设置，PCF 新键 append {value:"", visible:False,
-        pos:None}（找到即列出、默认隐藏，勾开才显示）。合并图取首文件。"""
+        pos:None}（找到即列出、默认隐藏，勾开才显示）。合并图取首文件。
+        DXF 图框幅面不种子默认字段（默认键名属程序默认图框）。"""
         if not isinstance(draft, dict) or not pcf_path:
             return
         try:
@@ -2215,10 +2248,13 @@ class PcfApp:
             return
         key = str(pk).lower() if pk else self._layout_scene_paper_key()
         block = draft.setdefault("papers", {}).setdefault(key, {})
+        if block.get("frame_entities"):
+            self._strip_default_title_fields(block)
         fields = block.get("title_fields")
         if not fields:
-            fields = [{"key": k, "value": "", "visible": True, "pos": None}
-                      for k in self._DEFAULT_TITLE_FIELDS]
+            fields = ([] if block.get("frame_entities") else
+                      [{"key": k, "value": "", "visible": True, "pos": None}
+                       for k in self._DEFAULT_TITLE_FIELDS])
             block["title_fields"] = fields
         have = {str(f.get("key") or "").strip().upper() for f in fields
                 if isinstance(f, dict)}
@@ -2952,7 +2988,12 @@ class PcfApp:
             return papers.setdefault(_frame_paper_key(), {})
 
         def ensure_fields_local():
-            """当前幅面块无字段集时补默认（与渲染端未配置时同序，视觉不变）"""
+            """当前幅面块无字段集时补默认（与渲染端未配置时同序，视觉不变）；
+            已导入外部 DXF 图框的幅面不补默认（默认键名属程序默认图框），
+            仅剔除残留的未改动默认前缀"""
+            if block().get("frame_entities"):
+                self._strip_default_title_fields(block())
+                return
             if not block().get("title_fields"):
                 block()["title_fields"] = [
                     {"key": k, "value": "", "visible": True, "pos": None}
@@ -3062,11 +3103,18 @@ class PcfApp:
             finally:
                 dlg.config(cursor="")
             block()["frame_entities"] = ents
+            # 默认字段（PROJECT/JOB/LINE/DRAWING NO./DATE/REV/SHEET）属程序
+            # 默认图框内容：换外部 DXF 图框后剔除未改动默认前缀，字段表刷新
+            self._strip_default_title_fields(block())
+            reload_rows()
             refresh_status_line()
             show_frame_preview()
 
         def clear_frame():
             block().pop("frame_entities", None)
+            # 回到程序默认图框：补齐默认标题栏字段集（字段表同步刷新）
+            ensure_fields_local()
+            reload_rows()
             refresh_status_line()
             show_frame_preview()
 
