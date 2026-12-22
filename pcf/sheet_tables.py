@@ -794,9 +794,9 @@ def _draw_title_fields_only(canvas, doc, options, page_w: float,
                             font_pt: float = _SHEET_FONT) -> None:
     """外部 DXF 图框模式：只画活动字段，线框由 DXF 实体提供。
 
-    键名恒留页底 border 内沿一行流式排布（超宽换行）；pos=[x,y]（页左上角
-    (border,border) 偏移）只移动值——值画在固定位（编辑模式拖绿点直接命中
-    DXF 标题栏格子），无 pos 的值跟键名同行内联。
+    无 pos 的字段：键名+内联值在页底 border 内沿一行流式排布（超宽换行）；
+    pos=[x,y]（页左上角 (border,border) 偏移）的字段：值画在固定位，**键名
+    不再画在页底**（拖走后页底不留悬空键名——DXF 标题栏格子自带标签）。
 
     font_pt 为属性值字号（图幅设置可调，默认 8.0）：键名字号与换行行距按
     font_pt/_SHEET_FONT 等比缩放（保持原 6.5pt 键/8pt 值层次）。
@@ -828,19 +828,23 @@ def _draw_title_fields_only(canvas, doc, options, page_w: float,
     y = page_h - border - 2.0
     anchors: list[tuple[str, float, float, int]] = []
     for idx, key, val, vx, vy in entries:
+        if vx is not None:
+            # 已拖位字段：只画值（键名由 DXF 图框格子自带），页底不再留键名
+            if val:
+                pdf.set_font("Helvetica", size=font_pt)
+                pdf.text(vx, vy, _fit_text(pdf, val, 70.0))
+            anchors.append((key, vx, vy, idx))
+            continue
         pdf.set_font("Helvetica", size=label_pt)
         pdf.text(x, y, key)
         kw = pdf.get_string_width(key)
-        disp = _fit_text(pdf, val, 60.0) if (val and vx is None) else ""
+        disp = _fit_text(pdf, val, 60.0) if val else ""
         pdf.set_font("Helvetica", size=font_pt)
         if disp:
             pdf.text(x + kw + 2.5, y, disp)
-        if vx is not None and val:
-            pdf.text(vx, vy, _fit_text(pdf, val, 70.0))
         # 锚点=值位置（pos 优先，无 pos 取内联值起点）：场景模式回传给
         # 布局编辑，_layout_rects 的拖拽热区才与本流式排布逐毫米对齐
-        anchors.append((key, vx if vx is not None else x + kw + 2.5,
-                        vy if vx is not None else y, idx))
+        anchors.append((key, x + kw + 2.5, y, idx))
         x += kw + 2.5 + (pdf.get_string_width(disp) if disp else 0.0) + 10.0
         if x > page_w - border - 30.0:
             x = border + 2.0
