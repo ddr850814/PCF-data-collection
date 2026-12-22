@@ -1047,7 +1047,7 @@ def _parse_title_fields(tfs) -> list:
 
 def _frame_for_paper(options: "RenderOptions", lay: dict | None) -> None:
     """paper 定稿晚于 _apply_layout 的路径（合并/系统图随后改 a1）：
-    按当前幅面块重取几何与家具（面板矩形/分割线/标题栏字段/DXF 图框）。
+    按当前幅面块重取几何与家具（面板矩形/分割线/图面区/标题栏字段/DXF 图框）。
     显隐开关不重取——合并样式随后强制关闭，重取会复活。"""
     options.frame_entities = None
     p = _paper_block(lay, options.paper)
@@ -1056,6 +1056,12 @@ def _frame_for_paper(options: "RenderOptions", lay: dict | None) -> None:
     rect = p.get("bom_panel")
     if isinstance(rect, (list, tuple)) and len(rect) == 4:
         options.bom_panel_rect = tuple(float(v) for v in rect)
+    dr = p.get("draw_region")
+    if isinstance(dr, (list, tuple)) and len(dr) == 4:
+        try:
+            options.draw_region = tuple(float(v) for v in dr)
+        except (TypeError, ValueError):
+            pass
     dv = p.get("bom_cut_divider")
     if dv is not None:
         options.bom_cut_divider = float(dv)
@@ -1075,8 +1081,9 @@ def _apply_layout(options: "RenderOptions", lay: dict | None) -> None:
     """图幅设置（GUI「图幅设置」弹窗，按幅面分套）→ RenderOptions。
 
     结构：{papers: {幅面键: {bom_panel [x,y,w,h] / bom_cut_divider
-    (距面板顶 mm 浮点) / show_bom / show_cut_table / title_fields
-    [{key,value,visible,pos},...] / frame_entities [DXF 实体,...]}}}，
+    (距面板顶 mm 浮点) / draw_region [x,y,w,h] / show_bom /
+    show_cut_table / title_fields [{key,value,visible,pos},...] /
+    frame_entities [DXF 实体,...]}}}，
     只应用 options.paper 对应幅面块（标题栏活动字段：value 空=自动值、
     visible=False 隐藏、pos=[x,y] 相对图框左上角 mm，None=默认槽位）。
     空/None=现行默认。
@@ -1089,6 +1096,12 @@ def _apply_layout(options: "RenderOptions", lay: dict | None) -> None:
     rect = p.get("bom_panel")
     if isinstance(rect, (list, tuple)) and len(rect) == 4:
         options.bom_panel_rect = tuple(float(v) for v in rect)
+    dr = p.get("draw_region")
+    if isinstance(dr, (list, tuple)) and len(dr) == 4:
+        try:
+            options.draw_region = tuple(float(v) for v in dr)
+        except (TypeError, ValueError):
+            pass
     dv = p.get("bom_cut_divider")
     if dv is not None:
         options.bom_cut_divider = float(dv)

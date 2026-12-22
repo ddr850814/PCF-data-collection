@@ -185,6 +185,10 @@ class RenderOptions:
     # BOM/切管区分割线：距面板顶 mm；None=现行流式布局（切管区随 BOM
     # 游标排布）。仅 show_cut_table 时生效。
     bom_cut_divider: float | None = None
+    # 图面绘图区 (x, y, w, h)，页 mm；None=自动（内框减 BOM/标题栏外扩
+    # 2mm 后的最大空白矩形）。只决定内容摆放范围，不缩放内容——超出
+    # 即按既有 NTS 规划切更多页。_sheet_layout 会 clamp 回页框。
+    draw_region: tuple[float, float, float, float] | None = None
     # ---- 标题栏活动字段（图幅设置）：[{key, value, visible, pos}, ...] ----
     # value 空=自动值（_auto_field_value）；非空=自填覆盖。visible=False 隐
     # 藏该字段；pos=[x,y] 相对图框左上角 mm（可拖到图面任意位置），None=
@@ -1114,14 +1118,35 @@ _PROP_SKIP_KEYS = {"HIGHEST-WELD-NUMBER"}
 _PROP_SKIP_VALUES = {"", "UNDEFINED", "NONE", "-"}
 
 
+def _clamp_draw_region(dr, page_w: float, page_h: float,
+                       border: float = 6.0) -> tuple | None:
+    """图面区用户值 clamp 回页框（渲染端 _sheet_layout 与 GUI 编辑层共用
+    同一口径：内缩 border+1、最小 40×40）；非法输入返回 None。"""
+    try:
+        x, y, w, h = (float(v) for v in dr)
+    except (TypeError, ValueError):
+        return None
+    if not all(math.isfinite(v) for v in (x, y, w, h)):
+        return None
+    lo = border + 1.0
+    x = min(max(x, lo), page_w - border - 1.0)
+    y = min(max(y, lo), page_h - border - 1.0)
+    w = min(max(w, 40.0), page_w - 2 * border - 2.0)
+    h = min(max(h, 40.0), page_h - 2 * border - 2.0)
+    x = min(x, page_w - border - 1.0 - w)
+    y = min(y, page_h - border - 1.0 - h)
+    return (x, y, w, h)
+
+
 def _sheet_layout(page_w: float, page_h: float,
                   options: "RenderOptions") -> tuple:
     """解析图框布局设置 → (border, bom_rect, title_rect, draw_region)。
 
     bom_rect 为 None=该块不画（存在条件=显示材料表或管线图例）。
-    draw_region 是图面可用区：内框减去外扩 2mm 的 BOM 面板/标题栏后的
-    最大空白矩形。标题栏活动字段落位在 _draw_title_block 内解析（不占
-    绘图区避让）。
+    draw_region 是图面可用区：默认=内框减去外扩 2mm 的 BOM 面板/标题栏
+    后的最大空白矩形；options.draw_region 提供合法值时 clamp 后覆盖
+    （内容只落区内，超出走既有分页，不缩放）。标题栏活动字段落位在
+    _draw_title_block 内解析（不占绘图区避让）。
     """
     border = 6.0
     title_h = page_h * 0.16
@@ -1145,6 +1170,10 @@ def _sheet_layout(page_w: float, page_h: float,
                      title_rect[0] + title_rect[2] + 2,
                      title_rect[1] + title_rect[3] + 2))
     draw_region = _largest_free_rect(inner, blockers)
+    if options.draw_region:
+        dr = _clamp_draw_region(options.draw_region, page_w, page_h, border)
+        if dr:
+            draw_region = dr
     return border, bom_rect, title_rect, draw_region
 
 

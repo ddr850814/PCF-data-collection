@@ -231,6 +231,7 @@ _EN = {
         "Position & Size (mm, relative to frame top-left)",
     "调整对象:": "Adjust:",
     "材料表+切管表": "BOM + Cut List",
+    "图面": "Drawing Area",
     "X:": "X:", "Y:": "Y:", "宽:": "W:", "高:": "H:",
     "BOM/切管分割线（距面板顶 mm，留空=自动）:":
         "BOM/cut divider (mm from panel top; blank = auto):",

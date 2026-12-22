@@ -1971,8 +1971,9 @@ class PcfApp:
     def _sanitize_layout(lay):
         """清洗 layout 配置（settings.json 载入/保存共用）。新版结构按幅面
         分套：{papers: {幅面键: {bom_panel [x,y,w,h] / bom_cut_divider mm /
-        show_bom / show_cut_table / title_fields [{key,value,visible,pos}] /
-        frame_entities [...]}}}，键白名单=内置幅面+合法自定义键，空块丢弃。
+        draw_region [x,y,w,h] / show_bom / show_cut_table / title_fields
+        [{key,value,visible,pos}] / frame_entities [...]}}}，键白名单=内置
+        幅面+合法自定义键，空块丢弃。
         旧版扁平结构（全局 bom_panel/show/title_fields + 按幅面 dict 的
         bom_cut_divider/frame_templates）原位迁移：全局值复制进每个出现过的
         幅面（含全部内置幅面），旧按幅面表拆进各自块——老配置打开即新版，
@@ -1992,6 +1993,14 @@ class PcfApp:
                     vals = None
                 if vals and all(math.isfinite(x) for x in vals):
                     c["bom_panel"] = vals
+            r = b.get("draw_region")
+            if isinstance(r, (list, tuple)) and len(r) == 4:
+                try:
+                    vals = [float(x) for x in r]
+                except (TypeError, ValueError):
+                    vals = None
+                if vals and all(math.isfinite(x) for x in vals):
+                    c["draw_region"] = vals
             dv = b.get("bom_cut_divider")
             if isinstance(dv, (int, float)) and not isinstance(dv, bool):
                 try:
@@ -2408,7 +2417,8 @@ class PcfApp:
     def _layout_rects(self):
         """编辑场景的布局矩形（与渲染端 _sheet_layout 同一口径）。
         返回 ((pw, ph), rects, divider, fields)；无编辑场景返回 None。
-        rects 键："bom"=材料+切管面板（仅显式配置或默认）；fields=
+        rects 键："bom"=材料+切管面板、"draw"=图面绘图区（用户配置或默认
+        最大空白矩形，渲染端 _clamp_draw_region 同源 clamp）；fields=
         [(key, ax, ay, idx), ...] 可见标题栏字段锚点（页 mm，idx→draft
         title_fields 序号；pos=None 的按渲染端同款两列槽位公式落位）"""
         scene = getattr(self, "_layout_scene", None)
@@ -2435,6 +2445,22 @@ class PcfApp:
             dv = block.get("bom_cut_divider")
             if dv is not None:
                 divider = min(max(float(dv), 14.0), rects["bom"][3] - 14.0)
+        # 图面绘图区：用户配置 clamp 后直用；缺=渲染端同款最大空白矩形
+        draw = None
+        if block.get("draw_region"):
+            from pcf.render import _clamp_draw_region
+            draw = _clamp_draw_region(block["draw_region"], pw, ph, border)
+        if draw is None:
+            from pcf.render import _largest_free_rect
+            inner = (border + 2, border + 2, pw - border - 2, ph - border - 2)
+            blockers = []
+            if "bom" in rects:
+                bx, by, bw_, bh_ = rects["bom"]
+                blockers.append((bx - 2, by - 2, bx + bw_ + 2, by + bh_ + 2))
+            blockers.append((border - 2, ph - border - title_h - 2,
+                             pw - border + 2, ph - border + 2))
+            draw = _largest_free_rect(inner, blockers)
+        rects["draw"] = tuple(draw)
         fields = []
         tfs = block.get("title_fields") or []
         free = []
@@ -2488,9 +2514,10 @@ class PcfApp:
                 ("sw", x, y + h), ("w", x, cy)]
 
     def _layout_hit(self, x, y):
-        """布局编辑命中测试：手柄 > 字段锚点 > 分割线 > 块体，阈值 6px
-        （字段锚点热区 12×6mm）。返回 ("handle", key, name)/("field", idx,
-        None)/("body", key, None)/("divider", None, None)"""
+        """布局编辑命中测试：手柄 > 字段锚点 > 分割线 > 块体（bom 先于
+        draw，两者重叠时 BOM 优先），阈值 6px（字段锚点热区 12×6mm）。
+        返回 ("handle", key, name)/("field", idx, None)/("body", key,
+        None)/("divider", None, None)"""
         geo = self._layout_rects()
         if geo is None:
             return None
@@ -2511,7 +2538,7 @@ class PcfApp:
             bx, by, bw_, _bh = rects["bom"]
             if bx <= x <= bx + bw_ and abs(y - (by + divider)) <= tol:
                 return ("divider", None, None)
-        for key in ("bom",):
+        for key in ("bom", "draw"):
             r = rects.get(key)
             if r is None:
                 continue
@@ -2591,26 +2618,31 @@ class PcfApp:
             _, key, (px0, py0), r0 = d
             if not r0:
                 return
+            store = "draw_region" if key == "draw" else "bom_panel"
+            # 图面区钳回页框（渲染端 _clamp_draw_region 同口径 border+1）
+            pad = 7.0 if key == "draw" else 2.0
             rx0, ry0, rw, rh = r0
-            nx = min(max(rx0 + (x - px0), 2.0), pw - rw - 2.0)
-            ny = min(max(ry0 + (y - py0), 2.0), ph - rh - 2.0)
-            block["bom_panel"] = [round(nx, 2), round(ny, 2), rw, rh]
+            nx = min(max(rx0 + (x - px0), pad), pw - rw - pad)
+            ny = min(max(ry0 + (y - py0), pad), ph - rh - pad)
+            block[store] = [round(nx, 2), round(ny, 2), rw, rh]
             self._preview_dragged = True
         elif kind == "resize":
             _, key, name, r0 = d
             if not r0:
                 return
+            store = "draw_region" if key == "draw" else "bom_panel"
+            pad = 7.0 if key == "draw" else 2.0
             rx0, ry0, rw, rh = r0
             x0, y0, x1, y1 = rx0, ry0, rx0 + rw, ry0 + rh
             if name.endswith("w"):
-                x0 = max(min(x, x1 - 40.0), 0.0)
+                x0 = max(min(x, x1 - 40.0), pad)
             elif name.endswith("e"):
-                x1 = min(max(x, x0 + 40.0), pw)
+                x1 = min(max(x, x0 + 40.0), pw - pad)
             if name.startswith("n"):
-                y0 = max(min(y, y1 - 30.0), 0.0)
+                y0 = max(min(y, y1 - 30.0), pad)
             elif name.startswith("s"):
-                y1 = min(max(y, y0 + 30.0), ph)
-            block["bom_panel"] = [
+                y1 = min(max(y, y0 + 30.0), ph - pad)
+            block[store] = [
                 round(x0, 2), round(y0, 2), round(x1 - x0, 2), round(y1 - y0, 2)]
             self._preview_dragged = True
         elif kind == "divider":
@@ -2688,7 +2720,7 @@ class PcfApp:
         (pw, ph), rects, divider, fields = geo
         c.create_rectangle(ox, oy, ox + pw * k, oy + ph * k,
                            outline="#9aa0a6", width=1, tags="layoutov")
-        labels = {"bom": tr("材料表+切管表")}
+        labels = {"bom": tr("材料表+切管表"), "draw": tr("图面")}
         for key, (x, y, w, h) in rects.items():
             active = key == getattr(self, "_layout_active", None)
             col = "#1a73e8" if active else "#5f6368"
