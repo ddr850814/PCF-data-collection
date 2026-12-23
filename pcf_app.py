@@ -2058,9 +2058,8 @@ class PcfApp:
     _DEFAULT_TITLE_FIELDS = ("PROJECT", "JOB", "LINE", "DRAWING NO.",
                              "DATE", "REV", "SHEET")
     # 四个船体图纸 SPEC 默认字段（用户定稿 2026-12-23「去掉 PCF 检查默认
-    # 留这四个」）：**默认可删**的普通行（非七默认那种隐藏常驻），一次性
-    # 种子标记 _spec_seeded 防删后复活；值渲染时按键匹配 PCF（管线块头
-    # →顶级行两级）
+    # 留这四个」）：**默认可删**的普通行，一次性种子标记 _spec_seeded 防
+    # 删后复活；值渲染时按键匹配 PCF（管线块头→顶级行两级）
     _SPEC_TITLE_FIELDS = ("PIPING-SPEC", "INSULATION-SPEC",
                           "PAINTING-SPEC", "TRACING-SPEC")
 
@@ -2216,47 +2215,10 @@ class PcfApp:
                 clean.pop("papers", None)
         return clean or None
 
-    def _hide_default_title_fields(self, block):
-        """外部 DXF 图框幅面隐藏「未改动的默认字段」——**常驻不删**（用户
-        定稿：这些字段可以不显示但不能被删除，字段行永远保留、随时勾开）：
-        PROJECT/JOB/LINE/DRAWING NO./DATE/REV/SHEET 的键名由 DXF 图框
-        格子自带，导入后未改值/pos 的默认行转 visible=False；改过（值/
-        pos）的行保持用户设置。幂等：已隐藏行重复调用无副作用。"""
-        if not isinstance(block, dict):
-            return
-        tfs = block.get("title_fields")
-        if not isinstance(tfs, list):
-            return
-        for k in self._DEFAULT_TITLE_FIELDS:
-            f = next((x for x in tfs if isinstance(x, dict)
-                      and str(x.get("key") or "").strip() == k), None)
-            if f is None:
-                continue
-            if (not str(f.get("value") or "").strip()
-                    and f.get("pos") is None):
-                f["visible"] = False        # 未改动的默认字段：隐藏常驻
-
-    def _reshow_default_title_fields(self, block):
-        """回程序默认图框：未改动的默认字段恢复显示（与导入时隐藏配对——
-        清除 DXF 图框=回到默认状态）"""
-        if not isinstance(block, dict):
-            return
-        tfs = block.get("title_fields")
-        if not isinstance(tfs, list):
-            return
-        for k in self._DEFAULT_TITLE_FIELDS:
-            f = next((x for x in tfs if isinstance(x, dict)
-                      and str(x.get("key") or "").strip() == k), None)
-            if f is None:
-                continue
-            if (not str(f.get("value") or "").strip()
-                    and f.get("pos") is None):
-                f["visible"] = True
-
     def _ensure_title_fields(self, d, pk=None):
         """幅面块补种子字段（规则见 _seed_title_fields：普通图框=七默认
-        +四 SPEC 全显示、DXF 图框幅面=四 SPEC + 未改动七默认隐藏常驻）；
-        默认补当前编辑场景幅面块（合并图固定 a1、单管=幅面覆盖键）"""
+        +四 SPEC 全显示、DXF 图框幅面=四 SPEC）；默认补当前编辑场景幅面
+        块（合并图固定 a1、单管=幅面覆盖键）"""
         if not isinstance(d, dict):
             return
         self._seed_title_fields(d, pk)
@@ -2273,17 +2235,16 @@ class PcfApp:
     def _seed_title_fields(self, draft, pk=None):
         """种子字段进 draft.papers[幅面].title_fields（同步、不读 PCF——
         PCF 动态发现已废，定稿 2026-12-23：字段表=固定默认集，值渲染时
-        按键匹配 PCF）：未改动的七个程序默认行在 DXF 图框幅面隐藏常驻；
-        字段集空时种子——普通图框=七默认+四 SPEC、DXF 图框幅面=四 SPEC
-        （七个默认键名属程序图框，DXF 格子自带标签不种子）；已有字段集
-        的幅面一次性补齐缺失的四 SPEC（块上 `_spec_seeded` 标记防删后
-        复活，存档清洗透传）。"""
+        按键匹配 PCF）：字段集空时种子——普通图框=七默认+四 SPEC、DXF
+        图框幅面=四 SPEC（七个默认键名属程序图框，DXF 格子自带标签不
+        种子）；已有字段集的幅面一次性补齐缺失的四 SPEC（块上
+        `_spec_seeded` 标记防删后复活，存档清洗透传）。**不改动任何已有
+        行的显隐/值/pos——换图框不动字段表状态（用户定稿 2026-12-23，
+        显隐归用户自己管理）**。"""
         if not isinstance(draft, dict):
             return
         key = str(pk).lower() if pk else self._layout_scene_paper_key()
         block = draft.setdefault("papers", {}).setdefault(key, {})
-        if block.get("frame_entities"):
-            self._hide_default_title_fields(block)
         fields = block.get("title_fields")
         if not fields:
             fields = [
@@ -3005,7 +2966,7 @@ class PcfApp:
 
         def ensure_fields_local():
             """字段表种子（规则见 _seed_title_fields：DXF 图框幅面=四
-            SPEC + 未改动七默认隐藏常驻，普通图框=七默认+四 SPEC）"""
+            SPEC，普通图框=七默认+四 SPEC；已有行显隐不动）"""
             self._seed_title_fields(self._layout_draft, _frame_paper_key())
 
         # --- 幅面 + 外部 DXF 图框（按幅面导入，替代程序默认边框+标题栏） ---
@@ -3112,20 +3073,16 @@ class PcfApp:
             finally:
                 dlg.config(cursor="")
             block()["frame_entities"] = ents
-            # 默认字段（PROJECT/JOB/LINE/DRAWING NO./DATE/REV/SHEET）的
-            # 键名由 DXF 图框格子自带：换外部 DXF 图框后未改动的默认行
-            # **隐藏常驻不删**（用户定稿：可以不显示但不能被删除），改过
-            # 值/pos 的行原样保留，字段表刷新
-            self._hide_default_title_fields(block())
+            # 换图框不动字段表状态（用户定稿 2026-12-23：显隐归用户自己
+            # 管理，无 pos 的可见值流式画页底由用户确认调整）
             reload_rows()
             refresh_status_line()
             show_frame_preview()
 
         def clear_frame():
             block().pop("frame_entities", None)
-            # 回到程序默认图框：未改动的默认字段恢复显示（与导入时隐藏
-            # 配对），无字段集时补默认（字段表同步刷新）
-            self._reshow_default_title_fields(block())
+            # 回程序默认图框：无字段集时补默认种子（字段表同步刷新，
+            # 已有行显隐同样不动）
             ensure_fields_local()
             reload_rows()
             refresh_status_line()
