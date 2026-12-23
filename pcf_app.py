@@ -3457,7 +3457,9 @@ class PcfApp:
 
         def _make_ratio_bar(parent, title, labels, n_cols, key):
             f = row(parent, expand=True)
-            ttkb.Label(f, text=title + ":", width=10, anchor=W,
+            # 空标题画同宽空白占位：第二行分区条与首行对齐且无孤立冒号
+            ttkb.Label(f, text=(title + ":") if title else "",
+                       width=10, anchor=W,
                        bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 4))
             st = {"ratios": None, "drag": None}
             cw, ch = 300, 34
