@@ -739,6 +739,12 @@ class _SceneBackend:
             family = "Helvetica"   # 度量单例没有 CJK 字体：退西文度量
         _metrics().set_font(family, style=style, size=size)
 
+    @property
+    def font_size_pt(self):
+        # fpdf2 同名接口（sheet_tables 列宽折行取当前字号用）：场景后端
+        # 恒有（_size 初值即默认 8pt），避免预览路径 AttributeError
+        return self._size
+
     def get_string_width(self, s):
         return _metrics().get_string_width(_metric_safe_text(s))
 

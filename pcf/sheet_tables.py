@@ -311,7 +311,9 @@ def _set_cell_font(pdf, text: str, size: float) -> None:
     必须同字体，否则折行宽度与实际渲染宽度分叉；两处都经本函数切换。
     延迟 import 防 render↔sheet_tables 循环（render 顶层已引用本模块）。"""
     from .render import _needs_cjk, _ensure_cjk, _CJK_FAMILY
-    if _needs_cjk(text) and _ensure_cjk(pdf):
+    if _needs_cjk(text) and (_ensure_cjk(pdf) or not hasattr(pdf, "add_font")):
+        # 场景后端（预览收集器）无 add_font：其 set_font 自带 CJK 度量
+        # 处理，直接按 CJK 族切；真 FPDF 走 _ensure_cjk 注册判定
         pdf.set_font(_CJK_FAMILY, size=size)
     else:
         pdf.set_font("Helvetica", size=size)
