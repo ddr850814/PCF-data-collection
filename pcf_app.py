@@ -3305,27 +3305,41 @@ class PcfApp:
         for v in (bom_vis, cut_vis):
             v.trace_add("write", sync_vis)
 
-        # 位置与大小（BOM 面板矩形，按幅面）：X/Y、宽/高 各占半行，
-        # 四项+按钮挤一行会把左栏拉到 450px+（过宽导致右下大片留白）
+        # 位置与大小（BOM 面板 + 图面绘图区，按幅面）：各占一行四项；
+        # 图面区留空=自动（渲染端按避让算最大自由矩形，自定义经 clamp）
         x_var, y_var = tk.StringVar(), tk.StringVar()
         w_var, h_var = tk.StringVar(), tk.StringVar()
-        for head, pairs in (
-                (tr("面板位置:"), ((tr("X:"), x_var), (tr("Y:"), y_var))),
-                ("", ((tr("宽:"), w_var), (tr("高:"), h_var)))):
-            f = row(gmain, expand=True)
-            ttkb.Label(f, text=head, width=10, anchor=W,
-                       bootstyle=PRIMARY).pack(side=LEFT)
-            for label, var in pairs:
-                ttkb.Label(f, text=label, bootstyle=PRIMARY).pack(
-                    side=LEFT, padx=(0, 2))
-                ttkb.Entry(f, textvariable=var, width=5).pack(
-                    side=LEFT, padx=(0, 6))
+        f = row(gmain, expand=True)
+        ttkb.Label(f, text=tr("面板位置:"), width=10, anchor=W,
+                   bootstyle=PRIMARY).pack(side=LEFT)
+        for label, var in ((tr("X:"), x_var), (tr("Y:"), y_var),
+                           (tr("宽:"), w_var), (tr("高:"), h_var)):
+            ttkb.Label(f, text=label, bootstyle=PRIMARY).pack(
+                side=LEFT, padx=(0, 2))
+            ttkb.Entry(f, textvariable=var, width=5).pack(
+                side=LEFT, padx=(0, 6))
+
+        dx_var, dy_var = tk.StringVar(), tk.StringVar()
+        dw_var, dh_var = tk.StringVar(), tk.StringVar()
+        f = row(gmain, expand=True)
+        ttkb.Label(f, text=tr("图面区:"), width=10, anchor=W,
+                   bootstyle=PRIMARY).pack(side=LEFT)
+        for label, var in ((tr("X:"), dx_var), (tr("Y:"), dy_var),
+                           (tr("宽:"), dw_var), (tr("高:"), dh_var)):
+            ttkb.Label(f, text=label, bootstyle=PRIMARY).pack(
+                side=LEFT, padx=(0, 2))
+            ttkb.Entry(f, textvariable=var, width=5).pack(
+                side=LEFT, padx=(0, 6))
 
         def load_fields():
             r = block().get("bom_panel")
             if r is None:
                 r = default_bom_for(_frame_paper_key())
             for var, v in zip((x_var, y_var, w_var, h_var), r or (None,) * 4):
+                var.set("" if v is None else f"{float(v):.1f}")
+            dr = block().get("draw_region")
+            for var, v in zip((dx_var, dy_var, dw_var, dh_var),
+                              dr or (None,) * 4):
                 var.set("" if v is None else f"{float(v):.1f}")
 
         def save_fields():
@@ -3343,6 +3357,19 @@ class PcfApp:
                     block()["bom_panel"] = vals
                 else:
                     block().pop("bom_panel", None)
+            # 图面绘图区：留空=自动（渲染端避让算默认区）；填值须四项
+            # 完整且宽高≥40（渲染端 clamp 下限同口径），非法弹键回自动
+            try:
+                dvals = [float(dx_var.get()), float(dy_var.get()),
+                         float(dw_var.get()), float(dh_var.get())]
+            except ValueError:
+                block().pop("draw_region", None)
+            else:
+                if all(math.isfinite(v) for v in dvals) \
+                        and dvals[2] >= 40.0 and dvals[3] >= 40.0:
+                    block()["draw_region"] = dvals
+                else:
+                    block().pop("draw_region", None)
 
         # 分割线（按幅面）；提示文案统一放组底脚注（左栏行内不再拉宽）
         f = row(gmain, expand=True)
