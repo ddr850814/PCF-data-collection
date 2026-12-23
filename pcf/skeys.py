@@ -20,6 +20,7 @@ _SUFFIX_JOINTS = {
     "SC": "THD",  # screwed / threaded
     "FL": "FLG",  # flanged
     "PL": "PL",   # plain end
+    "PF": "PF",   # push fit 推入配合连接（规范 p112-115 端面码），非焊接头
     "CP": "CP",   # compression
     "WN": "BW",   # weld neck flange -> butt weld
     "SO": "FW",   # slip-on flange -> fillet weld
@@ -36,11 +37,11 @@ def joint_from_skey(skey: str | None) -> str | None:
 
 
 def connection_from_skey(skey: str | None) -> str | None:
-    """End-connection code (BW/SW/SC/FL/PL/CP) implied by a SKEY."""
+    """End-connection code (BW/SW/SC/FL/PL/CP/PF) implied by a SKEY."""
     if not skey or len(skey) < 2:
         return None
     suffix = skey[-2:].upper()
-    if suffix in ("BW", "SW", "SC", "FL", "PL", "CP"):
+    if suffix in ("BW", "SW", "SC", "FL", "PL", "CP", "PF"):
         return suffix
     if suffix == "WN":
         return "BW"
