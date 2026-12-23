@@ -1094,6 +1094,25 @@ def _frame_for_paper(options: "RenderOptions", lay: dict | None) -> None:
         clean = sanitize_entities(ents)
         if clean:
             options.frame_entities = clean
+    _apply_block_col_ratios(options, p)
+
+
+def _apply_block_col_ratios(options: "RenderOptions", p: dict) -> None:
+    """图幅块内的表格列宽（按幅面分套，图幅设置分区条编辑）→ 覆盖
+    options 的列宽。GUI 全局档传参（render_settings["bom_ratios"]，旧
+    出图设置的存量值）作兜底：块内未配置不覆盖，配了块优先。"""
+    for src, dst, n in (("bom_ratios", "bom_col_ratios", 4),
+                        ("cut_ratios", "cut_col_ratios", 3)):
+        v = p.get(src)
+        if not (isinstance(v, (list, tuple)) and len(v) == n):
+            continue
+        try:
+            fv = [float(x) for x in v]
+        except (TypeError, ValueError):
+            continue
+        total = sum(fv)
+        if total > 0 and all(x > 0 for x in fv):
+            setattr(options, dst, [x / total for x in fv])
 
 
 def _apply_layout(options: "RenderOptions", lay: dict | None) -> None:
@@ -1144,6 +1163,7 @@ def _apply_layout(options: "RenderOptions", lay: dict | None) -> None:
         clean = sanitize_entities(ents)
         if clean:
             options.frame_entities = clean
+    _apply_block_col_ratios(options, p)
 
 
 def _prepare_options(path: Path, common: dict, continuations,

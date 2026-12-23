@@ -2156,6 +2156,19 @@ class PcfApp:
                 got = sanitize_frame_entities(ents)
                 if got:
                     c["frame_entities"] = got
+            # 表格列宽比例（按幅面，图幅设置分区条编辑）：归一化浮点列表，
+            # bom 4 列 / cut 3 列，和>0 且各>0；非法/退化丢弃走默认
+            for k, n in (("bom_ratios", 4), ("cut_ratios", 3)):
+                v = b.get(k)
+                if not (isinstance(v, (list, tuple)) and len(v) == n):
+                    continue
+                try:
+                    fv = [float(x) for x in v]
+                except (TypeError, ValueError):
+                    continue
+                total = sum(fv)
+                if total > 0 and all(x > 0 for x in fv):
+                    c[k] = [round(x / total, 6) for x in fv]
             if b.get("_spec_seeded"):
                 c["_spec_seeded"] = 1   # 四 SPEC 一次性种子标记（防删后复活）
             return c or None
@@ -2961,6 +2974,21 @@ class PcfApp:
         dlg.resizable(False, False)
         cur = self._sanitize_layout(self.render_settings.get("layout")) or {}
         self._layout_draft = dict(cur)
+        # 存量迁移（列宽自出图设置全局档迁入按幅面分套）：旧全局值种进
+        # 全部内置+自定义+已配置幅面块（块内已配的不动），一次迁移后
+        # 全局档仅作渲染兜底；不种进未配置块会让该幅面列宽回默认退化
+        legacy = {k: self.render_settings.get(k)
+                  for k in ("bom_ratios", "cut_ratios")}
+        if any(legacy.values()):
+            papers = self._layout_draft.setdefault("papers", {})
+            keys = set(papers) | set(_PAPER_KEYS) | set(
+                str(k).lower() for k in
+                (self.render_settings.get("custom_papers") or {}))
+            for pk in keys:
+                b = papers.setdefault(pk, {})
+                for k, v in legacy.items():
+                    if v and k not in b:
+                        b[k] = list(v)
 
         def row(parent, expand=False):
             f = ttkb.Frame(parent)
@@ -3044,6 +3072,7 @@ class PcfApp:
             load_fields()
             load_fonts()
             load_divider()
+            load_ratios()
             reload_rows()
             refresh_status_line()
 
@@ -3362,10 +3391,131 @@ class PcfApp:
                 else:
                     block().pop(key, None)
 
+        # 表格列宽（分区条拖拽，按幅面分套——自出图设置迁入）：材料表 4
+        # 列 / 切管表 3 列比例，drag 直接写当前幅面块（draft 取消即丢弃），
+        # 重置=块弹键走默认；mm 等效按当前幅面的 BOM 面板宽换算显示
+        def _ratio_panel_w_mm():
+            b = block()
+            bp = b.get("bom_panel")
+            if isinstance(bp, (list, tuple)) and len(bp) == 4:
+                try:
+                    return float(bp[2])
+                except (TypeError, ValueError):
+                    pass
+            return _paper_size_mm(_frame_paper_key())[0] * 0.24 - 2.0
+
+        def _default_ratios(n_cols):
+            w = _ratio_panel_w_mm()
+            widths = ([9.0, w - 31.0, 13.0, 9.0] if n_cols == 4
+                      else [9.0, w - 31.0, 22.0])
+            return [x / w for x in widths]
+
+        def _make_ratio_bar(parent, title, labels, n_cols, key):
+            f = row(parent, expand=True)
+            ttkb.Label(f, text=title + ":", width=10, anchor=W,
+                       bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 4))
+            st = {"ratios": None, "drag": None}
+            cw, ch = 300, 34
+
+            def cur_ratios():
+                return st["ratios"] or _default_ratios(n_cols)
+
+            def cuts(rs):
+                xs, acc = [0.0], 0.0
+                for r in rs[:-1]:
+                    acc += r
+                    xs.append(acc * cw)
+                return xs + [float(cw)]
+
+            cv = tk.Canvas(f, width=cw, height=ch, highlightthickness=1,
+                           highlightbackground="#aaaaaa")
+            cv.pack(side=LEFT)
+
+            def redraw():
+                cv.delete("all")
+                rs = cur_ratios()
+                xs = cuts(rs)
+                for i, (x0, x1) in enumerate(zip(xs, xs[1:])):
+                    cv.create_rectangle(x0, 0, x1, ch,
+                                        fill=("#e6f2fb" if i % 2 == 0 else "#d3e3f2"),
+                                        outline="#8899aa")
+                    cx = (x0 + x1) / 2
+                    cv.create_text(cx, 12, text=labels[i],
+                                   font=("Microsoft YaHei", 7))
+                    cv.create_text(cx, 24,
+                                   text=f"{rs[i] * _ratio_panel_w_mm():.1f}mm",
+                                   font=("Microsoft YaHei", 7), fill="#555555")
+                for gx in xs[1:-1]:
+                    cv.create_rectangle(gx - 2, ch * 0.35, gx + 2, ch * 0.65,
+                                        fill="#f0f0f0", outline="#666666")
+
+            def hit(ex):
+                for i, gx in enumerate(cuts(cur_ratios())[1:-1], 1):
+                    if abs(ex - gx) <= 5:
+                        return i
+                return None
+
+            def press(e):
+                st["drag"] = hit(e.x)
+
+            def drag(e):
+                i = st["drag"]
+                if i is None:
+                    return
+                rs = list(cur_ratios())
+                frac = min(max(e.x / cw, 0.0), 1.0)
+                left, right = sum(rs[:i]), sum(rs[:i + 1])
+                rmin = 4.0 / _ratio_panel_w_mm()
+                frac = min(max(frac, left + rmin), right - rmin)
+                if frac - left <= 0 or right - frac <= 0:
+                    return
+                rs[i - 1], rs[i] = frac - left, right - frac
+                total = sum(rs)
+                block()[key] = [round(r / total, 6) for r in rs]
+                st["ratios"] = rs
+                redraw()
+
+            def hover(e):
+                if st["drag"] is None:
+                    cv.configure(cursor="sb_h_double_arrow" if hit(e.x) else "")
+
+            def reset():
+                st["ratios"] = None
+                block().pop(key, None)
+                redraw()
+
+            cv.bind("<Button-1>", press)
+            cv.bind("<B1-Motion>", drag)
+            cv.bind("<ButtonRelease-1>",
+                    lambda e: (st.__setitem__("drag", None), hover(e)))
+            cv.bind("<Motion>", hover)
+            ttkb.Button(f, text=tr("重置"), width=4,
+                        bootstyle=(SECONDARY, OUTLINE),
+                        command=reset).pack(side=LEFT, padx=4)
+            st["redraw"] = redraw
+            redraw()
+            return st
+
+        _ratio_st_bom = _make_ratio_bar(
+            gmain, tr("表格列宽"), ["PC", tr("描述"), "NPS", tr("数量")],
+            4, "bom_ratios")
+        _ratio_st_cut = _make_ratio_bar(
+            gmain, tr(""), ["CUT", "NPS", tr("长度")], 3, "cut_ratios")
+
+        def load_ratios():
+            """切幅面/拖拽同步：分区条重读当前幅面块（未配置=默认显示）"""
+            for st, key in ((_ratio_st_bom, "bom_ratios"),
+                            (_ratio_st_cut, "cut_ratios")):
+                v = block().get(key)
+                st["ratios"] = list(v) if isinstance(v, list) and v else None
+                st["redraw"]()
+
         def load_nums():
             """拖拽同步钩子：数值框（矩形+分割线）按当前幅面块回填"""
             load_fields()
             load_divider()
+            load_fonts()
+            load_ratios()
         self._layout_dialog_load = load_nums
 
         # --- 编辑模式开关（底部操作栏；拖橙点/数值框都写当前下拉幅面的块） ---
@@ -3729,113 +3879,6 @@ class PcfApp:
                          bootstyle=PRIMARY).pack(side=LEFT)
 
         # --- 表格列宽（分区条拖拽分配，同硬盘分区交互） ---
-        # 存列宽比例（各列占比、和=1，None=默认布局）——面板宽随纸型变化，
-        # 比例制跨纸型稳定且天然满足"总和不超过总宽"；UI 显示当前纸型等效 mm。
-        g4 = ttkb.Labelframe(dlg, text=tr("表格列宽（拖动分隔条调整，相邻列此消彼长）"), padding=10)
-        g4.pack(fill=X, padx=10, pady=6)
-        refreshers = []
-
-        def panel_w_mm():
-            # 图幅设置里当前幅面配置了材料面板宽度就用它（出图与列宽条同一
-            # 口径），未配置走旧默认公式
-            pk = next((k for n, k in out_items if n == paper_var.get()),
-                      "tabloid")
-            lay = self.render_settings.get("layout") or {}
-            block = (((lay.get("papers") or {}).get(pk)) if isinstance(lay, dict)
-                     else None) or {}
-            bp = block.get("bom_panel")
-            if isinstance(bp, (list, tuple)) and len(bp) == 4:
-                try:
-                    return float(bp[2])
-                except (TypeError, ValueError):
-                    pass
-            return _paper_size_mm(pk)[0] * 0.24 - 2.0
-
-        def default_ratios(n_cols):
-            w = panel_w_mm()
-            widths = ([9.0, w - 31.0, 13.0, 9.0] if n_cols == 4
-                      else [9.0, w - 31.0, 22.0])  # 反推自默认锚点 x+9/x+w-22/x+w-9
-            return [x / w for x in widths]
-
-        def make_ratio_bar(title, labels, n_cols):
-            box = row(g4)
-            ttkb.Label(box, text=title + ":", bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 4))
-            st = {"ratios": s.get("bom_ratios" if n_cols == 4 else "cut_ratios"),
-                  "drag": None}
-            cw, ch = 300, 34
-
-            def cuts(rs):
-                xs = [0.0]
-                acc = 0.0
-                for r in rs[:-1]:
-                    acc += r
-                    xs.append(acc * cw)
-                return xs + [float(cw)]
-
-            cv = tk.Canvas(box, width=cw, height=ch, highlightthickness=1,
-                           highlightbackground="#aaaaaa")
-            cv.pack(side=LEFT)
-
-            def redraw():
-                cv.delete("all")
-                rs = st["ratios"] or default_ratios(n_cols)
-                xs = cuts(rs)
-                for i, (x0, x1) in enumerate(zip(xs, xs[1:])):
-                    cv.create_rectangle(x0, 0, x1, ch,
-                                        fill=("#e6f2fb" if i % 2 == 0 else "#d3e3f2"),
-                                        outline="#8899aa")
-                    cx = (x0 + x1) / 2
-                    cv.create_text(cx, 12, text=labels[i], font=("Microsoft YaHei", 7))
-                    cv.create_text(cx, 24, text=f"{rs[i] * panel_w_mm():.1f}mm",
-                                   font=("Microsoft YaHei", 7), fill="#555555")
-                for gx in xs[1:-1]:  # 分隔条握把
-                    cv.create_rectangle(gx - 2, ch * 0.35, gx + 2, ch * 0.65,
-                                        fill="#f0f0f0", outline="#666666")
-
-            def hit(ex):
-                for i, gx in enumerate(cuts(st["ratios"] or default_ratios(n_cols))[1:-1], 1):
-                    if abs(ex - gx) <= 5:
-                        return i
-                return None
-
-            def press(e):
-                st["drag"] = hit(e.x)
-
-            def drag(e):
-                i = st["drag"]
-                if i is None:
-                    return
-                rs = list(st["ratios"] or default_ratios(n_cols))
-                frac = min(max(e.x / cw, 0.0), 1.0)
-                left, right = sum(rs[:i]), sum(rs[:i + 1])
-                rmin = 4.0 / panel_w_mm()  # 最小列宽等效 4mm 防拖死
-                frac = min(max(frac, left + rmin), right - rmin)
-                if frac - left <= 0 or right - frac <= 0:
-                    return
-                rs[i - 1], rs[i] = frac - left, right - frac
-                st["ratios"] = rs
-                redraw()
-
-            def hover(e):
-                if st["drag"] is None:
-                    cv.configure(cursor="sb_h_double_arrow" if hit(e.x) else "")
-
-            cv.bind("<Button-1>", press)
-            cv.bind("<B1-Motion>", drag)
-            cv.bind("<ButtonRelease-1>", lambda e: (st.__setitem__("drag", None), hover(e)))
-            cv.bind("<Motion>", hover)
-            ttkb.Button(box, text=tr("重置"), width=4, bootstyle=(SECONDARY, OUTLINE),
-                        command=lambda: (st.__setitem__("ratios", None), redraw())
-                        ).pack(side=LEFT, padx=4)
-            redraw()
-            refreshers.append(redraw)
-            return st
-
-        st_bom = make_ratio_bar(tr("材料表"), ["PC", tr("描述"), "NPS", tr("数量")], 4)
-        st_cut = make_ratio_bar(tr("切管表"), ["CUT", "NPS", tr("长度")], 3)
-        # 纸型变化时面板宽与默认比例随之变，刷新两栏的 mm 等效显示
-        paper_cb.bind("<<ComboboxSelected>>", lambda e: [fn() for fn in refreshers])
-
         def on_ok():
             try:
                 old_quadrant = self.render_settings.get("quadrant")
@@ -3849,14 +3892,6 @@ class PcfApp:
                 s["skew"] = float(skew_var.get() or 10.0)
                 s["spool"] = spool_var.get().strip()
                 s["ffw"] = bool(ffw_var.get())
-                # 分区条拖过才存比例（浮点归一化）；重置/未动保持 None=默认布局
-                for key, st_bar in (("bom_ratios", st_bom), ("cut_ratios", st_cut)):
-                    rs = st_bar["ratios"]
-                    if rs:
-                        total = sum(rs)
-                        s[key] = [r / total for r in rs]
-                    else:
-                        s[key] = None
             except ValueError:
                 messagebox.showwarning(tr("出图设置"), tr("数值参数必须是数字"), parent=dlg)
                 return
