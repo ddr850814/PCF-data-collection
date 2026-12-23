@@ -331,8 +331,10 @@ class _Parser:
         return aci
 
     def _entity_rgb(self, groups):
-        """实体级 420 真彩 → (r,g,b)；BYLAYER 时落图层 420。无真彩 None
-        （渲染端回退 ACI 索引色）。420 与 62 并存时 420 优先（AutoCAD 规范）。"""
+        """实体级 420 真彩 → (r,g,b)。回退层级同 ezdxf（rgb 优先于 aci）：
+        仅实体 62 缺省/BYLAYER(256) 时落图层 420——62 显式(1..255)用 ACI、
+        62=0 BYBLOCK 色随宿主(_flatten 处理)，均不得被图层 420 抢色。
+        无真彩 None（渲染端回退 ACI 索引色）。"""
         raw = groups.get(420)
         v = -1
         if raw is not None:
@@ -341,7 +343,12 @@ class _Parser:
             except (TypeError, ValueError):
                 v = -1
         if not (0 <= v <= 0xFFFFFF):
-            v = self.layer_rgb.get(groups.get(8, ""), -1)
+            try:
+                aci = int(groups.get(62))
+            except (TypeError, ValueError):
+                aci = 256
+            if aci in (0, 256):
+                v = self.layer_rgb.get(groups.get(8, ""), -1)
         if 0 <= v <= 0xFFFFFF:
             return ((v >> 16) & 255, (v >> 8) & 255, v & 255)
         return None
@@ -1114,6 +1121,12 @@ def sanitize_entities(data) -> list[dict] | None:
             except (TypeError, ValueError):
                 lwv = 0.25
             clean["lw"] = round(max(0.05, min(2.11, lwv)), 3)  # 线宽 mm
+            if t == "p":
+                try:
+                    clean["o"] = 1 if int(ent.get("o", 0)) else 0
+                except (TypeError, ValueError):
+                    clean["o"] = 0          # 闭合标志（LWPOLYLINE/SPLINE/
+                # closed、ELLIPSE 整圈——丢失则渲染端缺最后一条闭合边）
             if t == "s" and ent.get("w"):
                 clean["w"] = 1          # 孔洞白底擦除标记
         if t == "t":
