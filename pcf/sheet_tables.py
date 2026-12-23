@@ -54,8 +54,8 @@ def _bom_key(comp: Component, cls: str | None = None) -> tuple:
             (comp.description or "").strip().lower())
 
 
-def _bolt_dim(value: str | None, units: str, *, metric_m: bool) -> str:
-    """BOLT-DIA/LENGTH 按各自 UNITS-BOLT-* 显示：MM 公制写法、英制分数英寸。"""
+def _bolt_dim(value: str | None, units: str) -> str:
+    """BOLT-DIA 按 UNITS-BOLT-DIA 显示：MM 公制写法、英制分数英寸。"""
     if not value:
         return ""
     try:
@@ -64,18 +64,18 @@ def _bolt_dim(value: str | None, units: str, *, metric_m: bool) -> str:
         return value.strip()
     u = units.upper()
     if u == "MM":
-        return f"M{round(v)}" if metric_m else str(round(v))
+        return f"M{round(v)}"
     inches = v / 16.0 if u == "INCH-SIXTEENTH" else v
     return format_nps(inches)
 
 
 def _bolt_fields(comp: Component, materials: dict[str, str],
-                 units_dia: str, units_len: str) -> tuple[str, str, str]:
-    """BOLT 行的 (code, description, size)：专用键优先，规格兜底。
+                 units_dia: str) -> tuple[str, str, str]:
+    """BOLT 行的 (code, description, size)：专用键优先，回查 MATERIALS。
 
     BOLT 的料号/描述在 BOLT-ITEM-CODE / BOLT-ITEM-DESCRIPTION 专用键（可回
-    查 MATERIALS 段），数量在 BOLT-QUANTITY（聚合处取）；都缺时用
-    BOLT-DIA × BOLT-LENGTH 拼描述，避免光秃秃一个 "BOLT"。size 返回直径
+    查 MATERIALS 段），数量在 BOLT-QUANTITY（聚合处取）。四级全缺时如实
+    显示类型名 "BOLT"，不拿规格拼描述（实事求是规则）。size 返回直径
     文本，进 NPS 列。
     """
     code = comp.get("BOLT-ITEM-CODE") or comp.item_code or ""
@@ -84,31 +84,28 @@ def _bolt_fields(comp: Component, materials: dict[str, str],
         desc = materials.get(code, "")
     if not desc:
         desc = comp.description or materials.get(comp.item_code or "", "")
-    dia = _bolt_dim(comp.get("BOLT-DIA"), units_dia, metric_m=True)
-    length = _bolt_dim(comp.get("BOLT-LENGTH"), units_len, metric_m=False)
-    size = f"{dia} × {length}" if dia and length else (dia or length)
+    dia = _bolt_dim(comp.get("BOLT-DIA"), units_dia)
     if not desc:
-        desc = f"BOLTS {size}" if size else comp.type
+        desc = comp.type
     return code, desc, dia
 
 
 def _bolt_bom_key(comp: Component, materials: dict[str, str],
-                  units_dia: str, units_len: str) -> tuple:
-    """BOLT 行聚合 key：同规格合行、不同规格分行（描述兜底含规格）。"""
-    code, desc, _ = _bolt_fields(comp, materials, units_dia, units_len)
+                  units_dia: str) -> tuple:
+    """BOLT 行聚合 key：有料号/描述按其分行，全缺的合为一行。"""
+    code, desc, _ = _bolt_fields(comp, materials, units_dia)
     return ("BOLT", code or "?", desc.strip().lower())
 
 
 def _bom_row_key(comp: Component, materials: dict[str, str],
                  pipe_codes: set[str] | None = None,
-                 bolt_units: tuple[str, str] | None = None) -> tuple | None:
+                 bolt_unit_dia: str | None = None) -> tuple | None:
     """该组件是否进 BOM；进则返回行 key，不进返回 None。
 
     与 _build_bom 同一过滤（单一来源），分页装箱也用它估每页行数。
     pipe_codes：本文档作管道计的 ITEM-CODE 集——弯制整管的弯段记录
     （ELBOW 类、料号属管材）按 PIPE 重分类并入管材行。
-    bolt_units：(UNITS-BOLT-DIA, UNITS-BOLT-LENGTH)——BOLT 行 key 的
-    规格兜底与 _build_bom 同源，气球 key 才能对上。
+    bolt_unit_dia：UNITS-BOLT-DIA——与 _build_bom 同源，气球 key 才能对上。
     """
     cls = _bom_class(comp)
     if cls in ("CONNECTION", "MESSAGE", "GAP"):
@@ -131,7 +128,7 @@ def _bom_row_key(comp: Component, materials: dict[str, str],
     if cls == "ELBOW" and pipe_codes and comp.item_code in pipe_codes:
         cls = "PIPE"  # 弯制整管的弯段：并入同料号管材行，不单列弯头
     if cls == "BOLT":
-        return _bolt_bom_key(comp, materials, *(bolt_units or ("INCH", "INCH")))
+        return _bolt_bom_key(comp, materials, bolt_unit_dia or "INCH")
     return _bom_key(comp, cls)
 
 
@@ -144,8 +141,7 @@ def _build_bom(doc: PcfDocument, comps: list[tuple[Component, str]]) -> dict:
     """
     inch_factor = coord_to_inch_factor(doc.units_coords)
     materials = doc.materials_descriptions()
-    bolt_units = (doc.header_get("UNITS-BOLT-DIA") or "INCH",
-                  doc.header_get("UNITS-BOLT-LENGTH") or "INCH")
+    bolt_unit_dia = doc.header_get("UNITS-BOLT-DIA") or "INCH"
     # 弯制整管：弯段记录（ELBOW 类）的料号与直管相同 → 并入管材行
     pipe_codes = {c.item_code for c, _ in comps
                   if c.item_code and _bom_class(c) == "PIPE"}
@@ -156,13 +152,13 @@ def _build_bom(doc: PcfDocument, comps: list[tuple[Component, str]]) -> dict:
         merged_bend = cls == "ELBOW" and comp.item_code in pipe_codes
         if merged_bend:
             cls = "PIPE"
-        if _bom_row_key(comp, materials, pipe_codes, bolt_units) is None:
+        if _bom_row_key(comp, materials, pipe_codes, bolt_unit_dia) is None:
             continue
         bolt_qty = 1
         if cls == "BOLT":
             # 一条 BOLT 记录 = 一副法兰面的全部螺栓：数量按 BOLT-QUANTITY
-            code, description, nps = _bolt_fields(comp, materials, *bolt_units)
-            key = _bolt_bom_key(comp, materials, *bolt_units)
+            code, description, nps = _bolt_fields(comp, materials, bolt_unit_dia)
+            key = _bolt_bom_key(comp, materials, bolt_unit_dia)
             try:
                 bolt_qty = int(float(comp.get("BOLT-QUANTITY") or 1))
             except ValueError:
