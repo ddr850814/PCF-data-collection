@@ -599,36 +599,18 @@ def _fit_text(pdf, text: str, width_mm: float) -> str:
     return cut + ellipsis if cut else ""
 
 
-# 标题栏活动字段（options.title_fields）自动值跳过项：内部字段与无效值
-_PROP_SKIP_KEYS = {"HIGHEST-WELD-NUMBER"}
+# 标题栏活动字段（options.title_fields）自动值跳过项：无效值（占位
+# 文本——CAD 没填的属性如实留空，不印 UNDEFINED 上图）
 _PROP_SKIP_VALUES = {"", "UNDEFINED", "NONE", "-"}
-
-
-def _pcf_field_keys(doc: PcfDocument) -> list[str]:
-    """首管线 PIPELINE-REFERENCE 块下可展示的字段键（图幅设置字段列表用）。
-
-    跳过内部字段（HIGHEST-WELD-NUMBER）与空值/UNDEFINED/NONE 值；合并图
-    取首管线。找到的键默认隐藏（visible=False），勾开才显示。
-    """
-    pipe = doc.pipelines[0] if doc.pipelines else None
-    if pipe is None:
-        return []
-    keys: list[str] = []
-    for attr in pipe.header_lines:
-        key = (attr.key or "").strip()
-        val = str(attr.value or "").strip()
-        if not key or key in _PROP_SKIP_KEYS or val.upper() in _PROP_SKIP_VALUES:
-            continue
-        if key not in keys:
-            keys.append(key)
-    return keys
 
 
 def _auto_field_value(doc: PcfDocument, options: "RenderOptions",
                       sheet: tuple[int, int] | None, key: str) -> str:
     """标题栏字段自动值（字段 value 留空时的兜底）：LINE/DATE/SHEET/REV/
-    PROJECT/JOB/DRAWING NO. 取渲染设置口径，其它键匹配首管线 PIPELINE-
-    REFERENCE 块同名字段（找不到返回空串）。"""
+    PROJECT/JOB/DRAWING NO. 取渲染设置口径，其它键先匹配首管线
+    PIPELINE-REFERENCE 块同名字段、再落顶级行（Isogen 常把 PIPING-SPEC/
+    PAINTING-SPEC 等写在 PIPELINE-REFERENCE 之前的文件级头），找不到
+    返回空串。"""
     key_u = (key or "").strip().upper()
     if key_u == "LINE":
         refs = [p.reference for p in doc.pipelines[:3] if p.reference]
@@ -657,6 +639,13 @@ def _auto_field_value(doc: PcfDocument, options: "RenderOptions",
                 if val.upper() not in _PROP_SKIP_VALUES:
                     return val
                 break
+    # 顶级行（PIPELINE-REFERENCE 之前的文件级属性）：KEY VALUE 按首空格切
+    for raw in doc.header_lines:
+        parts = raw.split(None, 1)
+        if len(parts) == 2 and parts[0].strip().upper() == key_u:
+            val = parts[1].strip()
+            if val.upper() not in _PROP_SKIP_VALUES:
+                return val
     return ""
 
 

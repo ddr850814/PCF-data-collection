@@ -2057,6 +2057,12 @@ class PcfApp:
     # 渲染端未配置时的默认字段同序）
     _DEFAULT_TITLE_FIELDS = ("PROJECT", "JOB", "LINE", "DRAWING NO.",
                              "DATE", "REV", "SHEET")
+    # 四个船体图纸 SPEC 默认字段（用户定稿 2026-12-23「去掉 PCF 检查默认
+    # 留这四个」）：**默认可删**的普通行（非七默认那种隐藏常驻），一次性
+    # 种子标记 _spec_seeded 防删后复活；值渲染时按键匹配 PCF（管线块头
+    # →顶级行两级）
+    _SPEC_TITLE_FIELDS = ("PIPING-SPEC", "INSULATION-SPEC",
+                          "PAINTING-SPEC", "TRACING-SPEC")
 
     @staticmethod
     def _sanitize_layout(lay):
@@ -2142,6 +2148,8 @@ class PcfApp:
                 got = sanitize_frame_entities(ents)
                 if got:
                     c["frame_entities"] = got
+            if b.get("_spec_seeded"):
+                c["_spec_seeded"] = 1   # 四 SPEC 一次性种子标记（防删后复活）
             return c or None
 
         papers_in = lay.get("papers")
@@ -2246,21 +2254,12 @@ class PcfApp:
                 f["visible"] = True
 
     def _ensure_title_fields(self, d, pk=None):
-        """幅面块无 title_fields 时填默认字段集（全部显示、默认槽位）——
-        与渲染端未配置时的默认字段同序，保存后视觉不变。默认补当前编辑
-        场景幅面块（合并图固定 a1、单管=幅面覆盖键）。已导入外部 DXF 图框
-        的幅面不补默认字段（只剔除残留默认前缀，字段由用户在字段表自加）"""
+        """幅面块补种子字段（规则见 _seed_title_fields：普通图框=七默认
+        +四 SPEC 全显示、DXF 图框幅面=四 SPEC + 未改动七默认隐藏常驻）；
+        默认补当前编辑场景幅面块（合并图固定 a1、单管=幅面覆盖键）"""
         if not isinstance(d, dict):
             return
-        key = str(pk).lower() if pk else self._layout_scene_paper_key()
-        block = d.setdefault("papers", {}).setdefault(key, {})
-        if block.get("frame_entities"):
-            self._hide_default_title_fields(block)
-            return
-        if not block.get("title_fields"):
-            block["title_fields"] = [
-                {"key": k, "value": "", "visible": True, "pos": None}
-                for k in self._DEFAULT_TITLE_FIELDS]
+        self._seed_title_fields(d, pk)
 
     def _layout_scene_paper_key(self):
         """布局编辑场景实际渲染的幅面键（draft 读写都以它为准）：合并/系统
@@ -2271,21 +2270,15 @@ class PcfApp:
             return fixed
         return self._layout_paper_key()
 
-    def _merge_pcf_title_fields(self, draft, pcf_path, encoding, pk=None):
-        """PCF 提取字段并入 draft.papers[幅面].title_fields（后台线程调用）：
-        配置已有键保留用户设置，PCF 新键 append {value:"", visible:False,
-        pos:None}（找到即列出、默认隐藏，勾开才显示）。合并图取首文件。
-        DXF 图框幅面不种子默认字段（默认键名属程序默认图框），已有未改
-        动默认行隐藏常驻。"""
-        if not isinstance(draft, dict) or not pcf_path:
-            return
-        try:
-            from pathlib import Path
-            import pcf_renderer
-            from pcf.sheet_tables import _pcf_field_keys
-            doc = pcf_renderer.load(Path(pcf_path), encoding=encoding)
-            keys = _pcf_field_keys(doc)
-        except Exception:
+    def _seed_title_fields(self, draft, pk=None):
+        """种子字段进 draft.papers[幅面].title_fields（同步、不读 PCF——
+        PCF 动态发现已废，定稿 2026-12-23：字段表=固定默认集，值渲染时
+        按键匹配 PCF）：未改动的七个程序默认行在 DXF 图框幅面隐藏常驻；
+        字段集空时种子——普通图框=七默认+四 SPEC、DXF 图框幅面=四 SPEC
+        （七个默认键名属程序图框，DXF 格子自带标签不种子）；已有字段集
+        的幅面一次性补齐缺失的四 SPEC（块上 `_spec_seeded` 标记防删后
+        复活，存档清洗透传）。"""
+        if not isinstance(draft, dict):
             return
         key = str(pk).lower() if pk else self._layout_scene_paper_key()
         block = draft.setdefault("papers", {}).setdefault(key, {})
@@ -2293,36 +2286,29 @@ class PcfApp:
             self._hide_default_title_fields(block)
         fields = block.get("title_fields")
         if not fields:
-            fields = ([] if block.get("frame_entities") else
-                      [{"key": k, "value": "", "visible": True, "pos": None}
-                       for k in self._DEFAULT_TITLE_FIELDS])
+            fields = [
+                {"key": k, "value": "", "visible": True, "pos": None}
+                for k in (self._SPEC_TITLE_FIELDS
+                          if block.get("frame_entities")
+                          else self._DEFAULT_TITLE_FIELDS
+                          + self._SPEC_TITLE_FIELDS)]
             block["title_fields"] = fields
-        have = {str(f.get("key") or "").strip().upper() for f in fields
-                if isinstance(f, dict)}
-        for k in keys:
-            if k.upper() not in have:
-                fields.append({"key": k, "value": "", "visible": False,
-                               "pos": None})
+        if not block.get("_spec_seeded"):
+            have = {str(f.get("key") or "").strip().upper()
+                    for f in fields if isinstance(f, dict)}
+            for k in self._SPEC_TITLE_FIELDS:
+                if k not in have:
+                    fields.append({"key": k, "value": "",
+                                   "visible": True, "pos": None})
+            block["_spec_seeded"] = 1
 
-    def _merge_pcf_fields_async(self, done=None, pk=None):
-        """后台合并 PCF 提取字段进当前 draft 的幅面块（图幅设置弹窗打开时
-        调用；pk=弹窗当前幅面键，缺省=编辑场景幅面），完成后主线程回调
-        done（刷新字段列表）"""
-        src = None
-        if getattr(self, "_preview_path", None):
-            src = (self._preview_path, self.render_settings.get("encoding", "auto"))
-        elif self._merged_preview_last:
-            src = (self._merged_preview_last[0][0],
-                   self._merged_preview_last[7])
-
-        def work():
-            d = self._layout_draft
-            if d is not None and src:
-                self._merge_pcf_title_fields(d, src[0], src[1], pk)
-            if done is not None:
-                self._post(done)
-        if src:
-            threading.Thread(target=work, daemon=True).start()
+    def _seed_title_fields_async(self, done=None, pk=None):
+        """种子字段后主线程回调刷新字段表（原 PCF 提取合并已废，改同步
+        无需后台线程）"""
+        if self._layout_draft is not None:
+            self._seed_title_fields(self._layout_draft, pk)
+        if done is not None:
+            self._post(done)
 
     def _reset_layout(self):
         """菜单「重置图框布局」：清自定义布局回默认（老图逐毫米一致）"""
@@ -2415,8 +2401,7 @@ class PcfApp:
                 try:
                     import pcf_renderer
                     pk = self._layout_scene_paper_key()
-                    self._merge_pcf_title_fields(
-                        draft, pcf_path, s.get("encoding", "auto"), pk)
+                    self._seed_title_fields(draft, pk)
                     merged_fields = (((draft.get("papers") or {})
                                       .get(pk) or {}).get("title_fields"))
                     scene, _res = pcf_renderer.render_preview_scene(
@@ -2463,7 +2448,7 @@ class PcfApp:
                 merged_fields = None
                 try:
                     import pcf_renderer
-                    self._merge_pcf_title_fields(draft, paths[0], encoding)
+                    self._seed_title_fields(draft)
                     merged_fields = (((draft.get("papers") or {})
                                       .get("a1") or {}).get("title_fields"))
                     scene, _res = pcf_renderer.render_merged_scene(
@@ -3019,16 +3004,9 @@ class PcfApp:
             return papers.setdefault(_frame_paper_key(), {})
 
         def ensure_fields_local():
-            """当前幅面块无字段集时补默认（与渲染端未配置时同序，视觉不变）；
-            已导入外部 DXF 图框的幅面不补默认（默认键名属程序默认图框），
-            未改动的默认行隐藏常驻"""
-            if block().get("frame_entities"):
-                self._hide_default_title_fields(block())
-                return
-            if not block().get("title_fields"):
-                block()["title_fields"] = [
-                    {"key": k, "value": "", "visible": True, "pos": None}
-                    for k in self._DEFAULT_TITLE_FIELDS]
+            """字段表种子（规则见 _seed_title_fields：DXF 图框幅面=四
+            SPEC + 未改动七默认隐藏常驻，普通图框=七默认+四 SPEC）"""
+            self._seed_title_fields(self._layout_draft, _frame_paper_key())
 
         # --- 幅面 + 外部 DXF 图框（按幅面导入，替代程序默认边框+标题栏） ---
         g1 = ttkb.Labelframe(dlg, text=tr("幅面与外部 DXF 图框"), padding=10)
@@ -3106,9 +3084,9 @@ class PcfApp:
             if getattr(self, "_layout_edit", False):
                 preview_paper()
             sync_paper_ui()
-            # PCF 提取字段并入当前幅面块（找到即列出、默认隐藏，勾开才显示）
-            self._merge_pcf_fields_async(done=reload_rows,
-                                         pk=_frame_paper_key())
+            # 种子字段进当前幅面块（固定默认集，一次性补齐四 SPEC）
+            self._seed_title_fields_async(done=reload_rows,
+                                          pk=_frame_paper_key())
 
         def show_frame_preview():
             """导入/清除后让预览立即反映新图框：无预览/锁忙时
@@ -3590,8 +3568,8 @@ class PcfApp:
         self._layout_dialog_refresh_frame = refresh_frame
         sync_paper_ui()
         _sync_del_btn()
-        # PCF 提取字段后台并入当前幅面块（找到即列出、默认隐藏，勾开才显示）
-        self._merge_pcf_fields_async(done=reload_rows, pk=_frame_paper_key())
+        # 种子字段进当前幅面块（固定默认集，一次性补齐四 SPEC）
+        self._seed_title_fields_async(done=reload_rows, pk=_frame_paper_key())
 
         def on_ok():
             save_fields()
