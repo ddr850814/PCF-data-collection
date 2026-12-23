@@ -60,7 +60,9 @@ def _clean_text(text: str) -> str:
 # 原样式还原）。两路：①STYLE font/big 组是已安装字体文件名（.ttf/.ttc/
 # .otf）→ 文件主干直接作提示，任意系统字体都还原；②文件名组为空或 shx
 # （AutoCAD 中文样式常态）→ 关键词表兜底（样式名即字体名）。shx 单线体
-# （txt/romans/scidi 等）系统无对应 TTF，不产提示走 Helvetica。
+# （txt/romans 等）系统无对应 TTF，不产提示走 Helvetica；scidi 船体
+# 单线字体有 TTF 转化版常按用户级安装（AppData\...\Fonts + HKCU 注册，
+# 渲染端查注册表），故入关键词表。
 # 关键词专有词在前（gbcbig 含 gb、arialn 含 arial，必须先于通用词命中）。
 _FONT_HINT_KEYWORDS = (
     ("fangsong", ("gbcbig", "hzfs", "gbfs", "simfang", "fangsong", "仿宋")),
@@ -72,6 +74,7 @@ _FONT_HINT_KEYWORDS = (
     ("arial", ("arial",)),
     ("times", ("times", "timesnr")),
     ("courier", ("cour",)),
+    ("scidi", ("scidi",)),
 )
 _FONT_HINT_RE = re.compile(r"^[a-z0-9_\-]{1,32}$")
 

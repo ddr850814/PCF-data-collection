@@ -355,10 +355,82 @@ _DXF_TK_FAMILY = {
 }
 
 
+def _font_dirs() -> list[str]:
+    """字体安装目录：系统级 WINDIR\\Fonts + 用户级 LOCALAPPDATA（Win10
+    1809 起按用户安装的字体落在后者，GDI 枚举合并两处，只扫前者会漏）。"""
+    dirs = [os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")]
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        dirs.append(os.path.join(local, "Microsoft", "Windows", "Fonts"))
+    return [d for d in dirs if os.path.isdir(d)]
+
+
 def _windows_font_path(fname: str) -> str:
-    path = os.path.join(os.environ.get("WINDIR", r"C:\Windows"),
-                        "Fonts", fname)
-    return path if os.path.isfile(path) else ""
+    """字体文件名 → 完整路径（系统级/用户级两个安装目录都探）。"""
+    for d in _font_dirs():
+        path = os.path.join(d, fname)
+        if os.path.isfile(path):
+            return path
+    return ""
+
+
+_REG_FONT_SUFFIXES = (" (truetype)", " (opentype)")
+_REG_FONTS: dict | None = None
+
+
+def _registry_fonts() -> dict:
+    """注册表 HKLM+HKCU Fonts 键 → {小写字体名: 完整路径}（缓存）。
+
+    注册表是「已安装字体」的权威清单（GDI 枚举合并两键）：键名=字体
+    显示名（带 (TrueType)/(OpenType) 后缀），键值=路径——用户级与
+    快捷方式安装是绝对路径、系统级是相对 WINDIR\\Fonts 的文件名。
+    按文件主干探测目录猜不中的两类（文件在任意位置、文件主干≠字体
+    名）只有这里查得到。"""
+    global _REG_FONTS
+    if _REG_FONTS is not None:
+        return _REG_FONTS
+    table = {}
+    try:
+        import winreg
+    except ImportError:
+        _REG_FONTS = table
+        return table
+    for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        try:
+            key = winreg.OpenKey(
+                root, r"Software\Microsoft\Windows NT"
+                       r"\CurrentVersion\Fonts")
+        except OSError:
+            continue
+        i = 0
+        while True:
+            try:
+                name, val, _typ = winreg.EnumValue(key, i)
+            except OSError:
+                break
+            i += 1
+            if not isinstance(val, str) or not val:
+                continue
+            nm = name.strip().lower()
+            for suf in _REG_FONT_SUFFIXES:
+                if nm.endswith(suf):
+                    nm = nm[:-len(suf)]
+                    break
+            path = ""
+            if os.path.isabs(val) and os.path.isfile(val):
+                path = val
+            else:                    # 相对名或悬空绝对路径：按文件名探目录
+                base = os.path.basename(val)
+                for d in _font_dirs():
+                    cand = os.path.join(d, base)
+                    if os.path.isfile(cand):
+                        path = cand
+                        break
+            if path:
+                table.setdefault(nm, path)
+        winreg.CloseKey(key)
+    _REG_FONTS = table
+    return table
 
 
 def _register_ttf(pdf, family: str, path: str, style: str = "") -> bool:
@@ -460,17 +532,23 @@ def _font_assets(hint: str):
     """字体提示主干 → (Tk 族名, fpdf 风格, 字体完整路径)；没有返回 None。
 
     ①已知家族走静态映射（族名权威，name 表解析都一致但省开销）；
-    ②其它主干按 Windows Fonts 目录 `<主干>.ttf/.ttc/.otf` 探测——
-    系统装了就还原（解析 TTF name 表拿族名与风格），没装回退原链。"""
+    ②注册表按字体名查（权威清单，键名去 (TrueType) 后缀小写匹配——
+    用户级安装/快捷方式安装/文件主干≠字体名都只有这里查得到）；
+    ③按文件主干探测两个安装目录。命中后解析 TTF name 表拿族名与
+    风格，没装回退原链。"""
     fname = _DXF_TTF_FILES.get(hint)
     if fname:
         path = _windows_font_path(fname)
         return (_DXF_TK_FAMILY[hint], "", path) if path else None
-    for ext in (".ttf", ".ttc", ".otf"):
-        path = _windows_font_path(hint + ext)
-        if path:
-            fam, sty = _ttf_font_id(path)
-            return (fam, sty, path) if fam else None
+    path = _registry_fonts().get(hint.strip().lower())
+    if not path:
+        for ext in (".ttf", ".ttc", ".otf"):
+            path = _windows_font_path(hint + ext)
+            if path:
+                break
+    if path:
+        fam, sty = _ttf_font_id(path)
+        return (fam, sty, path) if fam else None
     return None
 
 
