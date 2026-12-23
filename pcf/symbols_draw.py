@@ -909,6 +909,16 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
     if comp.skey and _skey_draws_nothing(comp.skey):
         return None
     cls = classify(comp.type, comp.skey)
+    # SKEY 前缀优先（定稿 2026-12-23）：EL* 恒按弯头画、TE* 恒按三通画，
+    # 前缀不匹配再按 COMPONENT-TYPE 分类——支管台类（TEE-SET-ON/TEE-STUB）
+    # 带 TE 前缀 SKEY（如 TEBW 对焊三通）按三通画三线而非支管台鼓形。
+    # 只覆盖画法调度不改 classify：BOM/焊接/连通/避让等语义链仍按
+    # COMPONENT-TYPE（TEE-SET-ON 的材料与焊缝归类不受画法影响）。
+    sk_prefix = (comp.skey or "").strip().upper()[:2]
+    if sk_prefix == "EL":
+        cls = "ELBOW"
+    elif sk_prefix == "TE":
+        cls = "TEE"
     # 宽度体系按出图模式分开：按比例=孔径正比宽度 2·_bore_half_w(D)，法兰
     # 杠与法兰端口的阀/方块再乘 B16.5 突面比例 _flange_face_ratio(D)（1/2"
     # ≈1.64→24"≈1.14），整组同宽读作一个法兰连接；不按比例（示意）退回
