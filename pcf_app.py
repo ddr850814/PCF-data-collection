@@ -3085,10 +3085,18 @@ class PcfApp:
             sync_paper_ui()
             _sync_del_btn()
 
+        # 尾项自定义弹窗用：正常切换时记录当前幅面键（取消时弹回）
+        _last_paper_key = {"k": _frame_paper_key()}
+
         def on_pick_paper(*_a):
+            if _frame_paper.get() == _CUSTOM_NEW_LABEL:
+                # 尾项：进自定义小窗（取消弹回上一幅面；标签定义在后）
+                _handle_custom_pick(_last_paper_key["k"])
+                return
             if getattr(self, "_layout_edit", False):
                 preview_paper()
             sync_paper_ui()
+            _last_paper_key["k"] = _frame_paper_key()
             # 种子字段进当前幅面块（固定默认集，一次性补齐四 SPEC）
             self._seed_title_fields_async(done=reload_rows,
                                           pk=_frame_paper_key())
@@ -3135,11 +3143,18 @@ class PcfApp:
         prow = ttkb.Frame(g1)
         prow.pack(fill=X)
         ttkb.Label(prow, text=tr("幅面:")).pack(side=LEFT)
+        # 下拉尾项「自定义尺寸…」：选中弹宽高小窗添加自定义幅面（原平铺
+        # 的尺寸输入+添加按钮收进弹窗，删除按钮留行尾）
+        _CUSTOM_NEW_LABEL = tr("自定义尺寸…")
         cb_paper = ttkb.Combobox(
             prow, textvariable=_frame_paper, width=9, state="readonly",
-            values=[n for n, _ in _paper_items()])
-        cb_paper.pack(side=LEFT, padx=(4, 16))
+            values=[n for n, _ in _paper_items()] + [_CUSTOM_NEW_LABEL])
+        cb_paper.pack(side=LEFT, padx=(4, 8))
         cb_paper.bind("<<ComboboxSelected>>", on_pick_paper)
+        btn_del = ttkb.Button(prow, text=tr("删除幅面"), width=8,
+                              command=lambda: del_custom(),
+                              bootstyle=(DANGER, OUTLINE))
+        btn_del.pack(side=LEFT)
         srow = ttkb.Frame(g1)
         srow.pack(fill=X, pady=(6, 0))
         ttkb.Label(srow, textvariable=frame_status,
@@ -3150,18 +3165,8 @@ class PcfApp:
         ttkb.Button(srow, text=tr("清除"), width=8, command=clear_frame,
                     bootstyle=(SECONDARY, OUTLINE)).pack(side=LEFT)
 
-        # --- 自定义幅面（宽×高落键 custom-宽x高，确定时随出图设置存） ---
-        crow = ttkb.Frame(prow)
-        crow.pack(side=LEFT)
-        ttkb.Label(crow, text=tr("自定义(mm):"),
-                   bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 4))
-        cw_var, ch_var = tk.StringVar(), tk.StringVar()
-        ttkb.Entry(crow, textvariable=cw_var, width=6).pack(side=LEFT)
-        ttkb.Label(crow, text="×").pack(side=LEFT, padx=2)
-        ttkb.Entry(crow, textvariable=ch_var, width=6).pack(side=LEFT)
-
         def _refresh_paper_values():
-            cb_paper["values"] = [n for n, _ in _paper_items()]
+            cb_paper["values"] = [n for n, _ in _paper_items()] + [_CUSTOM_NEW_LABEL]
 
         def _sync_del_btn(*_a):
             # 内置幅面不可删：删除按钮随当前选中项置灰/解禁
@@ -3169,9 +3174,62 @@ class PcfApp:
             btn_del.state(["!disabled"] if _custom_paper_size(_frame_paper_key())
                           else ["disabled"])
 
-        def add_custom():
+        def _ask_paper_size():
+            """自定义幅面小窗：返回 (宽串, 高串) 或 None（取消）"""
+            win = ttkb.Toplevel(dlg)
+            win.title(tr("自定义幅面 (mm)"))
+            win.transient(dlg)
+            win.resizable(False, False)
+            frm = ttkb.Frame(win, padding=12)
+            frm.pack()
+            ttkb.Label(frm, text=tr("宽 × 高 (mm):"),
+                       bootstyle=PRIMARY).pack()
+            ef = ttkb.Frame(frm)
+            ef.pack(pady=(6, 2))
+            ew, eh = tk.StringVar(), tk.StringVar()
+            ew_entry = ttkb.Entry(ef, textvariable=ew, width=7)
+            ew_entry.pack(side=LEFT)
+            ttkb.Label(ef, text="×").pack(side=LEFT, padx=4)
+            ttkb.Entry(ef, textvariable=eh, width=7).pack(side=LEFT)
+            ttkb.Label(frm, text=tr("范围 {}–{} mm").format(
+                int(_CUSTOM_PAPER_MIN), int(_CUSTOM_PAPER_MAX)),
+                bootstyle=SECONDARY).pack()
+            box = ttkb.Frame(frm)
+            box.pack(pady=(6, 0))
+            result = {}
+
+            def ok(_e=None):
+                result["wh"] = (ew.get().strip(), eh.get().strip())
+                win.destroy()
+
+            def cancel(_e=None):
+                win.destroy()
+
+            ttkb.Button(box, text=tr("确定"), width=8, command=ok,
+                        bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 6))
+            ttkb.Button(box, text=tr("取消"), width=8, command=cancel,
+                        bootstyle=(SECONDARY, OUTLINE)).pack(side=LEFT)
+            win.bind("<Return>", ok)
+            win.bind("<Escape>", cancel)
+            win.protocol("WM_DELETE_WINDOW", cancel)
+            win.grab_set()
+            ew_entry.focus_set()
+            win.update_idletasks()
+            x = dlg.winfo_x() + (dlg.winfo_width() - win.winfo_width()) // 2
+            y = dlg.winfo_y() + (dlg.winfo_height() - win.winfo_height()) // 2
+            win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+            dlg.wait_window(win)
+            return result.get("wh")
+
+        def _handle_custom_pick(prev_key):
+            """选中下拉尾项：弹窗收宽高并添加；取消弹回原幅面"""
+            wh = _ask_paper_size()
+            if wh is None:
+                _frame_paper_set(prev_key)
+                cb_paper.set(_frame_paper.get())
+                return
             try:
-                w, h = float(cw_var.get().strip()), float(ch_var.get().strip())
+                w, h = float(wh[0]), float(wh[1])
             except ValueError:
                 w = h = 0.0
             if not (_CUSTOM_PAPER_MIN <= w <= _CUSTOM_PAPER_MAX and
@@ -3181,6 +3239,7 @@ class PcfApp:
                     tr("宽高需在 {}–{} mm 之间").format(
                         int(_CUSTOM_PAPER_MIN), int(_CUSTOM_PAPER_MAX)),
                     parent=dlg)
+                _frame_paper_set(prev_key)
                 return
             key = f"custom-{w:g}x{h:g}"
             custom_local[key] = [w, h]
@@ -3209,12 +3268,6 @@ class PcfApp:
             on_pick_paper()
             _sync_del_btn()
 
-        ttkb.Button(crow, text=tr("添加"), width=6, command=add_custom,
-                    bootstyle=SUCCESS).pack(side=LEFT, padx=(8, 0))
-        btn_del = ttkb.Button(crow, text=tr("删除幅面"), width=8,
-                              command=del_custom,
-                              bootstyle=(DANGER, OUTLINE))
-        btn_del.pack(side=LEFT, padx=(6, 0))
         cb_paper.bind("<<ComboboxSelected>>", _sync_del_btn, add="+")
 
         # --- 主体两栏：左=面板/字体参数，右=标题栏字段 ---
