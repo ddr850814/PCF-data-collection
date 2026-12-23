@@ -3355,12 +3355,6 @@ class PcfApp:
             side=LEFT, padx=(0, 2))
         ttkb.Entry(f, textvariable=cut_title_var, width=5).pack(
             side=LEFT, padx=(0, 6))
-        # 组底脚注：两行内提示合并（不占内容行宽度，左栏随之收窄）
-        ttkb.Label(gmain, text=tr("分割线=距面板顶 mm（留空自动）；"
-                                 "材料表改字号会重算翻页；"
-                                 "BOM/CUT 标题不随材料表缩放"),
-                   bootstyle=SECONDARY, wraplength=300,
-                   justify=LEFT).pack(fill=X, pady=(2, 0))
 
         def load_fonts():
             b = block()
