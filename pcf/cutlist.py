@@ -432,6 +432,35 @@ def build_cutlist(doc: PcfDocument, *, extra_gap: float = 0.0) -> list[CutPiece]
                     or other.get("SPOOL-IDENTIFIER") != spool:
                 continue
             uf.union(idx, nidx)
+    # 纯直管组同款归组：同一根下料管被写成多条直管记录（直管台挂点断管、
+    # 建模分段等）——共享同一 UCI 与同一 CUT-PIECE-LENGTH（S3D 整料声明，
+    # 段间无焊口）→ 并成一件下料。上方 UnionFind 只从弯段起步（弯制整
+    # 管场景），纯直管组漏在归组之外：各段出件且 CUT-PIECE-LENGTH 逐条
+    # 覆盖整根长 → N 倍整料虚报（全语料 127 处、合计虚增 1.2km 实锤；
+    # 弯管组 224 处行为不动）。同 UCI+CPL 但端点不相接的（图上分叉/脱
+    # 节/异图同料）不并——留给 _merge_bent_piece 的单链判定回退逐件。
+    _seg_by_key: dict[tuple, list[int]] = {}
+    for idx, comp in enumerate(comps):
+        if classify(comp.type, comp.skey) != "PIPE":
+            continue
+        cpl = comp.get("CUT-PIECE-LENGTH")
+        if not comp.uci or cpl is None or comp.material_excluded():
+            continue
+        _seg_by_key.setdefault((comp.uci, cpl), []).append(idx)
+    for _key, _idxs in _seg_by_key.items():
+        if len(_idxs) < 2:
+            continue
+        for _a in range(len(_idxs)):
+            for _b in range(_a + 1, len(_idxs)):
+                ia, ib = _idxs[_a], _idxs[_b]
+                if uf.find(ia) == uf.find(ib):
+                    continue
+                # 端点直接相接才并：经 WELD 占位相连的两根料端点不共点，
+                # 自然排除（真焊口两侧是两根料，UCI/CPL 本就不同）
+                if any(p.distance_to(q) <= tolerance
+                       for p in comps[ia].end_points
+                       for q in comps[ib].end_points):
+                    uf.union(ia, ib)
     groups: dict[int, list[int]] = {}
     for i in range(len(comps)):
         groups.setdefault(uf.find(i), []).append(i)
