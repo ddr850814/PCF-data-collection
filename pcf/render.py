@@ -2597,10 +2597,18 @@ def _render_document(
         for c, b in stub_pairs:
             if any(geometry.dist(w.xyz, b) <= stub_tol for w in welds):
                 continue  # 本图支管口有记录：焊点循环已画实心，不画环
-            if (options.neighbour_docs
-                    and not any(geometry.dist(p, b) <= stub_tol
-                                for p in neighbour_weld_pts)):
-                continue  # 整套文档都无该记录：不画
+            # 记录存在性扩到挂点对两侧：S3D 有把挂点 WELD 写在主管贴点
+            # （CENTRE）而非支管口的形态（500-FW-GPP1 实锤 17/20——只查
+            # BRANCH1 会误判「整套无记录」，挂点焊图面空标记）。CENTRE 侧
+            # 有记录=挂点焊存在，画环表达；两侧整套都无才不画
+            if options.neighbour_docs:
+                has = (any(geometry.dist(w.xyz, c) <= stub_tol
+                           for w in welds)
+                       or any(geometry.dist(p, b) <= stub_tol
+                              or geometry.dist(p, c) <= stub_tol
+                              for p in neighbour_weld_pts))
+                if not has:
+                    continue  # 整套文档两侧都无记录：不画
             canvas.circle(projector.page(b), 0.7, width=0.2)
 
     # ---- spool labels + field-weld tags (hybrid mode) ----------------------
