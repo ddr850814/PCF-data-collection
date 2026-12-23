@@ -3144,26 +3144,24 @@ class PcfApp:
         prow.pack(fill=X)
         ttkb.Label(prow, text=tr("幅面:")).pack(side=LEFT)
         # 下拉尾项「自定义尺寸…」：选中弹宽高小窗添加自定义幅面（原平铺
-        # 的尺寸输入+添加按钮收进弹窗，删除按钮留行尾）
+        # 的尺寸输入+添加按钮收进弹窗）；幅面/删除/状态/导入/清除合并一行
         _CUSTOM_NEW_LABEL = tr("自定义尺寸…")
         cb_paper = ttkb.Combobox(
             prow, textvariable=_frame_paper, width=9, state="readonly",
             values=[n for n, _ in _paper_items()] + [_CUSTOM_NEW_LABEL])
-        cb_paper.pack(side=LEFT, padx=(4, 8))
+        cb_paper.pack(side=LEFT, padx=(4, 6))
         cb_paper.bind("<<ComboboxSelected>>", on_pick_paper)
         btn_del = ttkb.Button(prow, text=tr("删除幅面"), width=8,
                               command=lambda: del_custom(),
                               bootstyle=(DANGER, OUTLINE))
         btn_del.pack(side=LEFT)
-        srow = ttkb.Frame(g1)
-        srow.pack(fill=X, pady=(6, 0))
-        ttkb.Label(srow, textvariable=frame_status,
-                   bootstyle=SECONDARY).pack(side=LEFT)
-        ttkb.Button(srow, text=tr("导入 DXF..."), width=11,
+        ttkb.Button(prow, text=tr("导入 DXF..."), width=11,
                     command=import_frame,
-                    bootstyle=PRIMARY).pack(side=LEFT, padx=(16, 6))
-        ttkb.Button(srow, text=tr("清除"), width=8, command=clear_frame,
-                    bootstyle=(SECONDARY, OUTLINE)).pack(side=LEFT)
+                    bootstyle=PRIMARY).pack(side=LEFT, padx=(10, 6))
+        ttkb.Button(prow, text=tr("清除"), width=8, command=clear_frame,
+                    bootstyle=(SECONDARY, OUTLINE)).pack(side=LEFT, padx=(0, 8))
+        ttkb.Label(prow, textvariable=frame_status,
+                   bootstyle=SECONDARY).pack(side=LEFT)
 
         def _refresh_paper_values():
             cb_paper["values"] = [n for n, _ in _paper_items()] + [_CUSTOM_NEW_LABEL]
