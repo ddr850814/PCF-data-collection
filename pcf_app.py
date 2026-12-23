@@ -426,7 +426,7 @@ class PcfApp:
         self._page_nav = ttkb.Frame(btn_frame)
         self._page_nav.pack(side=LEFT, padx=(8, 2))
         self._page_prev_btn = ttkb.Button(
-            self._page_nav, text="‹", width=2,
+            self._page_nav, text="◀", width=2,
             bootstyle=(SECONDARY, OUTLINE),
             command=lambda: self._set_preview_page(
                 getattr(self, "_preview_page", 0) - 1))
@@ -435,7 +435,7 @@ class PcfApp:
                    width=7, anchor="center",
                    bootstyle=SECONDARY).pack(side=LEFT, padx=2)
         self._page_next_btn = ttkb.Button(
-            self._page_nav, text="›", width=2,
+            self._page_nav, text="▶", width=2,
             bootstyle=(SECONDARY, OUTLINE),
             command=lambda: self._set_preview_page(
                 getattr(self, "_preview_page", 0) + 1))
