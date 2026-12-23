@@ -604,6 +604,16 @@ def _fit_text(pdf, text: str, width_mm: float) -> str:
 _PROP_SKIP_VALUES = {"", "UNDEFINED", "NONE", "-"}
 
 
+def _field_font(f: dict, default: float) -> float:
+    """标题栏字段行级字号回退：行 font（3-20pt，图幅设置逐字段独立设置）
+    → 块级 title_font 默认。"""
+    v = f.get("font")
+    if isinstance(v, (int, float)) and not isinstance(v, bool) \
+            and 3.0 <= float(v) <= 20.0:
+        return float(v)
+    return default
+
+
 def _auto_field_value(doc: PcfDocument, options: "RenderOptions",
                       sheet: tuple[int, int] | None, key: str) -> str:
     """标题栏字段自动值（字段 value 留空时的兜底）：LINE/DATE/SHEET/REV/
@@ -732,13 +742,13 @@ def _draw_title_block(canvas: _Canvas, doc: PcfDocument, options: RenderOptions,
                     vx, vy = border + float(pos[0]), border + float(pos[1])
                 except (TypeError, ValueError):
                     vx = vy = None
-            entries.append((key, val, vx, vy))
+            entries.append((key, val, vx, vy, _field_font(f, font_pt)))
         n_rows = max(1, math.ceil(len(entries) / 2))
         cap_rows = max(1, int((h - 6.0) / (2.6 * scale)))  # 标题栏最多容纳行数
         n_used = min(n_rows, cap_rows)
         page_w = x + w + border
         page_h = y + h + border
-        for i, (key, val, vx, vy) in enumerate(entries):
+        for i, (key, val, vx, vy, fpt) in enumerate(entries):
             r, c = divmod(i, 2)
             if r < n_used:
                 fx = fields_x + c * col_w
@@ -747,15 +757,18 @@ def _draw_title_block(canvas: _Canvas, doc: PcfDocument, options: RenderOptions,
                 seq = i - n_used * 2
                 fx = page_w - 6.0 - 70.0
                 fy = page_h - 6.0 - h - 6.0 - seq * line_gap
-            # 键名恒留标题栏槽位；pos 只移动值（键名不随值挪出图框）
-            pdf.set_font("Helvetica", size=label_pt)
+            # 键名恒留标题栏槽位；pos 只移动值（键名不随值挪出图框）。
+            # 行级字号（字段独立设置）：键/值/值行距随该字段字号缩放
+            # （保持 6.5:8 层次），槽位几何仍按块级字号（布局稳定）
+            pdf.set_font("Helvetica", size=_TITLE_LABEL_FONT * (fpt / _SHEET_FONT))
             pdf.text(fx, fy, key)
-            pdf.set_font("Helvetica", size=font_pt)
+            pdf.set_font("Helvetica", size=fpt)
             if vx is not None:
                 if val:
                     pdf.text(vx, vy, _fit_text(pdf, val, col_w - 4))
             elif val:
-                pdf.text(fx, fy + line_gap, _fit_text(pdf, val, col_w - 4))
+                pdf.text(fx, fy + 3.4 * (fpt / _SHEET_FONT),
+                         _fit_text(pdf, val, col_w - 4))
 
     # REQUIREMENTS / quality notes column on the right end.
     list_x = fields_x + 2 * col_w + 4
@@ -795,7 +808,7 @@ def _draw_title_fields_only(canvas, doc, options, page_w: float,
     scale = font_pt / _SHEET_FONT
     line_h = 4.5 * scale
     pdf = canvas.pdf
-    entries: list[tuple[int, str, str, float | None, float | None]] = []
+    entries: list[tuple[int, str, str, float | None, float | None, float]] = []
     for idx, f in enumerate(options.title_fields):
         if not isinstance(f, dict) or not f.get("visible", True):
             continue
@@ -811,13 +824,13 @@ def _draw_title_fields_only(canvas, doc, options, page_w: float,
                 vx, vy = border + float(pos[0]), border + float(pos[1])
             except (TypeError, ValueError):
                 vx = vy = None
-        entries.append((idx, key, val, vx, vy))
+        entries.append((idx, key, val, vx, vy, _field_font(f, font_pt)))
     x = border + 2.0
     y = page_h - border - 2.0
     anchors: list[tuple[str, float, float, int]] = []
     extents: list[tuple[int, float, float, float]] = []
-    for idx, key, val, vx, vy in entries:
-        pdf.set_font("Helvetica", size=font_pt)
+    for idx, key, val, vx, vy, fpt in entries:
+        pdf.set_font("Helvetica", size=fpt)
         if vx is not None:
             # 已拖位字段：只在落点画值（DXF 标题栏格子自带键名标签）
             txt = _fit_text(pdf, val, 70.0) if val else ""

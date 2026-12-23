@@ -1042,6 +1042,9 @@ def _parse_title_fields(tfs) -> list:
                 item["pos"] = [float(pos[0]), float(pos[1])]
             except (TypeError, ValueError):
                 pass
+        fv = _layout_font_pt(f.get("font"))     # 行级字号（字段独立设置）
+        if fv is not None:
+            item["font"] = fv
         fields.append(item)
     return fields
 

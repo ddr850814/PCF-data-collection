@@ -2139,6 +2139,15 @@ class PcfApp:
                                 item["pos"] = pv
                         except (TypeError, ValueError):
                             pass
+                    fv = f.get("font")           # 行级字号（字段独立设置）
+                    if isinstance(fv, (int, float)) and not isinstance(fv, bool):
+                        try:
+                            ffont = float(fv)
+                        except (TypeError, ValueError):
+                            ffont = None
+                        if ffont is not None and math.isfinite(ffont) \
+                                and 3.0 <= ffont <= 20.0:
+                            item["font"] = ffont
                     ff.append(item)
                 if ff:
                     c["title_fields"] = ff
@@ -2903,25 +2912,35 @@ class PcfApp:
             from pcf.sheet_tables import _TITLE_LABEL_FONT as _label_pt
         except Exception:
             _label_pt = 6.5
-        # 属性字号可调（图幅设置）：覆盖层键名随本幅面 title_font 等比缩放
+        # 属性字号可调（图幅设置）：覆盖层键名随本幅面 title_font 等比缩放；
+        # 行级字号（字段独立设置）的字段绿字独享自己的缩放
         _blk = {}
         try:
             _blk = (((self._layout_draft or {}).get("papers") or {})
                     .get(self._layout_scene_paper_key()) or {})
-            _tf = _blk.get("title_font")
-            if isinstance(_tf, (int, float)) and not isinstance(_tf, bool) \
-                    and _tf:
-                _label_pt = _label_pt * (float(_tf) / 8.0)
         except Exception:
             pass
-        label_font, label_asc = self._scene_font(_label_pt, False, k, cjk=True)
+        _tf = _blk.get("title_font")
+        _tfv = (float(_tf) if isinstance(_tf, (int, float))
+                and not isinstance(_tf, bool) and _tf else 8.0)
+        _base_pt = _label_pt * (_tfv / 8.0)
+        _tfs = _blk.get("title_fields")
+        _tfs = _tfs if isinstance(_tfs, list) else []
+        label_font, label_asc = self._scene_font(_base_pt, False, k, cjk=True)
         drag_field = getattr(self, "_layout_drag_field", None)
         for key, ax, ay, idx in fields:
             fx, fy = ax * k + ox, ay * k + oy
             active = idx == drag_field
             col = "#1a73e8" if active else "#0b8043"
-            c.create_text(fx, fy - label_asc, anchor="nw",
-                          text=key, fill=col, font=label_font,
+            lf, lasc = label_font, label_asc
+            rf = _tfs[idx] if 0 <= idx < len(_tfs) else None
+            rv = (rf.get("font") if isinstance(rf, dict) else None)
+            if isinstance(rv, (int, float)) and not isinstance(rv, bool) \
+                    and 3.0 <= float(rv) <= 20.0:
+                lf, lasc = self._scene_font(
+                    _base_pt * (float(rv) / _tfv), False, k, cjk=True)
+            c.create_text(fx, fy - lasc, anchor="nw",
+                          text=key, fill=col, font=lf,
                           tags="layoutov")
         c.create_text(ox + 8, oy + ph * k - 8, anchor="sw",
                       text=tr("布局编辑：拖动块移动 · 拖手柄缩放 · 拖橙点调分割线 · 拖绿字移动标题栏字段 · 数值见设置弹窗"),
@@ -3367,16 +3386,19 @@ class PcfApp:
         # --- 标题栏字段（活动字段：可显隐/自填值/拖位，逐字段控制；按幅面） ---
         g5 = ttkb.Labelframe(right, text=tr("标题栏字段"), padding=10)
         g5.pack(fill=BOTH, expand=YES)
-        tree = ttkb.Treeview(g5, columns=("k", "v", "s", "p"), show="headings",
+        tree = ttkb.Treeview(g5, columns=("k", "v", "s", "p", "f"),
+                             show="headings",
                              height=7)
         tree.heading("k", text=tr("键"))
         tree.heading("v", text=tr("值"))
         tree.heading("s", text=tr("显示"))
         tree.heading("p", text=tr("位置"))
+        tree.heading("f", text=tr("字号"))
         tree.column("k", width=110)
-        tree.column("v", width=118)
-        tree.column("s", width=36, anchor=CENTER)
-        tree.column("p", width=84)
+        tree.column("v", width=104)
+        tree.column("s", width=34, anchor=CENTER)
+        tree.column("p", width=76)
+        tree.column("f", width=40, anchor=CENTER)
         tree.pack(fill=X, expand=YES)
 
         def _fields():
@@ -3391,10 +3413,13 @@ class PcfApp:
                 ptxt = (f"{float(pos[0]):.0f},{float(pos[1]):.0f}"
                         if isinstance(pos, (list, tuple)) and len(pos) == 2
                         else tr("默认"))
+                fv = fd.get("font")
+                ftxt = (f"{float(fv):g}" if isinstance(fv, (int, float))
+                        and not isinstance(fv, bool) else tr("全局"))
                 tree.insert("", "end", iid=str(i),
                             values=(fd.get("key", ""),
                                     val if val else tr("（自动）"),
-                                    vis, ptxt))
+                                    vis, ptxt, ftxt))
 
         def rerender_if_editing():
             if getattr(self, "_layout_edit", False):
@@ -3407,8 +3432,20 @@ class PcfApp:
             i = int(item)
             return i if 0 <= i < len(_fields()) else None
 
-        def _ask_key_value(title, key="", value=""):
-            """键+值单窗编辑（模态，居中于父窗）；确定返 (键, 值)，取消返 None"""
+        def _apply_field_font(fd, raw):
+            """字号输入清洗：空/非法=删行级字号（跟随全局），3-20pt 存行"""
+            try:
+                fv = float(str(raw).strip())
+            except (TypeError, ValueError):
+                fv = None
+            if fv is not None and math.isfinite(fv) and 3.0 <= fv <= 20.0:
+                fd["font"] = fv
+            else:
+                fd.pop("font", None)
+
+        def _ask_key_value(title, key="", value="", font=""):
+            """键+值+字号单窗编辑（模态，居中于父窗）；确定返 (键, 值,
+            字号串)，取消返 None。字号留空=跟随图幅设置的属性全局字号"""
             win = ttkb.Toplevel(dlg)
             win.title(title)
             win.resizable(False, False)
@@ -3428,18 +3465,25 @@ class PcfApp:
             ev = ttkb.Entry(f, width=30)
             ev.grid(row=1, column=1, sticky=EW, pady=3, padx=(8, 0))
             ev.insert(0, value)
+            ttkb.Label(f, text=tr("字号(pt)")).grid(row=2, column=0,
+                                                    sticky=W, pady=3)
+            ef = ttkb.Entry(f, width=30)
+            ef.grid(row=2, column=1, sticky=EW, pady=3, padx=(8, 0))
+            ef.insert(0, font)
             ttkb.Label(f, text=tr("键名可下拉选常驻/默认键（可重复添加），"
                                   "或输入自定义键；值留空=自动取 PCF "
-                                  "同名字段或固定字段口径"),
+                                  "同名字段或固定字段口径；字号留空="
+                                  "跟随属性全局字号（每属性独立设置）"),
                        bootstyle=SECONDARY, wraplength=235,
                        justify=LEFT).grid(
-                row=2, column=0, columnspan=2, sticky=W, pady=(5, 0))
+                row=3, column=0, columnspan=2, sticky=W, pady=(5, 0))
             box = ttkb.Frame(f)
-            box.grid(row=3, column=0, columnspan=2, sticky=E, pady=(12, 0))
+            box.grid(row=4, column=0, columnspan=2, sticky=E, pady=(12, 0))
             result = {}
 
             def ok(_e=None):
-                result["kv"] = (ek.get().strip(), ev.get().strip())
+                result["kv"] = (ek.get().strip(), ev.get().strip(),
+                                ef.get().strip())
                 win.destroy()
 
             def cancel(_e=None):
@@ -3465,8 +3509,10 @@ class PcfApp:
             kv = _ask_key_value(tr("添加字段"))
             if kv is None or not kv[0]:
                 return
-            _fields().append({"key": kv[0], "value": kv[1],
-                              "visible": True, "pos": None})
+            row = {"key": kv[0], "value": kv[1], "visible": True,
+                   "pos": None}
+            _apply_field_font(row, kv[2])
+            _fields().append(row)
             reload_rows()
             rerender_if_editing()
 
@@ -3477,13 +3523,17 @@ class PcfApp:
             fd = _fields()[i]
             kv = _ask_key_value(
                 tr("修改字段"), key=str(fd.get("key") or ""),
-                value=str(fd.get("value") or ""))
+                value=str(fd.get("value") or ""),
+                font=(f"{float(fd['font']):g}"
+                      if isinstance(fd.get("font"), (int, float))
+                      and not isinstance(fd.get("font"), bool) else ""))
             if kv is None:
                 return
-            kx, vx = kv
+            kx, vx, fx = kv
             if kx:
                 fd["key"] = kx
                 fd["value"] = vx
+                _apply_field_font(fd, fx)
             else:
                 _fields().pop(i)     # 清空键 = 删除该字段
             reload_rows()
