@@ -2246,10 +2246,11 @@ class PcfApp:
         PCF 动态发现已废，定稿 2026-12-23：字段表=固定默认集，值渲染时
         按键匹配 PCF）：字段集空时种子——普通图框=七默认+四 SPEC、DXF
         图框幅面=四 SPEC（七个默认键名属程序图框，DXF 格子自带标签不
-        种子）；已有字段集的幅面一次性补齐缺失的四 SPEC（块上
-        `_spec_seeded` 标记防删后复活，存档清洗透传）。**不改动任何已有
-        行的显隐/值/pos——换图框不动字段表状态（用户定稿 2026-12-23，
-        显隐归用户自己管理）**。"""
+        种子）；**四 SPEC 默认不显示（visible=False，定稿 2026-12-23「四
+        个 SPEC 字段默认不显示」，表里勾选即开）**；已有字段集的幅面一次
+        性补齐缺失的四 SPEC（块上 `_spec_seeded` 标记防删后复活，存档清
+        洗透传）。**不改动任何已有行的显隐/值/pos——换图框不动字段表状
+        态（用户定稿 2026-12-23，显隐归用户自己管理）**。"""
         if not isinstance(draft, dict):
             return
         key = str(pk).lower() if pk else self._layout_scene_paper_key()
@@ -2257,12 +2258,13 @@ class PcfApp:
         fields = block.get("title_fields")
         # 已种子过且字段表被用户删空：保持空表不再复活默认行
         if not fields and not block.get("_spec_seeded"):
-            fields = [
-                {"key": k, "value": "", "visible": True, "pos": None}
-                for k in (self._SPEC_TITLE_FIELDS
-                          if block.get("frame_entities")
-                          else self._DEFAULT_TITLE_FIELDS
-                          + self._SPEC_TITLE_FIELDS)]
+            keys = (self._SPEC_TITLE_FIELDS if block.get("frame_entities")
+                    else self._DEFAULT_TITLE_FIELDS
+                    + self._SPEC_TITLE_FIELDS)
+            fields = [{"key": k, "value": "",
+                       "visible": k not in self._SPEC_TITLE_FIELDS,
+                       "pos": None}
+                      for k in keys]
             block["title_fields"] = fields
         if not block.get("_spec_seeded"):
             have = {str(f.get("key") or "").strip().upper()
@@ -2270,7 +2272,7 @@ class PcfApp:
             for k in self._SPEC_TITLE_FIELDS:
                 if k not in have:
                     fields.append({"key": k, "value": "",
-                                   "visible": True, "pos": None})
+                                   "visible": False, "pos": None})
             block["_spec_seeded"] = 1
 
     def _seed_title_fields_async(self, done=None, pk=None):
