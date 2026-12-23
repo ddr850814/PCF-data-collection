@@ -416,7 +416,11 @@ class PcfDocument:
         return [c for p in self.pipelines for c in p.real_components()]
 
     def materials_descriptions(self) -> dict[str, str]:
-        """Map ITEM-CODE (or MATERIAL-IDENTIFIER) -> DESCRIPTION."""
+        """Map ITEM-CODE (or MATERIAL-IDENTIFIER) -> DESCRIPTION.
+
+        同码多行 DESCRIPTION 按 Isogen 语义拼接（规范 p13：拼接使用），
+        而非覆盖丢失前几条（Pipe Support 一码挂多个图号即此形态）。
+        """
         out: dict[str, str] = {}
         current: str | None = None
         for raw in self.materials_lines:
@@ -430,5 +434,6 @@ class PcfDocument:
                 current = value
                 out.setdefault(current, "")
             elif key == "DESCRIPTION" and current is not None:
-                out[current] = value
+                prev = out[current]
+                out[current] = f"{prev}, {value}" if prev else value
         return out

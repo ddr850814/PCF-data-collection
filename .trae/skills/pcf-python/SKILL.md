@@ -88,6 +88,7 @@ PATH="$HOME/upx:$PATH" py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 - **挂点焊三态**（定稿 2026-12-18「按支管口一侧算」）：只看 BRANCH1 侧显式 WELD 记录——本图有=实心 dot；邻图有=空心描边环 r=0.7 w=0.2（无编号不进表）；全套没有=不画。双写两条当一个算（CENTRE 侧跳画、BRANCH1 画实心）；虚线示意焊已废
 - 阀柄独立 skey 归一 START=(0,0)，+X 旋到 SPINDLE-DIRECTION 投影、+Y 旋到轮盘平面内管轴投影
 - **FW 判定双键（定稿 2026-12-23「pcf 字段是 WELD-ATTRIBUTE3 把这个也加上」）**：`_weld_label(comp)` 查 **ITEM-DESCRIPTION 或 WELD-ATTRIBUTE3** 任一文本含 "field" → FW、否则 SW（显式 WELD 与 gap coupling 两分支同口径）——HQSH 语料现场焊信息写在 WELD-ATTRIBUTE3（"Field weld at job site, including offshore"）而 ITEM-DESCRIPTION 全空，单查旧键 11 道全漏成 SW；Weld.description 字段仍存 ITEM-DESCRIPTION 原值（CSV/邻居名不受影响）；FFW（detect_ffw 推导）与 spool 跨界改判 FW 逻辑不变
+- **BOLT 行三字段正源 + MATERIALS 多行拼接（定稿 2026-12-23「材料表 bolt 描述/nps/qty 全不对」）**：规范 p145 BOLT 必填 BOLT-ITEM-CODE/BOLT-QUANTITY、p329 BOLT-NOT-ON-MATERIAL-LIST 反证默认进 BOM——原版 pcf2iso（temp/pcf2iso 克隆）`_build_bom` L3252 也是 `qty+=1` 同病继承；`_bolt_fields` 链 BOLT-ITEM-CODE/BOLT-ITEM-DESCRIPTION 专用键→MATERIALS 段→规格兜底 `BOLTS M20 × 110`（`_bolt_dim` 按 UNITS-BOLT-DIA/LENGTH：MM 公制 M 前缀、INCH-SIXTEENTH /16）；NPS 列=BOLT-DIA（M20），qty=ΣBOLT-QUANTITY（8 只报 8 不是 1）；BOLT 行 key 用兜底后描述（同规格合行、不同规格分行），`_bom_row_key` 加 bolt_units 参数保气球 key 对齐；model.materials_descriptions 同码多行 DESCRIPTION 由覆盖改拼接（规范 p13 Isogen 语义，Pipe Support 三图号 `S135-P06-2-G, S047-D-01, S099-C1` 全保）——语料实测 PLBAA0085 描述/nps/qty 三字段全通
 
 ### 复合管系整体法兰端方块（FLSO 同款）
 - FP**（PIPE-FIXED）两端自画 + 垫片接点对侧只补手绘复合弯头/三通；方块高按比例孔径正比/NTS 固定 3.8，沿轴宽 0.18·h

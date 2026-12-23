@@ -1574,7 +1574,10 @@ def _measure_chain(doc: PcfDocument, comps: list[tuple[Component, str]],
             boxes.append((x0, y0, x1, y1))
         else:
             boxes.append(None)
-        bom_keys.append(_bom_row_key(comp, materials, pipe_codes))
+        bom_keys.append(_bom_row_key(
+            comp, materials, pipe_codes,
+            (doc.header_get("UNITS-BOLT-DIA") or "INCH",
+             doc.header_get("UNITS-BOLT-LENGTH") or "INCH")))
     sheet_info = SheetInfo(boxes=boxes, pts=pts_list, pipes=pipes,
                            pipe_axes=pipe_axes, bom_keys=bom_keys, pos=pos,
                            riders=frozenset(riders), leg_axes=leg_axes)

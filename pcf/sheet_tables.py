@@ -24,7 +24,7 @@ from .model import Component, PcfDocument
 from .skeys import (classify, is_annotation_symbol, is_weld_coupling,
                     looks_like_flange)
 from .units import (coord_to_inch_factor, format_bore, format_feet_inches,
-                    format_mm, is_metric_units)
+                    format_mm, format_nps, is_metric_units)
 from .welds import Weld
 
 if TYPE_CHECKING:
@@ -54,13 +54,61 @@ def _bom_key(comp: Component, cls: str | None = None) -> tuple:
             (comp.description or "").strip().lower())
 
 
+def _bolt_dim(value: str | None, units: str, *, metric_m: bool) -> str:
+    """BOLT-DIA/LENGTH 按各自 UNITS-BOLT-* 显示：MM 公制写法、英制分数英寸。"""
+    if not value:
+        return ""
+    try:
+        v = float(value)
+    except ValueError:
+        return value.strip()
+    u = units.upper()
+    if u == "MM":
+        return f"M{round(v)}" if metric_m else str(round(v))
+    inches = v / 16.0 if u == "INCH-SIXTEENTH" else v
+    return format_nps(inches)
+
+
+def _bolt_fields(comp: Component, materials: dict[str, str],
+                 units_dia: str, units_len: str) -> tuple[str, str, str]:
+    """BOLT 行的 (code, description, size)：专用键优先，规格兜底。
+
+    BOLT 的料号/描述在 BOLT-ITEM-CODE / BOLT-ITEM-DESCRIPTION 专用键（可回
+    查 MATERIALS 段），数量在 BOLT-QUANTITY（聚合处取）；都缺时用
+    BOLT-DIA × BOLT-LENGTH 拼描述，避免光秃秃一个 "BOLT"。size 返回直径
+    文本，进 NPS 列。
+    """
+    code = comp.get("BOLT-ITEM-CODE") or comp.item_code or ""
+    desc = comp.get("BOLT-ITEM-DESCRIPTION") or ""
+    if not desc and code:
+        desc = materials.get(code, "")
+    if not desc:
+        desc = comp.description or materials.get(comp.item_code or "", "")
+    dia = _bolt_dim(comp.get("BOLT-DIA"), units_dia, metric_m=True)
+    length = _bolt_dim(comp.get("BOLT-LENGTH"), units_len, metric_m=False)
+    size = f"{dia} × {length}" if dia and length else (dia or length)
+    if not desc:
+        desc = f"BOLTS {size}" if size else comp.type
+    return code, desc, dia
+
+
+def _bolt_bom_key(comp: Component, materials: dict[str, str],
+                  units_dia: str, units_len: str) -> tuple:
+    """BOLT 行聚合 key：同规格合行、不同规格分行（描述兜底含规格）。"""
+    code, desc, _ = _bolt_fields(comp, materials, units_dia, units_len)
+    return ("BOLT", code or "?", desc.strip().lower())
+
+
 def _bom_row_key(comp: Component, materials: dict[str, str],
-                 pipe_codes: set[str] | None = None) -> tuple | None:
+                 pipe_codes: set[str] | None = None,
+                 bolt_units: tuple[str, str] | None = None) -> tuple | None:
     """该组件是否进 BOM；进则返回行 key，不进返回 None。
 
     与 _build_bom 同一过滤（单一来源），分页装箱也用它估每页行数。
     pipe_codes：本文档作管道计的 ITEM-CODE 集——弯制整管的弯段记录
     （ELBOW 类、料号属管材）按 PIPE 重分类并入管材行。
+    bolt_units：(UNITS-BOLT-DIA, UNITS-BOLT-LENGTH)——BOLT 行 key 的
+    规格兜底与 _build_bom 同源，气球 key 才能对上。
     """
     cls = _bom_class(comp)
     if cls in ("CONNECTION", "MESSAGE", "GAP"):
@@ -82,6 +130,8 @@ def _bom_row_key(comp: Component, materials: dict[str, str],
         return None  # a slope arrow is a drawing mark, not material
     if cls == "ELBOW" and pipe_codes and comp.item_code in pipe_codes:
         cls = "PIPE"  # 弯制整管的弯段：并入同料号管材行，不单列弯头
+    if cls == "BOLT":
+        return _bolt_bom_key(comp, materials, *(bolt_units or ("INCH", "INCH")))
     return _bom_key(comp, cls)
 
 
@@ -94,6 +144,8 @@ def _build_bom(doc: PcfDocument, comps: list[tuple[Component, str]]) -> dict:
     """
     inch_factor = coord_to_inch_factor(doc.units_coords)
     materials = doc.materials_descriptions()
+    bolt_units = (doc.header_get("UNITS-BOLT-DIA") or "INCH",
+                  doc.header_get("UNITS-BOLT-LENGTH") or "INCH")
     # 弯制整管：弯段记录（ELBOW 类）的料号与直管相同 → 并入管材行
     pipe_codes = {c.item_code for c, _ in comps
                   if c.item_code and _bom_class(c) == "PIPE"}
@@ -104,25 +156,37 @@ def _build_bom(doc: PcfDocument, comps: list[tuple[Component, str]]) -> dict:
         merged_bend = cls == "ELBOW" and comp.item_code in pipe_codes
         if merged_bend:
             cls = "PIPE"
-        if _bom_row_key(comp, materials, pipe_codes) is None:
+        if _bom_row_key(comp, materials, pipe_codes, bolt_units) is None:
             continue
-        key = _bom_key(comp, cls)
+        bolt_qty = 1
+        if cls == "BOLT":
+            # 一条 BOLT 记录 = 一副法兰面的全部螺栓：数量按 BOLT-QUANTITY
+            code, description, nps = _bolt_fields(comp, materials, *bolt_units)
+            key = _bolt_bom_key(comp, materials, *bolt_units)
+            try:
+                bolt_qty = int(float(comp.get("BOLT-QUANTITY") or 1))
+            except ValueError:
+                bolt_qty = 1
+        else:
+            key = _bom_key(comp, cls)
         row = rows.get(key)
         if row is None:
-            bore = comp.bore
-            nps = format_bore(bore, doc.units_bore) if bore else ""
-            description = comp.description or materials.get(comp.item_code or "", "") \
-                or comp.type
+            if cls != "BOLT":
+                bore = comp.bore
+                nps = format_bore(bore, doc.units_bore) if bore else ""
+                code = comp.item_code or ""
+                description = comp.description or materials.get(comp.item_code or "", "") \
+                    or comp.type
             row = rows[key] = {
                 # 气球/BOM 项号固定用行顺序号（Isogen 惯例），料号存入 code 列
-                "order": order, "item": str(order + 1), "code": comp.item_code or "",
+                "order": order, "item": str(order + 1), "code": code,
                 "description": description, "nps": nps, "class": cls,
                 "qty": 0, "length_in": 0.0, "weight": 0.0,
                 "_callout_ids": set(), "_ucis": set(),
             }
             order += 1
         if not merged_bend:
-            row["qty"] += 1  # 弯段是整管的弧段不是独立件：不增数量
+            row["qty"] += bolt_qty  # 弯段是整管的弧段不是独立件：不增数量
         row["_callout_ids"].add(idx)
         if comp.uci:
             row["_ucis"].add(comp.uci)
