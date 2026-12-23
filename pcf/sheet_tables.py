@@ -469,16 +469,16 @@ def _draw_bom_panel(canvas: _Canvas, bom_rows: dict, cut_pieces: list[CutPiece],
 
     font_pt（图幅设置可调，默认 5.5）：正文/表头/行高/行距按
     font_pt/_BOM_FONT_PT 等比缩放，分片与容量同步重算（改字号影响翻页）。
-    bom_title_pt/cut_title_pt（三档独立拆分）：标题独立字号，0=按正文
-    比例（BILL OF MATERIALS 7.5×scale、WELDS 脚注 6.0×scale 同随
-    BOM 标题档；CUT LIST 7.0×scale 随 CUT 标题档）——标题字号不参与
-    行高分页（几何按正文档）。
+    bom_title_pt/cut_title_pt（三档独立拆分，同正文档设计）：标题独立
+    字号，0=各自默认（BOM 标题 7.5、CUT 标题 7.0 固定，WELDS 脚注
+    6.0×(BOM标题/7.5) 同随 BOM 标题档）——不随正文档缩放；标题字号
+    不参与行高分页（几何按正文档）。
     """
     bom_truncated = False
     cut_truncated = False
     scale = font_pt / _BOM_FONT_PT
-    bom_title_sz = bom_title_pt if bom_title_pt > 0 else 7.5 * scale
-    cut_title_sz = cut_title_pt if cut_title_pt > 0 else 7.0 * scale
+    bom_title_sz = bom_title_pt if bom_title_pt > 0 else 7.5
+    cut_title_sz = cut_title_pt if cut_title_pt > 0 else 7.0
     row_mm = _BOM_ROW_MM * scale
     base = row_mm - 0.4              # 行内基线：默认 5.5pt→3.0mm 行高时 2.6
     pdf = canvas.pdf

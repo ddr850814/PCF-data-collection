@@ -203,10 +203,10 @@ class RenderOptions:
     # 标题栏属性值字号 pt（图幅设置，默认 8.0）：键名与行距按原 6.5:8
     # 比例同步缩放
     title_font_pt: float = 8.0
-    # 材料表标题独立档（三档拆分，图幅设置）：None=按正文比例
-    # （BILL OF MATERIALS 7.5×scale、WELDS 脚注 6.0×scale 同档）
+    # 材料表标题独立档（三档拆分，图幅设置）：None=固定默认 7.5
+    # （WELDS 脚注 6.0×(BOM标题/7.5) 同档），不随正文档缩放
     bom_title_font_pt: float | None = None
-    # 切管表标题独立档：None=按正文比例（CUT LIST 7.0×scale）
+    # 切管表标题独立档：None=固定默认 7.0
     cut_title_font_pt: float | None = None
 
 

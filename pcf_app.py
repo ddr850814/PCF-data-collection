@@ -3312,7 +3312,7 @@ class PcfApp:
                 block().pop("bom_cut_divider", None)
 
         # 字体大小（pt，按幅面）：材料表行高/翻页随字号等比缩放；标题两
-        # 档独立（三档拆分），留空=按材料表正文比例
+        # 档独立（三档拆分，同正文档设计：预填各自默认、存什么是什么）
         f = row(gmain, expand=True)
         ttkb.Label(f, text=tr("字体大小:"), width=10, anchor=W,
                    bootstyle=PRIMARY).pack(side=LEFT)
@@ -3336,7 +3336,7 @@ class PcfApp:
         # 组底脚注：两行内提示合并（不占内容行宽度，左栏随之收窄）
         ttkb.Label(gmain, text=tr("分割线=距面板顶 mm（留空自动）；"
                                  "材料表改字号会重算翻页；"
-                                 "BOM/CUT 标题留空=随材料表比例"),
+                                 "BOM/CUT 标题不随材料表缩放"),
                    bootstyle=SECONDARY, wraplength=300,
                    justify=LEFT).pack(fill=X, pady=(2, 0))
 
@@ -3347,11 +3347,11 @@ class PcfApp:
                              if isinstance(bf, (int, float)) else "5.5")
             title_font_var.set(f"{float(tf):g}"
                                if isinstance(tf, (int, float)) else "8.0")
-            for var, key in ((bom_title_var, "bom_title_font"),
-                             (cut_title_var, "cut_title_font")):
+            for var, key, dv in ((bom_title_var, "bom_title_font", 7.5),
+                                 (cut_title_var, "cut_title_font", 7.0)):
                 v = b.get(key)
                 var.set(f"{float(v):g}" if isinstance(v, (int, float))
-                        and not isinstance(v, bool) else "")
+                        and not isinstance(v, bool) else f"{dv:g}")
 
         def save_fonts():
             d = self._layout_draft
