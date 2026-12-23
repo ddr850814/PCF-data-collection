@@ -3344,16 +3344,6 @@ class PcfApp:
                 else:
                     block().pop("bom_panel", None)
 
-        def reset_rect():
-            block().pop("bom_panel", None)
-            load_fields()
-            if getattr(self, "_layout_edit", False):
-                self._rerender_layout_scene()
-
-        ttkb.Button(f, text=tr("恢复默认"),
-                    bootstyle=(SECONDARY, OUTLINE),
-                    command=reset_rect).pack(side=LEFT, padx=(8, 0))
-
         # 分割线（按幅面）；提示文案统一放组底脚注（左栏行内不再拉宽）
         f = row(gmain, expand=True)
         ttkb.Label(f, text=tr("分割线:"), width=10, anchor=W,
