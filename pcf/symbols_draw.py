@@ -903,22 +903,12 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
     Collector lists (instrument/bore tags, gasket tasks) defer those marks
     to the late-placement passes in the main render loop.
     """
-    # 空 skey（数据驱动，见 _skey_draws_nothing）：查到空符号=有意不画，
-    # 与"查不到符号回退手绘"分流。连接点仍留在模型：布局走链/连通/幻影/
-    # 尺寸锚照常。
-    if comp.skey and _skey_draws_nothing(comp.skey):
+    # 挂点类元件（空符号 SKEY 或类型串 TEE-SET-ON，见 _stub_anchor_component）：
+    # = 有意整件不画，与"查不到符号回退手绘"分流。连接点仍留在模型：布局
+    # 走链/连通/幻影/尺寸锚照常。
+    if _stub_anchor_component(comp):
         return None
     cls = classify(comp.type, comp.skey)
-    # SKEY 前缀优先（定稿 2026-12-23）：EL* 恒按弯头画、TE* 恒按三通画，
-    # 前缀不匹配再按 COMPONENT-TYPE 分类——支管台类（TEE-SET-ON/TEE-STUB）
-    # 带 TE 前缀 SKEY（如 TEBW 对焊三通）按三通画三线而非支管台鼓形。
-    # 只覆盖画法调度不改 classify：BOM/焊接/连通/避让等语义链仍按
-    # COMPONENT-TYPE（TEE-SET-ON 的材料与焊缝归类不受画法影响）。
-    sk_prefix = (comp.skey or "").strip().upper()[:2]
-    if sk_prefix == "EL":
-        cls = "ELBOW"
-    elif sk_prefix == "TE":
-        cls = "TEE"
     # 宽度体系按出图模式分开：按比例=孔径正比宽度 2·_bore_half_w(D)，法兰
     # 杠与法兰端口的阀/方块再乘 B16.5 突面比例 _flange_face_ratio(D)（1/2"
     # ≈1.64→24"≈1.14），整组同宽读作一个法兰连接；不按比例（示意）退回
@@ -2233,6 +2223,20 @@ def _skey_draws_nothing(skey: str | None) -> bool:
 
 
 _EMPTY_SKEY_CACHE: dict[str, bool] = {}
+
+
+def _stub_anchor_component(comp) -> bool:
+    """挂点类元件（整件不画、BRANCH1 吸附主管、挂点焊三态、不建示意腿）。
+
+    两路判定：①空符号 SKEY（TESO 等，数据驱动见 _skey_draws_nothing，
+    Isogen NULL 惯例）；②类型串 TEE-SET-ON（用户定稿 2026-12-23「按类型
+    来」：S3D 对 set-on 常写 TEBW 等普通三通 SKEY，TEBW 符号跟着画三通
+    体也是错——set-on 无标准形体，图面由主管+支管+挂点焊表达；以后看
+    情况可再扩 CROSS-SET-ON 等同族）。"""
+    if comp.skey and _skey_draws_nothing(comp.skey):
+        return True
+    t = (comp.type or "").upper().replace("_", "-")
+    return t.startswith("TEE-SET-ON")
 
 
 # ----------------------------- 坡度标注 -----------------------------

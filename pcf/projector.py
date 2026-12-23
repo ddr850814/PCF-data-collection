@@ -663,7 +663,7 @@ def _apply_view_skew(projector: "Projector",
     # 与竖直族独立：主轴方向须落在 30°/150° 轴线上；支腿投影须与主轴
     # 共线；3D 真直通（方向平行）不掰。
     _AXIS_DIRS = ((_COS30, 0.5), (_COS30, -0.5))
-    from .symbols_draw import _skey_draws_nothing
+    from .symbols_draw import _stub_anchor_component
     tol = geometry.model_tolerance(doc) if doc is not None else 1.0
 
     def _olet_host_axis(centre: Vec3) -> tuple[Vec3, Vec3] | None:
@@ -695,7 +695,7 @@ def _apply_view_skew(projector: "Projector",
     for comp, _ref in comps:
         cls = classify(comp.type, comp.skey)
         eps = [p.xyz for p in comp.end_points]
-        if _skey_draws_nothing(comp.skey):
+        if _stub_anchor_component(comp):
             continue
         if cls == "OLET":
             # 支管台：CENTRE（母管上）→ 各 BRANCH（支腿端）与三通支腿同规则
@@ -1120,9 +1120,9 @@ def _straight_runs(comps: list[tuple[Component, str]]) -> list[tuple[Vec3, Vec3]
         if cls == "OLET":
             # 支管台：母管上 CENTRE → 各支腿端 BRANCH 是可叠画的支腿轴线
             # （兜底同 OLET 手绘分支：无 CENTRE 取 eps[0]，无 BRANCH 取 eps[1]）。
-            # 空符号挂点（TESO）不画，不纳入。
-            from .symbols_draw import _skey_draws_nothing
-            if _skey_draws_nothing(comp.skey):
+            # 挂点类（TESO 空符号 / TEE-SET-ON 类型）不画，不纳入。
+            from .symbols_draw import _stub_anchor_component
+            if _stub_anchor_component(comp):
                 continue
             centre = corner if corner is not None else (eps[0] if eps else None)
             branch_pts = _branch_leg_points(comp, eps)

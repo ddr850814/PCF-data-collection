@@ -74,7 +74,7 @@ from .symbols_draw import (Callout, _CALLOUT_CLEARANCE_MM, _FLANGE_BANDS,
                            _fitting_symbol_targets, _flange_faces,
                            _olet_branch_connected,
                            _olet_header_points, _reducer_runs,
-                           _skey_draws_nothing, _symbol_face_offsets)
+                           _stub_anchor_component, _symbol_face_offsets)
 from .projector import (Projector, _apply_view_skew, _build_nts_warp,
                         _draws_flat_run_vertically, _NTS_ITERATIONS,
                         _NTS_TINY_INCHES, _orient_plan, _skew_rigid_spans,
@@ -1523,11 +1523,11 @@ def _measure_chain(doc: PcfDocument, comps: list[tuple[Component, str]],
         # ② 任意元件的 BRANCH1/2、第 3 个起 END-POINT、无两端点时的
         #    PORT-POINT 星形支腿（旧白名单外的阀/仪表/MISC/MULTIPORT 也纳入）；
         # ③ OLET 无 CENTRE 时兜底 eps[0]→支腿、无 BRANCH 兜底 eps[1]；
-        # 空符号（TESO）不画，不建腿。
+        # 空符号（TESO）与 TEE-SET-ON 类型不画，不建腿。
         legs: list[tuple[Vec3, Vec3]] = []
         eps_xyz = [p.xyz for p in eps]
         centre3 = comp.centre_points[0].xyz if comp.centre_points else None
-        if not _skey_draws_nothing(comp.skey):
+        if not _stub_anchor_component(comp):
             body_legs = (cls in ("ELBOW", "TEE", "CROSS", "OLET")
                          or (len(eps) >= 2
                              and _centre_off_line(comp) > 1.0
@@ -2363,7 +2363,7 @@ def _render_document(
                 and geometry.dist(w_ends[0], w_ends[1]) > _WELD_GAP_BREAK_MM):
             stub_break_pts.extend(w_ends)
     for comp, _ref in comps:
-        if not comp.skey or not _skey_draws_nothing(comp.skey):
+        if not _stub_anchor_component(comp):
             continue
         if not comp.centre_points or not comp.branch1_points:
             continue
