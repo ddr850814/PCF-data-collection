@@ -243,6 +243,7 @@ class PcfApp:
         self.current_columns = []
         self.current_rows = []
         self._exporting = False
+        self._render_busy = False       # 批量出图任务（轴测图/合并）进行中
         self._gen = 0                 # 扫描代际：旧扫描/旧渲染回调不得写新清单
         self._rows_version = 0        # 清单版本：编码重读回调不得写进新清单
         self._ref_req = 0             # 编码重读请求序号：只接受最后一次结果
@@ -528,10 +529,14 @@ class PcfApp:
 
         list_btns = ttkb.Frame(list_frame)
         list_btns.pack(fill=X, pady=(0, 3))
-        ttkb.Button(list_btns, text=tr("全选"), command=lambda: self._select_all(True),
-                    bootstyle=(INFO, OUTLINE), width=6).pack(side=LEFT, padx=2)
-        ttkb.Button(list_btns, text=tr("清空"), command=lambda: self._select_all(False),
-                    bootstyle=(SECONDARY, OUTLINE), width=6).pack(side=LEFT, padx=2)
+        self._btn_select_all = ttkb.Button(list_btns, text=tr("全选"),
+                                           command=lambda: self._select_all(True),
+                                           bootstyle=(INFO, OUTLINE), width=6)
+        self._btn_select_all.pack(side=LEFT, padx=2)
+        self._btn_clear = ttkb.Button(list_btns, text=tr("清空"),
+                                      command=lambda: self._select_all(False),
+                                      bootstyle=(SECONDARY, OUTLINE), width=6)
+        self._btn_clear.pack(side=LEFT, padx=2)
         ttkb.Label(list_btns, text=tr("筛选:"), bootstyle=SECONDARY).pack(side=LEFT, padx=(8, 2))
         ttkb.Entry(list_btns, textvariable=self._filter_var, width=12).pack(side=LEFT)
         ttkb.Label(list_btns, text=tr("（双击开 PDF）"), bootstyle=SECONDARY).pack(side=LEFT, padx=6)
@@ -611,8 +616,11 @@ class PcfApp:
                                   command=lambda: self._switch_lang("en"))
         menubar.add_cascade(label=tr("语言"), menu=lang_menu)
         # 「图框」菜单：材料表/切管表/标题栏字段/DXF 图框按幅面分套设置
-        # （图幅设置弹窗 + 预览拖拽编辑），及一键恢复默认布局
-        frame_menu = tk.Menu(menubar, tearoff=0)
+        # （图幅设置弹窗 + 预览拖拽编辑），及一键恢复默认布局（无自定义
+        # 布局时展开前灰化，同文件菜单 postcommand 模式）
+        frame_menu = tk.Menu(menubar, tearoff=0,
+                             postcommand=self._sync_frame_menu)
+        self._frame_menu = frame_menu
         frame_menu.add_command(label=tr("图幅设置..."),
                                command=self._open_paper_settings)
         frame_menu.add_command(label=tr("重置图框布局"),
@@ -622,6 +630,31 @@ class PcfApp:
         help_menu.add_command(label=tr("关于 PCF 收集器"), command=self._show_about)
         menubar.add_cascade(label=tr("帮助"), menu=help_menu)
         self.root.config(menu=menubar)
+        self._update_action_states()      # 初始无清单：可操作项先灰掉
+
+    def _update_action_states(self):
+        """操作按钮按前置条件集中灰掉：任务进行中/无清单/无勾选时点不开
+        的操作直接置灰（替代点开后弹提示框，状态前置可见）。行数与勾选
+        变化经 _redraw_list、扫描/出图任务起止时都刷新到此处。"""
+        busy = self._scanning or self._exporting or self._render_busy
+        has_rows = bool(self.pipeline_rows)
+        n_checked = sum(1 for r in self.pipeline_rows if r["checked"])
+        on, off = ["!disabled"], ["disabled"]
+        # 生成轴测图：需勾选且无任务；合并出图：至少勾 2 条；导出表格：
+        # 需清单且无任务（导出范围可选全部，无勾选也可用）
+        self.btn_render.state(on if n_checked >= 1 and not busy else off)
+        self.btn_merge.state(on if n_checked >= 2 and not busy else off)
+        self.btn_export.state(on if has_rows and not busy else off)
+        # 全选/清空只看有没有行（扫描中勾选无害，行在完成时整体替换）
+        for b in (self._btn_select_all, self._btn_clear):
+            b.state(on if has_rows else off)
+
+    def _sync_frame_menu(self):
+        """「图框」菜单展开前刷新：无自定义布局时灰掉重置项"""
+        self._frame_menu.entryconfigure(
+            tr("重置图框布局"),
+            state="normal" if self.render_settings.get("layout")
+            else "disabled")
 
     # ==================== 跨线程 UI 泵 ====================
 
@@ -667,8 +700,7 @@ class PcfApp:
         gen = self._gen
         self._scanning = True
         self.btn_new.config(state=tk.DISABLED)
-        self.btn_render.state(["disabled"])
-        self.btn_merge.state(["disabled"])
+        self._update_action_states()      # 扫描中：出图/合并/导出全灰
         self.status_var.set(tr("正在扫描 PCF 文件..."))
         thread = threading.Thread(target=self._scan_pcf_folder,
                                   args=(folder, gen, encoding), daemon=True)
@@ -756,8 +788,6 @@ class PcfApp:
                     return
                 self._scanning = False
                 self.btn_new.config(state=tk.NORMAL)
-                self.btn_render.state(["!disabled"])
-                self.btn_merge.state(["!disabled"])
                 self._rows_version += 1
                 self._settings["last_folder"] = folder
                 self._persist_settings()
@@ -792,8 +822,7 @@ class PcfApp:
                     return
                 self._scanning = False
                 self.btn_new.config(state=tk.NORMAL)
-                self.btn_render.state(["!disabled"])
-                self.btn_merge.state(["!disabled"])
+                self._update_action_states()   # 失败路径不重画清单，手动刷
                 self.status_var.set(tr("打开文件夹失败"))
                 messagebox.showerror(tr("打开PCF文件夹失败"), err[-1500:])
             self._post(fail)
@@ -852,6 +881,8 @@ class PcfApp:
                 self.pipe_tree.item(iid, tags=("stale",))
         self.pipe_tree.tag_configure("missing", foreground="#c0392b")
         self.pipe_tree.tag_configure("stale", foreground="#b9770e")
+        # 行数/勾选变化的总漏斗：顺带刷新操作按钮灰化状态
+        self._update_action_states()
 
     def _sort_by(self, col):
         cur = self._sort_key
@@ -3908,9 +3939,9 @@ class PcfApp:
             messagebox.showinfo(tr("生成轴测图"), tr("已有渲染任务进行中，请等待完成"),
                                 parent=self.root)
             return
-        self.btn_render.state(["disabled"])
-        self.btn_merge.state(["disabled"])
+        self._render_busy = True
         self.btn_new.state(["disabled"])
+        self._update_action_states()    # 出图中：生成/合并/导出互斥灰掉
         self.status_var.set(tr("正在生成轴测图（来源: {folder}）...").format(folder=folder))
         self._set_batch_progress(0, cancellable=True)
         cancel_event = threading.Event()
@@ -3949,9 +3980,10 @@ class PcfApp:
 
     def _batch_buttons_done(self):
         """Re-enable batch buttons and clear the progress bar/cancel state."""
-        self.btn_render.state(["!disabled"])
-        self.btn_merge.state(["!disabled"])
+        self._render_busy = False
         self.btn_new.state(["!disabled"])
+        # 生成/合并按勾选与任务状态集中恢复（无勾选则保持灰）
+        self._update_action_states()
         self.btn_cancel.state(["!disabled"])
         self._cancel_event = None
         self._set_batch_progress(None)
@@ -4077,9 +4109,9 @@ class PcfApp:
             return
         s = self.render_settings
         folder = checked[0].get("folder") or os.path.dirname(checked[0]["path"])
-        self.btn_merge.state(["disabled"])
-        self.btn_render.state(["disabled"])
+        self._render_busy = True
         self.btn_new.state(["disabled"])
+        self._update_action_states()    # 合并中：生成/合并/导出互斥灰掉
         self.status_var.set(tr("正在合并出图（{n} 张）...").format(n=len(entries)))
         self._set_batch_progress(0, cancellable=False)
         # 焊点覆盖快照：合并渲染期间用户改号不影响本次编号
@@ -4258,6 +4290,7 @@ class PcfApp:
         encoding = self._encoding_value()
         self._exporting = True
         self.btn_new.state(["disabled"])
+        self._update_action_states()      # 导出中：出图/合并/导出互斥灰掉
         self._set_batch_progress(0, cancellable=False)
         threading.Thread(target=self._export_worker,
                          args=(rows, output_path, encoding), daemon=True).start()
@@ -4353,6 +4386,7 @@ class PcfApp:
             def done():
                 self._exporting = False
                 self.btn_new.state(["!disabled"])
+                self._update_action_states()
                 self._set_batch_progress(None)
                 self.status_var.set(tr("导出完成：{path}").format(path=output_path))
                 if messagebox.askyesno(
@@ -4367,6 +4401,7 @@ class PcfApp:
             def fail():
                 self._exporting = False
                 self.btn_new.state(["!disabled"])
+                self._update_action_states()
                 self._set_batch_progress(None)
                 self.status_var.set(tr("导出失败"))
                 messagebox.showerror(tr("错误"), err[-1500:], parent=self.root)
