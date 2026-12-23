@@ -1395,7 +1395,6 @@ def _largest_free_rect(inner: tuple, blockers: list[tuple]) -> tuple:
     return best
 
 
-_PROP_SKIP_KEYS = {"HIGHEST-WELD-NUMBER"}
 _PROP_SKIP_VALUES = {"", "UNDEFINED", "NONE", "-"}
 
 

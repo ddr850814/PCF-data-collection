@@ -875,25 +875,20 @@ def render_merged_pdf(entries, out_dir, north_axis=None, quadrant=None,
     # 按系统图格式落盘（用户 2026-12-20）：头段声明 SYSTEM-ISOMETRIC-
     # REFERENCE <合并图名>——产物再载入预览/出图自动走合并样式（A1/减法/
     # 配色/直通），GUI 清单标「[系统图]」。源文件若自带声明（系统图参与
-    # 合并）先剔除避免双写，统一换成合并图名。头段末两行按系统图样本
-    # （test.pcf/CWR.pcf）排：SYSTEM-ISOMETRIC-REFERENCE → 缩进
-    # HIGHEST-WELD-NUMBER → PIPELINE-REFERENCE，HIGHEST 与首条
-    # PIPELINE-REFERENCE 分开各占一行（源无 HIGHEST 行时补默认 1 1024）；
-    # write_document 按 header_lines 原样回写
+    # 合并）先剔除避免双写，统一换成合并图名。HIGHEST-WELD-NUMBER 统一
+    # 剔除不写（用户 2026-12-23「合并输出 pcf 时会加 去掉」）：S3D 占位
+    # 噪音——1024=2^10 导出器硬编码默认，焊点未跑编号工具时与 REPEAT 哨
+    # 兵 0 成对出现，字段无真实语义；write_document 按 header_lines 原样回写
     merged_doc = merge_result.document
-    highest_line = None
     header: list[str] = []
     for ln in merged_doc.header_lines:
         head = ln.strip().upper()
         if head.startswith("SYSTEM-ISOMETRIC-REFERENCE"):
             continue
         if head.startswith("HIGHEST-WELD-NUMBER"):
-            if highest_line is None:
-                highest_line = ln
             continue
         header.append(ln)
     header.append(f"SYSTEM-ISOMETRIC-REFERENCE {stem}")
-    header.append(highest_line or "    HIGHEST-WELD-NUMBER    1    1024")
     merged_doc.header_lines = header
     save(merged_doc, pcf_path)
     return {
