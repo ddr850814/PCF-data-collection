@@ -295,6 +295,10 @@ class PcfApp:
             data["render_settings"] = dict(self.render_settings)
         if getattr(self, "enc_var", None):
             data["excel_encoding"] = self._encoding_value()
+        try:
+            data["main_sash"] = int(self._main_paned.sashpos(0))
+        except (tk.TclError, AttributeError, ValueError):
+            pass
         _save_settings(data)
 
     def _build_ui(self):
@@ -386,7 +390,13 @@ class PcfApp:
         def _set_initial_sash():
             self.root.update_idletasks()
             if main_paned.winfo_width() > 1:
-                main_paned.sashpos(0, 600)
+                # 上次关窗时的分割条位置（越界/缺失回退 600）
+                pos = self._settings.get("main_sash")
+                w = main_paned.winfo_width()
+                if not (isinstance(pos, int) and not isinstance(pos, bool)
+                        and 100 <= pos <= w - 100):
+                    pos = 600
+                main_paned.sashpos(0, pos)
         self.root.after(50, _set_initial_sash)
 
         # 按钮行
