@@ -350,7 +350,7 @@ class _Parser:
                 aci = int(groups.get(62))
             except (TypeError, ValueError):
                 aci = 256
-            if aci in (0, 256):
+            if aci == 256:
                 v = self.layer_rgb.get(groups.get(8, ""), -1)
         if 0 <= v <= 0xFFFFFF:
             return ((v >> 16) & 255, (v >> 8) & 255, v & 255)

@@ -2256,7 +2256,8 @@ class PcfApp:
         key = str(pk).lower() if pk else self._layout_scene_paper_key()
         block = draft.setdefault("papers", {}).setdefault(key, {})
         fields = block.get("title_fields")
-        if not fields:
+        # 已种子过且字段表被用户删空：保持空表不再复活默认行
+        if not fields and not block.get("_spec_seeded"):
             fields = [
                 {"key": k, "value": "", "visible": True, "pos": None}
                 for k in (self._SPEC_TITLE_FIELDS
