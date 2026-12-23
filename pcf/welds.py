@@ -181,6 +181,20 @@ def component_spools(
         comps, values, geometry.model_tolerance(doc), graph=graph)
 
 
+def _highest_weld_number(doc: PcfDocument) -> int:
+    """管线头 HIGHEST-WELD-NUMBER（格式 `M N`，N=上一轮出图最大焊号）
+    的最大值；多管线各带一份取最大，保证不与任何历史撞号。都没写返回
+    0，自动号维持从 1 起（现状行为）。"""
+    best = 0
+    for pipeline in doc.pipelines:
+        raw = pipeline.get("HIGHEST-WELD-NUMBER") or ""
+        try:
+            best = max(best, int(float(raw.split()[-1])))
+        except (ValueError, IndexError, AttributeError):
+            continue
+    return best
+
+
 def derive_welds(
     doc: PcfDocument, *, detect_ffw: bool = False, spool_key: str | None = None
 ) -> list[Weld]:
@@ -227,6 +241,7 @@ def derive_welds(
                 joint = "BW"
             raw.append(((idx, 0), dict(
                 label=_weld_label(comp), joint=joint, source="explicit",
+                repeat=comp.get("REPEAT-WELD-IDENTIFIER"),
                 x=pos[0], y=pos[1], z=pos[2], bore=bore,
                 gap=gap if gap and gap > 1e-9 else None,
                 pipeline=pipeline_of[idx], description=comp.description, uci=comp.uci,
@@ -250,6 +265,7 @@ def derive_welds(
                 joint = carried if carried in WELD_JOINT_TYPES else "BW"
             raw.append(((idx, 0), dict(
                 label=_weld_label(comp), joint=joint, source="coupling",
+                repeat=comp.get("REPEAT-WELD-IDENTIFIER"),
                 x=pos[0], y=pos[1], z=pos[2], bore=eps[0].bore,
                 gap=gap if gap > 1e-9 else None,
                 pipeline=pipeline_of[idx], description=comp.description, uci=comp.uci,
@@ -305,7 +321,23 @@ def derive_welds(
                         )))
 
     raw.sort(key=lambda item: item[0])
-    welds = [Weld(number=n, **kw) for n, (_, kw) in enumerate(raw, start=1)]
+    # 编号续接（规范 p29/p104）：焊点 REPEAT-WELD-IDENTIFIER 显式沿用历
+    # 史号（允许重复，不占自动号序列）；自动号起点 = 管线头
+    # HIGHEST-WELD-NUMBER 的 N + 1（都没写维持 1..N）。人工 JSON 覆盖在
+    # 渲染端 apply_number_overrides，优先级最高。
+    auto = _highest_weld_number(doc)
+    welds: list[Weld] = []
+    for _, kw in raw:
+        repeat = kw.pop("repeat", None)
+        try:
+            explicit = int(float(repeat)) if repeat else None
+        except ValueError:
+            explicit = None
+        if explicit is not None and explicit > 0:  # 0/负数=导出器"无沿用"哨兵
+            welds.append(Weld(number=explicit, **kw))
+        else:
+            auto += 1
+            welds.append(Weld(number=auto, **kw))
 
     if spool_key:
         spool_of = component_spools(doc, spool_key, graph=graph)
