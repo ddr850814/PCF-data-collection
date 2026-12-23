@@ -420,22 +420,26 @@ class PcfApp:
 
         # NTS 多页翻页栏（同源改造后预览与 PDF 同分页；常驻于导出表格右
         # 侧——固定占位不进预览区，显隐/翻页不再挤压预览画布高度，用户
-        # 定稿 2026-12-19；单页/无场景禁用置空）
+        # 定稿 2026-12-19；单页/无场景禁用置空）——细箭头+窄页码胶囊，
+        # 淡色次样式不抢操作按钮视觉
         self._page_nav_var = tk.StringVar()
         self._page_nav = ttkb.Frame(btn_frame)
-        self._page_nav.pack(side=LEFT, padx=4)
+        self._page_nav.pack(side=LEFT, padx=(8, 2))
         self._page_prev_btn = ttkb.Button(
-            self._page_nav, text="◀", width=3, bootstyle=SECONDARY,
+            self._page_nav, text="‹", width=2,
+            bootstyle=(SECONDARY, OUTLINE),
             command=lambda: self._set_preview_page(
                 getattr(self, "_preview_page", 0) - 1))
-        self._page_prev_btn.pack(side=LEFT)
+        self._page_prev_btn.pack(side=LEFT, padx=(0, 1))
         ttkb.Label(self._page_nav, textvariable=self._page_nav_var,
-                   width=10, anchor="center").pack(side=LEFT, padx=6)
+                   width=7, anchor="center",
+                   bootstyle=SECONDARY).pack(side=LEFT, padx=2)
         self._page_next_btn = ttkb.Button(
-            self._page_nav, text="▶", width=3, bootstyle=SECONDARY,
+            self._page_nav, text="›", width=2,
+            bootstyle=(SECONDARY, OUTLINE),
             command=lambda: self._set_preview_page(
                 getattr(self, "_preview_page", 0) + 1))
-        self._page_next_btn.pack(side=LEFT)
+        self._page_next_btn.pack(side=LEFT, padx=(1, 0))
 
         # 绘图面板：PCF -> 轴测图 PDF（基于 pcf2iso）
         render_frame = ttkb.Labelframe(right_frame, text=tr("绘图"), padding=8)
