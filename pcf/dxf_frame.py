@@ -971,10 +971,13 @@ def _flatten(entities, blocks, mat, rot_extra, depth, out, byblock=None):
                 emit(e, ent)
         elif t == "TEXT":
             ha = ent.get("halign", 0) or 0
+            va = ent.get("valign", 0) or 0
             pos = ent["insert"]
-            # ezdxf get_placement：除 LEFT 外一律用 align_point(group 11)
-            # 作绘制点——中/右/Middle/Aligned/Fit 都是
-            if ha in (1, 2, 3, 4, 5):
+            # DXF 规范：72/73 任一非零即用第二对齐点(11/21)作锚（曾只看
+            # ha——va=3 时 insert 是基线左端而非盒顶，94 条 TOP 文字整列
+            # 偏低一个字高；HQSH 实测 align−insert=cap=h、rot=90 位移沿 x，
+            # 修正后 TOP 基线恰落回组码 10 基线真值）
+            if ha in (1, 2, 3, 4, 5) or va in (1, 2, 3):
                 pos = ent.get("align", pos)
             p = _xform(pos, mat)
             text = ent.get("text", "")

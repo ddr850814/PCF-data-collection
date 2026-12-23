@@ -2118,13 +2118,15 @@ def _draw_dxf_frame(canvas, entities: list, page_w: float,
                 desc_mm = desc_r * em_mm
                 # va 基线反推：文字盒沿局部 up（字身升起方向）从基线延展
                 # cap、反向延展 desc，valign 指盒贴对齐点的边——TOP 基线
-                # 在点下方 cap、BOTTOM 上方 desc、MIDDLE 半差；偏移量随
-                # rot 沿文字局部 up 旋转（HQSH 3 条 rot=90+TOP 竖排文字）。
-                # 基线按当前字体实际度量（曾拍 0.7h/0.2h 系数）
+                # 在点下方 cap、BOTTOM 上方 desc、MIDDLE 下移 cap/2（HQSH
+                # 实测 dy=+0.5h=cap/2，非 (cap−desc)/2）；偏移量随 rot
+                # 沿文字局部 up 旋转（HQSH 3 条 rot=90+TOP 竖排文字）。
+                # 基线按当前字体实际度量；配合字号 cap 补偿后 TOP 基线
+                # 恰落回 DXF 组码 10 的基线真值
                 va = int(ent.get("va", 0) or 0)
                 if va:
                     off = cap_mm if va == 3 else -desc_mm if va == 1 \
-                        else (cap_mm - desc_mm) * 0.5
+                        else cap_mm * 0.5
                     th = math.radians(rot)
                     px += math.sin(th) * off
                     py += math.cos(th) * off
