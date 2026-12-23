@@ -552,6 +552,29 @@ def _font_assets(hint: str):
     return None
 
 
+def _font_box_ratio(pdf) -> tuple[float, float]:
+    """当前字体 (cap, desc) 比率（em=1）——DXF 图框字号补偿与 va 基线
+    反推用（DXF 40 字高 = cap 大写字母高口径，AutoCAD/ezdxf 同语义）。
+
+    TTF 注册字体读 fpdf 度量（desc.cap_height=OS/2 sCapHeight 真值、
+    descent=hhea，per-1000 em）；core 字体（Helvetica 等）fpdf 不带度量
+    按 AFM 717/207 兜底。场景后端无 current_font 走度量单例（其
+    set_font 在 _SceneBackend.set_font 里同步设置）。"""
+    fpdf = pdf if hasattr(pdf, "current_font") else _metrics()
+    cap = desc = 0.0
+    try:
+        cf = fpdf.current_font
+        d = getattr(cf, "desc", None) if cf is not None else None
+        if d is not None:
+            cap = float(getattr(d, "cap_height", 0) or 0) / 1000.0
+            desc = abs(float(getattr(d, "descent", 0) or 0)) / 1000.0
+    except Exception:
+        cap = desc = 0.0
+    if not (0.2 < cap < 1.1) or not (0.05 < desc < 0.6):
+        cap, desc = 0.717, 0.207          # core/异常度量兜底（Helvetica AFM）
+    return cap, desc
+
+
 def _set_font_for(pdf, text: str, size: float, style: str = "",
                   hint: str = "") -> None:
     """按文本内容选字体：DXF 提示命中按原样式，其余中文黑体/西文 Helvetica。
@@ -2061,17 +2084,6 @@ def _draw_dxf_frame(canvas, entities: list, page_w: float,
                     continue
                 px, py = ent["p"][0], page_h - ent["p"][1]
                 h_mm = float(ent.get("h", 2.5) or 2.5)
-                # ezdxf 盒模型近似（cap≈0.7h、desc≈0.2h）：valign 指文字盒
-                # 贴对齐点的边，基线按盒反推——TOP 文字在点下方、BOTTOM 在
-                # 点上方（HQSH 语料 94/128 条 LEFT+TOP，不偏移整列上飘）
-                va = int(ent.get("va", 0) or 0)
-                if va == 1:
-                    py -= 0.2 * h_mm
-                elif va == 2:
-                    py += 0.25 * h_mm
-                elif va == 3:
-                    py += 0.7 * h_mm
-                size = max(3.0, h_mm * 2.835)
                 rot = float(ent.get("r", 0.0) or 0.0)
                 ha = int(ent.get("ha", 0) or 0)
                 hint = str(ent.get("f", "") or "")
@@ -2091,7 +2103,31 @@ def _draw_dxf_frame(canvas, entities: list, page_w: float,
                 # DXF rotation 与 fpdf rotation 视觉同为逆时针为正（90°=
                 # 从下往上读），直接同值传入；此前取负的"y 翻转补偿"把
                 # 竖排文字调头了 180°。右对齐的宽度退进旋转坐标沿基线退。
+                size = max(3.0, h_mm * 2.835)
                 _set_font_for(pdf, s, size, hint=hint)
+                # 字号 cap 语义补偿：DXF 40 字高=大写字母高（AutoCAD/
+                # ezdxf 同口径 scale=字高/字体cap），fpdf 字号=em 全字格
+                # → 按当前字体实际 cap 比率放大字号使大写字母≈字高
+                # （曾直接 em=字高，全版文字系统性偏小 ~30%）
+                cap_r, desc_r = _font_box_ratio(pdf)
+                if 0.2 < cap_r < 1.05:
+                    size = max(3.0, size / cap_r)
+                    _set_font_for(pdf, s, size, hint=hint)
+                em_mm = size / 2.835
+                cap_mm = cap_r * em_mm
+                desc_mm = desc_r * em_mm
+                # va 基线反推：文字盒沿局部 up（字身升起方向）从基线延展
+                # cap、反向延展 desc，valign 指盒贴对齐点的边——TOP 基线
+                # 在点下方 cap、BOTTOM 上方 desc、MIDDLE 半差；偏移量随
+                # rot 沿文字局部 up 旋转（HQSH 3 条 rot=90+TOP 竖排文字）。
+                # 基线按当前字体实际度量（曾拍 0.7h/0.2h 系数）
+                va = int(ent.get("va", 0) or 0)
+                if va:
+                    off = cap_mm if va == 3 else -desc_mm if va == 1 \
+                        else (cap_mm - desc_mm) * 0.5
+                    th = math.radians(rot)
+                    px += math.sin(th) * off
+                    py += math.cos(th) * off
                 w0 = pdf.get_string_width(s)
                 if can_stretch:
                     pdf.set_stretching(stretch)
