@@ -1068,6 +1068,8 @@ def _frame_for_paper(options: "RenderOptions", lay: dict | None) -> None:
     options.draw_region = None
     options.bom_font_pt = 5.5
     options.title_font_pt = 8.0
+    options.bom_title_font_pt = None      # 三档独立拆分：None=按正文比例
+    options.cut_title_font_pt = None
     p = _paper_block(lay, options.paper)
     if not p:
         return
@@ -1089,6 +1091,8 @@ def _frame_for_paper(options: "RenderOptions", lay: dict | None) -> None:
         options.bom_font_pt = bf
     if tf is not None:
         options.title_font_pt = tf
+    options.bom_title_font_pt = _layout_font_pt(p.get("bom_title_font"))
+    options.cut_title_font_pt = _layout_font_pt(p.get("cut_title_font"))
     tfs = p.get("title_fields")
     if isinstance(tfs, list) and tfs:
         fields = _parse_title_fields(tfs)
@@ -1140,6 +1144,8 @@ def _apply_layout(options: "RenderOptions", lay: dict | None) -> None:
         options.bom_font_pt = bf
     if tf is not None:
         options.title_font_pt = tf
+    options.bom_title_font_pt = _layout_font_pt(p.get("bom_title_font"))
+    options.cut_title_font_pt = _layout_font_pt(p.get("cut_title_font"))
     tfs = p.get("title_fields")
     if isinstance(tfs, list) and tfs:
         fields = _parse_title_fields(tfs)

@@ -2109,7 +2109,8 @@ class PcfApp:
                 v = b.get(k)
                 if isinstance(v, bool):
                     c[k] = v
-            for k in ("bom_font", "title_font"):
+            for k in ("bom_font", "title_font", "bom_title_font",
+                      "cut_title_font"):
                 v = b.get(k)
                 if isinstance(v, (int, float)) and not isinstance(v, bool):
                     try:
@@ -3310,21 +3311,32 @@ class PcfApp:
             else:
                 block().pop("bom_cut_divider", None)
 
-        # 字体大小（pt，按幅面）：材料表行高/翻页随字号等比缩放
+        # 字体大小（pt，按幅面）：材料表行高/翻页随字号等比缩放；标题两
+        # 档独立（三档拆分），留空=按材料表正文比例
         f = row(gmain, expand=True)
         ttkb.Label(f, text=tr("字体大小:"), width=10, anchor=W,
                    bootstyle=PRIMARY).pack(side=LEFT)
         bom_font_var, title_font_var = tk.StringVar(), tk.StringVar()
+        bom_title_var, cut_title_var = tk.StringVar(), tk.StringVar()
         ttkb.Label(f, text=tr("材料表"), bootstyle=PRIMARY).pack(
             side=LEFT, padx=(0, 2))
         ttkb.Entry(f, textvariable=bom_font_var, width=5).pack(
-            side=LEFT, padx=(0, 10))
+            side=LEFT, padx=(0, 6))
+        ttkb.Label(f, text=tr("BOM标题"), bootstyle=PRIMARY).pack(
+            side=LEFT, padx=(0, 2))
+        ttkb.Entry(f, textvariable=bom_title_var, width=5).pack(
+            side=LEFT, padx=(0, 6))
+        ttkb.Label(f, text=tr("CUT标题"), bootstyle=PRIMARY).pack(
+            side=LEFT, padx=(0, 2))
+        ttkb.Entry(f, textvariable=cut_title_var, width=5).pack(
+            side=LEFT, padx=(0, 6))
         ttkb.Label(f, text=tr("属性"), bootstyle=PRIMARY).pack(
             side=LEFT, padx=(0, 2))
         ttkb.Entry(f, textvariable=title_font_var, width=5).pack(side=LEFT)
         # 组底脚注：两行内提示合并（不占内容行宽度，左栏随之收窄）
         ttkb.Label(gmain, text=tr("分割线=距面板顶 mm（留空自动）；"
-                                 "材料表改字号会重算翻页"),
+                                 "材料表改字号会重算翻页；"
+                                 "BOM/CUT 标题留空=随材料表比例"),
                    bootstyle=SECONDARY, wraplength=300,
                    justify=LEFT).pack(fill=X, pady=(2, 0))
 
@@ -3335,13 +3347,20 @@ class PcfApp:
                              if isinstance(bf, (int, float)) else "5.5")
             title_font_var.set(f"{float(tf):g}"
                                if isinstance(tf, (int, float)) else "8.0")
+            for var, key in ((bom_title_var, "bom_title_font"),
+                             (cut_title_var, "cut_title_font")):
+                v = b.get(key)
+                var.set(f"{float(v):g}" if isinstance(v, (int, float))
+                        and not isinstance(v, bool) else "")
 
         def save_fonts():
             d = self._layout_draft
             if d is None:
                 return
             for var, key in ((bom_font_var, "bom_font"),
-                             (title_font_var, "title_font")):
+                             (title_font_var, "title_font"),
+                             (bom_title_var, "bom_title_font"),
+                             (cut_title_var, "cut_title_font")):
                 raw = var.get().strip()
                 try:
                     val = float(raw) if raw else None

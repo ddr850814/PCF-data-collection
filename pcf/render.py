@@ -203,6 +203,11 @@ class RenderOptions:
     # 标题栏属性值字号 pt（图幅设置，默认 8.0）：键名与行距按原 6.5:8
     # 比例同步缩放
     title_font_pt: float = 8.0
+    # 材料表标题独立档（三档拆分，图幅设置）：None=按正文比例
+    # （BILL OF MATERIALS 7.5×scale、WELDS 脚注 6.0×scale 同档）
+    bom_title_font_pt: float | None = None
+    # 切管表标题独立档：None=按正文比例（CUT LIST 7.0×scale）
+    cut_title_font_pt: float | None = None
 
 
 @dataclass
@@ -3039,7 +3044,9 @@ def _render_document(
                 bom_ratios=options.bom_col_ratios,
                 cut_ratios=options.cut_col_ratios,
                 divider=options.bom_cut_divider,
-                font_pt=options.bom_font_pt)
+                font_pt=options.bom_font_pt,
+                bom_title_pt=options.bom_title_font_pt or 0.0,
+                cut_title_pt=options.cut_title_font_pt or 0.0)
         elif options.pipeline_colors and bom_rect:
             # 合并总图：原材料表栏位改画管线图例（带框面板，几何同 BOM 面板）
             _draw_pipeline_legend(canvas, options.pipeline_colors,
@@ -3089,7 +3096,9 @@ def _render_document(
                     bom_ratios=options.bom_col_ratios,
                     cut_ratios=options.cut_col_ratios, part=j,
                     divider=options.bom_cut_divider,
-                    font_pt=options.bom_font_pt)
+                    font_pt=options.bom_font_pt,
+                    bom_title_pt=options.bom_title_font_pt or 0.0,
+                    cut_title_pt=options.cut_title_font_pt or 0.0)
                 if options.frame_entities:
                     _draw_title_fields_only(
                         canvas, doc, options, page_w, page_h,

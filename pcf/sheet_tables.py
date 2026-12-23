@@ -451,7 +451,9 @@ def _draw_bom_panel(canvas: _Canvas, bom_rows: dict, cut_pieces: list[CutPiece],
                     cut_ratios: list[float] | None = None,
                     part: int = 0,
                     divider: float | None = None,
-                    font_pt: float = _BOM_FONT_PT) -> tuple[bool, bool, int]:
+                    font_pt: float = _BOM_FONT_PT,
+                    bom_title_pt: float = 0.0,
+                    cut_title_pt: float = 0.0) -> tuple[bool, bool, int]:
     """Draw the BOM/cut-list panel; return (bom_truncated, cut_truncated,
     n_parts).
 
@@ -465,12 +467,18 @@ def _draw_bom_panel(canvas: _Canvas, bom_rows: dict, cut_pieces: list[CutPiece],
     divider（图幅设置分割线，距面板顶 mm）给定时：BOM 区止于分割线并画出
     分割横线，切管区自分割线下方起排（两区独立装行，与分片算法同口径）。
 
-    font_pt（图幅设置可调，默认 5.5）：正文/表头/标题/行高/行距按
+    font_pt（图幅设置可调，默认 5.5）：正文/表头/行高/行距按
     font_pt/_BOM_FONT_PT 等比缩放，分片与容量同步重算（改字号影响翻页）。
+    bom_title_pt/cut_title_pt（三档独立拆分）：标题独立字号，0=按正文
+    比例（BILL OF MATERIALS 7.5×scale、WELDS 脚注 6.0×scale 同随
+    BOM 标题档；CUT LIST 7.0×scale 随 CUT 标题档）——标题字号不参与
+    行高分页（几何按正文档）。
     """
     bom_truncated = False
     cut_truncated = False
     scale = font_pt / _BOM_FONT_PT
+    bom_title_sz = bom_title_pt if bom_title_pt > 0 else 7.5 * scale
+    cut_title_sz = cut_title_pt if cut_title_pt > 0 else 7.0 * scale
     row_mm = _BOM_ROW_MM * scale
     base = row_mm - 0.4              # 行内基线：默认 5.5pt→3.0mm 行高时 2.6
     pdf = canvas.pdf
@@ -478,7 +486,7 @@ def _draw_bom_panel(canvas: _Canvas, bom_rows: dict, cut_pieces: list[CutPiece],
 
     cursor = y + 4
     metric_qty = is_metric_units(doc.units_coords)
-    canvas.text((x + w / 2, cursor), "BILL OF MATERIALS", size=7.5 * scale)
+    canvas.text((x + w / 2, cursor), "BILL OF MATERIALS", size=bom_title_sz)
     cursor += 2.0 * scale
 
     bom_anchors = _bom_column_anchors(x, w, bom_ratios)
@@ -535,7 +543,8 @@ def _draw_bom_panel(canvas: _Canvas, bom_rows: dict, cut_pieces: list[CutPiece],
             cursor = y + divider
             pdf.line(x, cursor, x + w, cursor)
         cursor += 3.0 * scale
-        canvas.text((x + w / 2, cursor + 2 * scale), "CUT LIST", size=7.0 * scale)
+        canvas.text((x + w / 2, cursor + 2 * scale), "CUT LIST",
+                    size=cut_title_sz)
         cursor += 4.0 * scale
         pdf.set_font("Helvetica", size=font_pt)
         pdf.text(cut_item, cursor + 2.4 * scale, "CUT")
@@ -563,7 +572,7 @@ def _draw_bom_panel(canvas: _Canvas, bom_rows: dict, cut_pieces: list[CutPiece],
     if counts:
         summary = "  ".join(f"{label}: {n}" for label, n in sorted(counts.items()))
         canvas.text((x + w / 2, y + h - 2.0), f"WELDS - {summary}",
-                    size=6.0 * scale)
+                    size=6.0 * (bom_title_sz / 7.5))
 
     return bom_truncated, cut_truncated, len(pages)
 
