@@ -181,20 +181,6 @@ def component_spools(
         comps, values, geometry.model_tolerance(doc), graph=graph)
 
 
-def _highest_weld_number(doc: PcfDocument) -> int:
-    """管线头 HIGHEST-WELD-NUMBER（格式 `M N`，N=上一轮出图最大焊号）
-    的最大值；多管线各带一份取最大，保证不与任何历史撞号。都没写返回
-    0，自动号维持从 1 起（现状行为）。"""
-    best = 0
-    for pipeline in doc.pipelines:
-        raw = pipeline.get("HIGHEST-WELD-NUMBER") or ""
-        try:
-            best = max(best, int(float(raw.split()[-1])))
-        except (ValueError, IndexError, AttributeError):
-            continue
-    return best
-
-
 def derive_welds(
     doc: PcfDocument, *, detect_ffw: bool = False, spool_key: str | None = None
 ) -> list[Weld]:
@@ -321,11 +307,13 @@ def derive_welds(
                         )))
 
     raw.sort(key=lambda item: item[0])
-    # 编号续接（规范 p29/p104）：焊点 REPEAT-WELD-IDENTIFIER 显式沿用历
-    # 史号（允许重复，不占自动号序列）；自动号起点 = 管线头
-    # HIGHEST-WELD-NUMBER 的 N + 1（都没写维持 1..N）。人工 JSON 覆盖在
-    # 渲染端 apply_number_overrides，优先级最高。
-    auto = _highest_weld_number(doc)
+    # 焊点 REPEAT-WELD-IDENTIFIER 是规范 p46-47 的显式编号（>0 才认，
+    # S3D 写 0 是"无沿用"哨兵语料实锤；允许重复，不占自动号序列）。
+    # 管线头 HIGHEST-WELD-NUMBER 不读：S3D 实测写的是项目级全局计数器
+    # （多管线同值 1024），按它续编会让每根管线从 1025 起无意义错位，
+    # 用户定稿（2026-12-23）维持每文件 1..N。人工 JSON 覆盖在渲染端
+    # apply_number_overrides，优先级最高。
+    auto = 0
     welds: list[Weld] = []
     for _, kw in raw:
         repeat = kw.pop("repeat", None)
