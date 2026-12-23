@@ -2644,8 +2644,8 @@ class PcfApp:
             else:
                 seq = i - n_used * 2
                 fx = pw - 6.0 - 70.0
-                fy = ph - 6.0 - title_h - 6.0 - seq * 3.4 * tscale
-            fields.append((key, fx, fy + 3.4 * tscale, idx))
+                fy = ph - 6.0 - title_h - 6.0 - seq * 3.4
+            fields.append((key, fx, fy + 3.4, idx))
         return (pw, ph), rects, divider, fields
 
     @staticmethod
