@@ -3696,19 +3696,8 @@ class PcfApp:
                                  values=[n for n, _ in out_items],
                                  textvariable=paper_var, bootstyle=PRIMARY)
         paper_cb.pack(side=LEFT)
-        # 编码：与收集一致的选项；影响 PCF 读入与 CSV 导出（auto → CSV utf-8-sig）
-        enc_labels = [tr(label) for label, _ in self.encoding_options]
-        enc_value = next((v for lb, v in self.encoding_options
-                          if v == s.get("encoding", "auto")), "auto")
-        ttkb.Label(f, text=tr("编码:"), bootstyle=PRIMARY).pack(side=LEFT, padx=(12, 2))
-        enc_var = tk.StringVar(value=next(tr(lb) for lb, v in self.encoding_options
-                                          if v == enc_value))
-        ttkb.Combobox(f, state="readonly", width=14, values=enc_labels,
-                      textvariable=enc_var, bootstyle=PRIMARY).pack(side=LEFT)
-
-        def enc_selected():
-            label = enc_var.get()
-            return next((v for lb, v in self.encoding_options if tr(lb) == label), "auto")
+        # 编码不进弹窗：菜单「文件▸编码」是唯一编码源（enc_var trace 同步
+        # render_settings），此处不再重复放置下拉
 
         # --- 非比例伸缩 ---
         g2 = ttkb.Labelframe(dlg, text=tr("非比例伸缩 (NOT TO SCALE)"), padding=10)
@@ -3860,7 +3849,6 @@ class PcfApp:
                 s["skew"] = float(skew_var.get() or 10.0)
                 s["spool"] = spool_var.get().strip()
                 s["ffw"] = bool(ffw_var.get())
-                s["encoding"] = enc_selected()
                 # 分区条拖过才存比例（浮点归一化）；重置/未动保持 None=默认布局
                 for key, st_bar in (("bom_ratios", st_bom), ("cut_ratios", st_cut)):
                     rs = st_bar["ratios"]
@@ -3876,9 +3864,6 @@ class PcfApp:
             # 象限在设置里显式改过：清预览临时覆盖，出图与预览回到同一起点
             if s["quadrant"] != old_quadrant:
                 self._preview_quadrant = None
-            # 编码在设置弹窗里也可改：回写顶部下拉，保持单一数据源
-            self.enc_var.set(next((lb for lb, v in self.encoding_options
-                                   if v == s["encoding"]), self.encoding_options[0][0]))
             self._update_render_summary()
             self._persist_settings()
             # 幅面可能变化：图幅设置弹窗开着就同步下拉与 DXF 图框状态行
