@@ -1067,7 +1067,6 @@ def _frame_for_paper(options: "RenderOptions", lay: dict | None) -> None:
     options.frame_entities = None
     options.draw_region = None
     options.bom_font_pt = 5.5
-    options.title_font_pt = 8.0
     options.bom_title_font_pt = None      # 三档独立拆分：None=固定默认不随正文
     options.cut_title_font_pt = None
     p = _paper_block(lay, options.paper)
@@ -1086,11 +1085,8 @@ def _frame_for_paper(options: "RenderOptions", lay: dict | None) -> None:
     if dv is not None:
         options.bom_cut_divider = float(dv)
     bf = _layout_font_pt(p.get("bom_font"))
-    tf = _layout_font_pt(p.get("title_font"))
     if bf is not None:
         options.bom_font_pt = bf
-    if tf is not None:
-        options.title_font_pt = tf
     options.bom_title_font_pt = _layout_font_pt(p.get("bom_title_font"))
     options.cut_title_font_pt = _layout_font_pt(p.get("cut_title_font"))
     tfs = p.get("title_fields")
@@ -1110,7 +1106,7 @@ def _apply_layout(options: "RenderOptions", lay: dict | None) -> None:
 
     结构：{papers: {幅面键: {bom_panel [x,y,w,h] / bom_cut_divider
     (距面板顶 mm 浮点) / draw_region [x,y,w,h] / show_bom /
-    show_cut_table / bom_font (材料表字号 pt) / title_font (属性字号 pt) /
+    show_cut_table / bom_font (材料表字号 pt) /
     title_fields [{key,value,visible,pos},...] /
     frame_entities [DXF 实体,...]}}}，
     只应用 options.paper 对应幅面块（标题栏活动字段：value 空=自动值、
@@ -1139,11 +1135,8 @@ def _apply_layout(options: "RenderOptions", lay: dict | None) -> None:
     if "show_cut_table" in p:
         options.show_cut_table = bool(p["show_cut_table"])
     bf = _layout_font_pt(p.get("bom_font"))
-    tf = _layout_font_pt(p.get("title_font"))
     if bf is not None:
         options.bom_font_pt = bf
-    if tf is not None:
-        options.title_font_pt = tf
     options.bom_title_font_pt = _layout_font_pt(p.get("bom_title_font"))
     options.cut_title_font_pt = _layout_font_pt(p.get("cut_title_font"))
     tfs = p.get("title_fields")

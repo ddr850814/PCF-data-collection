@@ -200,9 +200,6 @@ class RenderOptions:
     # 材料表/切管表正文字号 pt（图幅设置，默认 5.5）：行高、表头/尾部
     # 保留、容量预算随字号等比缩放——改字号即重算翻页（续页张数）
     bom_font_pt: float = 5.5
-    # 标题栏属性值字号 pt（图幅设置，默认 8.0）：键名与行距按原 6.5:8
-    # 比例同步缩放
-    title_font_pt: float = 8.0
     # 材料表标题独立档（三档拆分，图幅设置）：None=固定默认 7.5
     # （WELDS 脚注 6.0×(BOM标题/7.5) 同档），不随正文档缩放
     bom_title_font_pt: float | None = None
@@ -3063,14 +3060,13 @@ def _render_document(
             _draw_title_fields_only(
                 canvas, doc, options, page_w, page_h,
                 (sheet_no, sheet_total) if sheet_total > 1 else None,
-                border=border, font_pt=options.title_font_pt)
+                border=border)
         else:
             _draw_title_block(canvas, doc, options, x=title_rect[0],
                               y=title_rect[1], w=title_rect[2],
                               h=title_rect[3], border=border,
                               sheet=(sheet_no, sheet_total)
-                              if sheet_total > 1 else None,
-                              font_pt=options.title_font_pt)
+                              if sheet_total > 1 else None)
 
         # 材料表满自动续页：图框/标题栏沿用本页 SHEET 号，图面区留白并标明
         # "材料表接上页"，BOM/切割面板从截断处继续画（项号/球标跨页对齐）
@@ -3103,15 +3099,14 @@ def _render_document(
                     _draw_title_fields_only(
                         canvas, doc, options, page_w, page_h,
                         (sheet_no, sheet_total) if sheet_total > 1 else None,
-                        border=border, font_pt=options.title_font_pt)
+                        border=border)
                 else:
                     _draw_title_block(
                         canvas, doc, options, x=title_rect[0],
                         y=title_rect[1], w=title_rect[2], h=title_rect[3],
                         border=border,
                         sheet=(sheet_no, sheet_total)
-                        if sheet_total > 1 else None,
-                        font_pt=options.title_font_pt)
+                        if sheet_total > 1 else None)
             cont_pages = bom_parts - 1
 
     bom_lines = [

@@ -615,7 +615,7 @@ _PROP_SKIP_VALUES = {"", "UNDEFINED", "NONE", "-"}
 
 def _field_font(f: dict, default: float) -> float:
     """标题栏字段行级字号回退：行 font（3-20pt，图幅设置逐字段独立设置）
-    → 块级 title_font 默认。"""
+    → 固定默认 8.0（属性字号无全局档）。"""
     v = f.get("font")
     if isinstance(v, (int, float)) and not isinstance(v, bool) \
             and 3.0 <= float(v) <= 20.0:
@@ -671,20 +671,18 @@ def _auto_field_value(doc: PcfDocument, options: "RenderOptions",
 def _draw_title_block(canvas: _Canvas, doc: PcfDocument, options: RenderOptions,
                       x: float, y: float, w: float, h: float,
                       sheet: tuple[int, int] | None = None,
-                      border: float = 6.0,
-                      font_pt: float = _SHEET_FONT) -> None:
+                      border: float = 6.0) -> None:
     """标题栏：未配置 title_fields 时画现行默认字段（老图无感）；配置后
     逐字段画活动字段——value 空=自动值、非空=自填覆盖，visible=False 隐
     藏；键名恒留标题栏默认槽位（两列槽，第 7 个起落页右下瀑布位），
     pos=[x,y]（相对图框左上角 mm）只移动值（值画在固定位）。
 
     sheet=(n, m) 时 SHEET 自动值给出 n/m（NTS 1:1 多页输出）。
-    font_pt 为属性值字号（图幅设置可调，默认 8.0）：键名与行距按
-    font_pt/_SHEET_FONT 等比缩放（保持原 6.5pt 键/8pt 值层次）。
+    属性字号无全局档（固定默认 8.0），行级字段 font（3-20pt）逐字段
+    独立设置：键/值/值行距随该字段字号缩放（保持 6.5:8 层次）。
     """
-    scale = font_pt / _SHEET_FONT
-    label_pt = _TITLE_LABEL_FONT * scale
-    line_gap = 3.4 * scale
+    label_pt = _TITLE_LABEL_FONT
+    line_gap = 3.4
     pdf = canvas.pdf
     pdf.set_line_width(0.4)
     pdf.line(x, y, x + w, y)
@@ -732,7 +730,7 @@ def _draw_title_block(canvas: _Canvas, doc: PcfDocument, options: RenderOptions,
             fy = y + 4 + row * (h - 6) / n_field_rows
             pdf.set_font("Helvetica", size=label_pt)
             pdf.text(fx, fy, label)
-            pdf.set_font("Helvetica", size=font_pt)
+            pdf.set_font("Helvetica", size=_SHEET_FONT)
             pdf.text(fx, fy + line_gap, _fit_text(pdf, str(value), col_w - 4))
     else:
         entries: list[tuple[str, str, float | None, float | None]] = []
@@ -751,9 +749,9 @@ def _draw_title_block(canvas: _Canvas, doc: PcfDocument, options: RenderOptions,
                     vx, vy = border + float(pos[0]), border + float(pos[1])
                 except (TypeError, ValueError):
                     vx = vy = None
-            entries.append((key, val, vx, vy, _field_font(f, font_pt)))
+            entries.append((key, val, vx, vy, _field_font(f, _SHEET_FONT)))
         n_rows = max(1, math.ceil(len(entries) / 2))
-        cap_rows = max(1, int((h - 6.0) / (2.6 * scale)))  # 标题栏最多容纳行数
+        cap_rows = max(1, int((h - 6.0) / 2.6))  # 标题栏最多容纳行数
         n_used = min(n_rows, cap_rows)
         page_w = x + w + border
         page_h = y + h + border
@@ -768,7 +766,7 @@ def _draw_title_block(canvas: _Canvas, doc: PcfDocument, options: RenderOptions,
                 fy = page_h - 6.0 - h - 6.0 - seq * line_gap
             # 键名恒留标题栏槽位；pos 只移动值（键名不随值挪出图框）。
             # 行级字号（字段独立设置）：键/值/值行距随该字段字号缩放
-            # （保持 6.5:8 层次），槽位几何仍按块级字号（布局稳定）
+            # （保持 6.5:8 层次），槽位几何按固定默认字号（布局稳定）
             pdf.set_font("Helvetica", size=_TITLE_LABEL_FONT * (fpt / _SHEET_FONT))
             pdf.text(fx, fy, key)
             pdf.set_font("Helvetica", size=fpt)
@@ -801,21 +799,18 @@ def _draw_title_list(pdf, x: float, y: float, h: float, heading: str,
 
 def _draw_title_fields_only(canvas, doc, options, page_w: float,
                             page_h: float, sheet: tuple[int, int] | None,
-                            border: float = 6.0,
-                            font_pt: float = _SHEET_FONT) -> None:
+                            border: float = 6.0) -> None:
     """外部 DXF 图框模式：只画活动字段，线框由 DXF 实体提供。
 
     **只画值不画键名**（DXF 标题栏格子自带标签）：无 pos 的值在页底 border
     内沿一行流式排布（超宽换行）；pos=[x,y]（页左上角 (border,border) 偏移）
     的值画在固定位。
 
-    font_pt 为属性值字号（图幅设置可调，默认 8.0）：换行行距按
-    font_pt/_SHEET_FONT 等比缩放。
+    行级字段 font 独立字号；页底流式换行行距固定 4.5mm。
     """
     if not options.title_fields:
         return
-    scale = font_pt / _SHEET_FONT
-    line_h = 4.5 * scale
+    line_h = 4.5
     pdf = canvas.pdf
     entries: list[tuple[int, str, str, float | None, float | None, float]] = []
     for idx, f in enumerate(options.title_fields):
@@ -833,7 +828,7 @@ def _draw_title_fields_only(canvas, doc, options, page_w: float,
                 vx, vy = border + float(pos[0]), border + float(pos[1])
             except (TypeError, ValueError):
                 vx = vy = None
-        entries.append((idx, key, val, vx, vy, _field_font(f, font_pt)))
+        entries.append((idx, key, val, vx, vy, _field_font(f, _SHEET_FONT)))
     x = border + 2.0
     y = page_h - border - 2.0
     anchors: list[tuple[str, float, float, int]] = []

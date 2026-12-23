@@ -2109,8 +2109,7 @@ class PcfApp:
                 v = b.get(k)
                 if isinstance(v, bool):
                     c[k] = v
-            for k in ("bom_font", "title_font", "bom_title_font",
-                      "cut_title_font"):
+            for k in ("bom_font", "bom_title_font", "cut_title_font"):
                 v = b.get(k)
                 if isinstance(v, (int, float)) and not isinstance(v, bool):
                     try:
@@ -2631,11 +2630,8 @@ class PcfApp:
         avail_w = title_w - logo_w - 4.0
         col_w = avail_w / 2.0
         title_y = ph - border - title_h
-        tf = block.get("title_font")
-        tscale = (float(tf) / 8.0) if isinstance(tf, (int, float)) \
-            and not isinstance(tf, bool) and tf else 1.0
         n_rows = max(1, math.ceil(len(items) / 2))
-        cap_rows = max(1, int((title_h - 6.0) / (2.6 * tscale)))
+        cap_rows = max(1, int((title_h - 6.0) / 2.6))
         n_used = min(n_rows, cap_rows)
         for i, (key, idx, vpos) in enumerate(items):
             if vpos is not None:
@@ -2914,18 +2910,14 @@ class PcfApp:
             from pcf.sheet_tables import _TITLE_LABEL_FONT as _label_pt
         except Exception:
             _label_pt = 6.5
-        # 属性字号可调（图幅设置）：覆盖层键名随本幅面 title_font 等比缩放；
-        # 行级字号（字段独立设置）的字段绿字独享自己的缩放
+        # 行级字号（字段独立设置）的字段绿字独享自己的缩放；键名恒标准号
         _blk = {}
         try:
             _blk = (((self._layout_draft or {}).get("papers") or {})
                     .get(self._layout_scene_paper_key()) or {})
         except Exception:
             pass
-        _tf = _blk.get("title_font")
-        _tfv = (float(_tf) if isinstance(_tf, (int, float))
-                and not isinstance(_tf, bool) and _tf else 8.0)
-        _base_pt = _label_pt * (_tfv / 8.0)
+        _base_pt = _label_pt
         _tfs = _blk.get("title_fields")
         _tfs = _tfs if isinstance(_tfs, list) else []
         label_font, label_asc = self._scene_font(_base_pt, False, k, cjk=True)
@@ -3313,11 +3305,12 @@ class PcfApp:
                 block().pop("bom_cut_divider", None)
 
         # 字体大小（pt，按幅面）：材料表行高/翻页随字号等比缩放；标题两
-        # 档独立（三档拆分，同正文档设计：预填各自默认、存什么是什么）
+        # 档独立（同正文档设计：预填各自默认、存什么是什么）；属性字号无
+        # 全局档（定稿固定默认），行级字段各自设 font
         f = row(gmain, expand=True)
         ttkb.Label(f, text=tr("字体大小:"), width=10, anchor=W,
                    bootstyle=PRIMARY).pack(side=LEFT)
-        bom_font_var, title_font_var = tk.StringVar(), tk.StringVar()
+        bom_font_var = tk.StringVar()
         bom_title_var, cut_title_var = tk.StringVar(), tk.StringVar()
         ttkb.Label(f, text=tr("材料表"), bootstyle=PRIMARY).pack(
             side=LEFT, padx=(0, 2))
@@ -3331,9 +3324,6 @@ class PcfApp:
             side=LEFT, padx=(0, 2))
         ttkb.Entry(f, textvariable=cut_title_var, width=5).pack(
             side=LEFT, padx=(0, 6))
-        ttkb.Label(f, text=tr("属性"), bootstyle=PRIMARY).pack(
-            side=LEFT, padx=(0, 2))
-        ttkb.Entry(f, textvariable=title_font_var, width=5).pack(side=LEFT)
         # 组底脚注：两行内提示合并（不占内容行宽度，左栏随之收窄）
         ttkb.Label(gmain, text=tr("分割线=距面板顶 mm（留空自动）；"
                                  "材料表改字号会重算翻页；"
@@ -3343,11 +3333,9 @@ class PcfApp:
 
         def load_fonts():
             b = block()
-            bf, tf = b.get("bom_font"), b.get("title_font")
+            bf = b.get("bom_font")
             bom_font_var.set(f"{float(bf):g}"
                              if isinstance(bf, (int, float)) else "5.5")
-            title_font_var.set(f"{float(tf):g}"
-                               if isinstance(tf, (int, float)) else "8.0")
             for var, key, dv in ((bom_title_var, "bom_title_font", 7.5),
                                  (cut_title_var, "cut_title_font", 7.0)):
                 v = b.get(key)
@@ -3359,7 +3347,6 @@ class PcfApp:
             if d is None:
                 return
             for var, key in ((bom_font_var, "bom_font"),
-                             (title_font_var, "title_font"),
                              (bom_title_var, "bom_title_font"),
                              (cut_title_var, "cut_title_font")):
                 raw = var.get().strip()
@@ -3435,7 +3422,7 @@ class PcfApp:
                         else tr("默认"))
                 fv = fd.get("font")
                 ftxt = (f"{float(fv):g}" if isinstance(fv, (int, float))
-                        and not isinstance(fv, bool) else tr("全局"))
+                        and not isinstance(fv, bool) else tr("默认"))
                 tree.insert("", "end", iid=str(i),
                             values=(fd.get("key", ""),
                                     val if val else tr("（自动）"),
@@ -3453,7 +3440,7 @@ class PcfApp:
             return i if 0 <= i < len(_fields()) else None
 
         def _apply_field_font(fd, raw):
-            """字号输入清洗：空/非法=删行级字号（跟随全局），3-20pt 存行"""
+            """字号输入清洗：空/非法=删行级字号（回退默认 8.0），3-20pt 存行"""
             try:
                 fv = float(str(raw).strip())
             except (TypeError, ValueError):
@@ -3465,7 +3452,7 @@ class PcfApp:
 
         def _ask_key_value(title, key="", value="", font=""):
             """键+值+字号单窗编辑（模态，居中于父窗）；确定返 (键, 值,
-            字号串)，取消返 None。字号留空=跟随图幅设置的属性全局字号"""
+            字号串)，取消返 None。字号留空=默认 8.0（无属性全局字号档）"""
             win = ttkb.Toplevel(dlg)
             win.title(title)
             win.resizable(False, False)
@@ -3493,7 +3480,7 @@ class PcfApp:
             ttkb.Label(f, text=tr("键名可下拉选常驻/默认键（可重复添加），"
                                   "或输入自定义键；值留空=自动取 PCF "
                                   "同名字段或固定字段口径；字号留空="
-                                  "跟随属性全局字号（每属性独立设置）"),
+                                  "默认 8.0（每属性独立设置）"),
                        bootstyle=SECONDARY, wraplength=235,
                        justify=LEFT).grid(
                 row=3, column=0, columnspan=2, sticky=W, pady=(5, 0))
