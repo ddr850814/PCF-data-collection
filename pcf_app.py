@@ -380,7 +380,14 @@ class PcfApp:
         right_frame = ttkb.Frame(main_paned)
         main_paned.add(right_frame, weight=1)
         self._main_paned = main_paned
-        self.root.after(50, lambda: self._main_paned.sashpos(0, 600))
+        # 初始分割位：先 update_idletasks 强制 paned 完成首次布局再设
+        # sash——50ms 时窗格常未布局（宽 1px），sashpos 会被首次布局
+        # 重置回 0（启动后左右栏挤在一起实锤）
+        def _set_initial_sash():
+            self.root.update_idletasks()
+            if main_paned.winfo_width() > 1:
+                main_paned.sashpos(0, 600)
+        self.root.after(50, _set_initial_sash)
 
         # 按钮行
         btn_frame = ttkb.Labelframe(right_frame, text=tr("操作"), padding=8)
