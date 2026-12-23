@@ -2208,33 +2208,42 @@ class PcfApp:
                 clean.pop("papers", None)
         return clean or None
 
-    def _strip_default_title_fields(self, block):
-        """外部 DXF 图框幅面剔除“未改动的默认字段前缀”：PROJECT/JOB/LINE/
-        DRAWING NO./DATE/REV/SHEET 属程序默认图框内容（DXF 图框格子自带
-        标签），导入 DXF 后不再自动带出；用户改过（值/显隐/pos）或 PCF
-        提取追加的字段不动。"""
+    def _hide_default_title_fields(self, block):
+        """外部 DXF 图框幅面隐藏「未改动的默认字段」——**常驻不删**（用户
+        定稿：这些字段可以不显示但不能被删除，字段行永远保留、随时勾开）：
+        PROJECT/JOB/LINE/DRAWING NO./DATE/REV/SHEET 的键名由 DXF 图框
+        格子自带，导入后未改值/pos 的默认行转 visible=False；改过（值/
+        pos）的行保持用户设置。幂等：已隐藏行重复调用无副作用。"""
         if not isinstance(block, dict):
             return
         tfs = block.get("title_fields")
         if not isinstance(tfs, list):
             return
-        n = 0
         for k in self._DEFAULT_TITLE_FIELDS:
-            if n >= len(tfs):
-                break
-            f = tfs[n]
-            if not isinstance(f, dict):
-                break
-            if (str(f.get("key") or "").strip() != k
-                    or str(f.get("value") or "").strip()
-                    or not bool(f.get("visible", True))
-                    or f.get("pos") is not None):
-                break
-            n += 1
-        if n:
-            del tfs[:n]
-            if not tfs:
-                block.pop("title_fields", None)
+            f = next((x for x in tfs if isinstance(x, dict)
+                      and str(x.get("key") or "").strip() == k), None)
+            if f is None:
+                continue
+            if (not str(f.get("value") or "").strip()
+                    and f.get("pos") is None):
+                f["visible"] = False        # 未改动的默认字段：隐藏常驻
+
+    def _reshow_default_title_fields(self, block):
+        """回程序默认图框：未改动的默认字段恢复显示（与导入时隐藏配对——
+        清除 DXF 图框=回到默认状态）"""
+        if not isinstance(block, dict):
+            return
+        tfs = block.get("title_fields")
+        if not isinstance(tfs, list):
+            return
+        for k in self._DEFAULT_TITLE_FIELDS:
+            f = next((x for x in tfs if isinstance(x, dict)
+                      and str(x.get("key") or "").strip() == k), None)
+            if f is None:
+                continue
+            if (not str(f.get("value") or "").strip()
+                    and f.get("pos") is None):
+                f["visible"] = True
 
     def _ensure_title_fields(self, d, pk=None):
         """幅面块无 title_fields 时填默认字段集（全部显示、默认槽位）——
@@ -2246,7 +2255,7 @@ class PcfApp:
         key = str(pk).lower() if pk else self._layout_scene_paper_key()
         block = d.setdefault("papers", {}).setdefault(key, {})
         if block.get("frame_entities"):
-            self._strip_default_title_fields(block)
+            self._hide_default_title_fields(block)
             return
         if not block.get("title_fields"):
             block["title_fields"] = [
@@ -2266,7 +2275,8 @@ class PcfApp:
         """PCF 提取字段并入 draft.papers[幅面].title_fields（后台线程调用）：
         配置已有键保留用户设置，PCF 新键 append {value:"", visible:False,
         pos:None}（找到即列出、默认隐藏，勾开才显示）。合并图取首文件。
-        DXF 图框幅面不种子默认字段（默认键名属程序默认图框）。"""
+        DXF 图框幅面不种子默认字段（默认键名属程序默认图框），已有未改
+        动默认行隐藏常驻。"""
         if not isinstance(draft, dict) or not pcf_path:
             return
         try:
@@ -2280,7 +2290,7 @@ class PcfApp:
         key = str(pk).lower() if pk else self._layout_scene_paper_key()
         block = draft.setdefault("papers", {}).setdefault(key, {})
         if block.get("frame_entities"):
-            self._strip_default_title_fields(block)
+            self._hide_default_title_fields(block)
         fields = block.get("title_fields")
         if not fields:
             fields = ([] if block.get("frame_entities") else
@@ -3011,9 +3021,9 @@ class PcfApp:
         def ensure_fields_local():
             """当前幅面块无字段集时补默认（与渲染端未配置时同序，视觉不变）；
             已导入外部 DXF 图框的幅面不补默认（默认键名属程序默认图框），
-            仅剔除残留的未改动默认前缀"""
+            未改动的默认行隐藏常驻"""
             if block().get("frame_entities"):
-                self._strip_default_title_fields(block())
+                self._hide_default_title_fields(block())
                 return
             if not block().get("title_fields"):
                 block()["title_fields"] = [
@@ -3124,16 +3134,20 @@ class PcfApp:
             finally:
                 dlg.config(cursor="")
             block()["frame_entities"] = ents
-            # 默认字段（PROJECT/JOB/LINE/DRAWING NO./DATE/REV/SHEET）属程序
-            # 默认图框内容：换外部 DXF 图框后剔除未改动默认前缀，字段表刷新
-            self._strip_default_title_fields(block())
+            # 默认字段（PROJECT/JOB/LINE/DRAWING NO./DATE/REV/SHEET）的
+            # 键名由 DXF 图框格子自带：换外部 DXF 图框后未改动的默认行
+            # **隐藏常驻不删**（用户定稿：可以不显示但不能被删除），改过
+            # 值/pos 的行原样保留，字段表刷新
+            self._hide_default_title_fields(block())
             reload_rows()
             refresh_status_line()
             show_frame_preview()
 
         def clear_frame():
             block().pop("frame_entities", None)
-            # 回到程序默认图框：补齐默认标题栏字段集（字段表同步刷新）
+            # 回到程序默认图框：未改动的默认字段恢复显示（与导入时隐藏
+            # 配对），无字段集时补默认（字段表同步刷新）
+            self._reshow_default_title_fields(block())
             ensure_fields_local()
             reload_rows()
             refresh_status_line()
