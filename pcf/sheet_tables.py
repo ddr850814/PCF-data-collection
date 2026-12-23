@@ -303,12 +303,28 @@ def _bom_row_mm(font_pt: float = _BOM_FONT_PT) -> float:
     return _BOM_ROW_MM * (font_pt / _BOM_FONT_PT)
 
 
+def _set_cell_font(pdf, text: str, size: float) -> None:
+    """表格单元格文字按内容选字体：CJK（cp1252 写不出，如材料描述
+    「无缝钢管…」）切嵌入黑体，西文保持 Helvetica 版式不变。
+
+    量宽（_wrap_lines/_fit_text 的 get_string_width）与绘制（pdf.text）
+    必须同字体，否则折行宽度与实际渲染宽度分叉；两处都经本函数切换。
+    延迟 import 防 render↔sheet_tables 循环（render 顶层已引用本模块）。"""
+    from .render import _needs_cjk, _ensure_cjk, _CJK_FAMILY
+    if _needs_cjk(text) and _ensure_cjk(pdf):
+        pdf.set_font(_CJK_FAMILY, size=size)
+    else:
+        pdf.set_font("Helvetica", size=size)
+
+
 def _wrap_lines(pdf, text: str, width_mm: float) -> list[str]:
-    """按当前字体把单元格文字折成不超过列宽的多行（逐字符贪心，空串占一行）。"""
+    """按单元格文字字体把内容折成不超过列宽的多行（逐字符贪心，空串占一行）。"""
     if not text:
         return [""]
     if width_mm <= 0:
         return [text]
+    # 中文列切黑体再量宽（Helvetica 量中文直接 UnicodeEncoding 崩渲染）
+    _set_cell_font(pdf, text, pdf.font_size_pt)
     lines: list[str] = []
     cur = ""
     for ch in text:
@@ -587,6 +603,8 @@ def _draw_bom_panel(canvas: _Canvas, bom_rows: dict, cut_pieces: list[CutPiece],
         for li in range(n_lines):
             for col_x, lines in zip(bom_anchors, cell_lines):
                 if li < len(lines):
+                    # 与 _wrap_lines 量宽同字体（中文格黑体/西文格 Helvetica）
+                    _set_cell_font(pdf, lines[li], font_pt)
                     pdf.text(col_x, cursor + base + li * row_mm, lines[li])
         cursor += n_lines * row_mm
     if bom_hi < len(rows):
@@ -617,6 +635,7 @@ def _draw_bom_panel(canvas: _Canvas, bom_rows: dict, cut_pieces: list[CutPiece],
             for li in range(n_lines):
                 for col_x, lines in zip(cut_anchors, cell_lines):
                     if li < len(lines):
+                        _set_cell_font(pdf, lines[li], font_pt)
                         pdf.text(col_x, cursor + base + li * row_mm,
                                  lines[li])
             cursor += n_lines * row_mm
@@ -658,6 +677,7 @@ def _fit_text(pdf, text: str, width_mm: float) -> str:
     ("...COOLING TOWER-01 02-16-2") while leaving most of the column empty.
     The column is wide; measure it.
     """
+    _set_cell_font(pdf, text, pdf.font_size_pt)   # 中文值切黑体量宽
     if pdf.get_string_width(text) <= width_mm:
         return text
     ellipsis = "..."
