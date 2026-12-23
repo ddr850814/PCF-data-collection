@@ -3459,14 +3459,21 @@ class PcfApp:
             f = ttkb.Frame(win, padding=14)
             f.pack()
             ttkb.Label(f, text=tr("键")).grid(row=0, column=0, sticky=W, pady=3)
-            ek = ttkb.Entry(f, width=30)
+            # 键名可编辑下拉：列出常驻七默认+四 SPEC 直接选（重复键可再
+            # 选——同键多行各自独立生效），也可自由输入 PCF 自定义键
+            ek = ttkb.Combobox(
+                f, width=30,
+                values=list(self._DEFAULT_TITLE_FIELDS)
+                + list(self._SPEC_TITLE_FIELDS))
             ek.grid(row=0, column=1, sticky=EW, pady=3, padx=(8, 0))
-            ek.insert(0, key)
+            ek.set(key)
             ttkb.Label(f, text=tr("值")).grid(row=1, column=0, sticky=W, pady=3)
             ev = ttkb.Entry(f, width=30)
             ev.grid(row=1, column=1, sticky=EW, pady=3, padx=(8, 0))
             ev.insert(0, value)
-            ttkb.Label(f, text=tr("值留空=自动取 PCF 同名字段或固定字段口径"),
+            ttkb.Label(f, text=tr("键名可下拉选常驻/默认键（可重复添加），"
+                                  "或输入自定义键；值留空=自动取 PCF "
+                                  "同名字段或固定字段口径"),
                        bootstyle=SECONDARY, wraplength=235,
                        justify=LEFT).grid(
                 row=2, column=0, columnspan=2, sticky=W, pady=(5, 0))
