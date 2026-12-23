@@ -1983,35 +1983,50 @@ def _draw_dxf_frame(canvas, entities: list, page_w: float,
                     continue
                 px, py = ent["p"][0], page_h - ent["p"][1]
                 h_mm = float(ent.get("h", 2.5) or 2.5)
+                # ezdxf 盒模型近似（cap≈0.7h、desc≈0.2h）：valign 指文字盒
+                # 贴对齐点的边，基线按盒反推——TOP 文字在点下方、BOTTOM 在
+                # 点上方（HQSH 语料 94/128 条 LEFT+TOP，不偏移整列上飘）
+                va = int(ent.get("va", 0) or 0)
+                if va == 1:
+                    py -= 0.2 * h_mm
+                elif va == 2:
+                    py += 0.25 * h_mm
+                elif va == 3:
+                    py += 0.7 * h_mm
                 size = max(3.0, h_mm * 2.835)
                 rot = float(ent.get("r", 0.0) or 0.0)
                 ha = int(ent.get("ha", 0) or 0)
                 hint = str(ent.get("f", "") or "")
                 pdf.set_text_color(*rgb)
-                # DXF 41 宽度因子：水平字符缩放（percent），量宽与绘制
-                # 同在生效态；画完还原 100（fpdf 文字状态不随字体重置）
+                # DXF 41 宽度因子：水平字符缩放（percent）。fpdf 量宽不随
+                # stretching 变，右对齐/居中退进按拉伸后宽度自算；画完还原
+                # 100（fpdf 文字状态不随字体重置）。场景后端无 set_stretching
+                # 也不做逐字水平缩放——预览按原宽降级（hasattr 守卫，同
+                # add_font 先例），仅 PDF 出图还原宽度因子。
                 try:
                     wf = float(ent.get("wf", 1.0) or 1.0)
                 except (TypeError, ValueError):
                     wf = 1.0
                 stretch = 100.0 * wf if 0.1 <= wf <= 10.0 else 100.0
+                can_stretch = hasattr(pdf, "set_stretching") and stretch != 100.0
+                draw_scale = stretch / 100.0 if can_stretch else 1.0
                 # DXF rotation 与 fpdf rotation 视觉同为逆时针为正（90°=
                 # 从下往上读），直接同值传入；此前取负的"y 翻转补偿"把
                 # 竖排文字调头了 180°。右对齐的宽度退进旋转坐标沿基线退。
-                if ha == 2:
+                _set_font_for(pdf, s, size, hint=hint)
+                w0 = pdf.get_string_width(s)
+                if can_stretch:
                     pdf.set_stretching(stretch)
-                    _set_font_for(pdf, s, size, hint=hint)
-                    w = pdf.get_string_width(s)
+                if ha == 2:
                     with pdf.rotation(rot, px, py):
-                        pdf.text(px - w, py, s)
-                    pdf.set_stretching(100.0)
+                        pdf.text(px - w0 * draw_scale, py, s)
                 else:
-                    if stretch != 100.0:
-                        pdf.set_stretching(stretch)
+                    if ha == 1:
+                        px -= w0 * (draw_scale - 1.0) / 2.0
                     canvas.text((px, py), s, size=size,
                                 angle=rot, centred=(ha == 1), hint=hint)
-                    if stretch != 100.0:
-                        pdf.set_stretching(100.0)
+                if can_stretch:
+                    pdf.set_stretching(100.0)
                 pdf.set_text_color(0, 0, 0)
 
 

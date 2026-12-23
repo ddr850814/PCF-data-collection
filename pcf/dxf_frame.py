@@ -23,9 +23,10 @@ ELLIPSE(参数角采样) / WIPEOUT(u/v 向量+像素边界→白底擦除)。
   {"t":"a","p":[cx,cy,r,a0,a1],"c","lt"}                    圆弧(度,CCW)
   {"t":"p","v":[x,y,...],"o":0/1,"c","lt"}                  折线(o=闭合)
   {"t":"s","v":[x,y ×N(N≥3)],"c"[,"w":1 孔洞白底擦除]}      SOLID/HATCH 填充
-  {"t":"t","p":[x,y],"s":文字,"h":字高mm,"r":角度,"ha":0/1/2,"va":0/1/2,"c":aci
+  {"t":"t","p":[x,y],"s":文字,"h":字高mm,"r":角度,"ha":0/1/2,"va":0/1/2/3,"c":aci
      [,"f":字体提示=已装字体文件主干或规范词（中英文都按原样式还原，
-      渲染端探测系统字体目录，缺字体回退原链）]}
+      渲染端探测系统字体目录，缺字体回退原链）]
+     [,"wf":41宽度因子,"va":73垂直对齐0基线/1底/2中/3顶(基线按盒反推)]}
 """
 import math
 import re
@@ -961,7 +962,9 @@ def _flatten(entities, blocks, mat, rot_extra, depth, out, byblock=None):
         elif t == "TEXT":
             ha = ent.get("halign", 0) or 0
             pos = ent["insert"]
-            if ha in (1, 2):
+            # ezdxf get_placement：除 LEFT 外一律用 align_point(group 11)
+            # 作绘制点——中/右/Middle/Aligned/Fit 都是
+            if ha in (1, 2, 3, 4, 5):
                 pos = ent.get("align", pos)
             p = _xform(pos, mat)
             text = ent.get("text", "")
@@ -974,9 +977,10 @@ def _flatten(entities, blocks, mat, rot_extra, depth, out, byblock=None):
             e = {"t": "t", "p": [_fmt(p[0]), _fmt(p[1])],
                  "s": str(text), "h": _fmt(ent.get("height", 2.5)),
                  "r": _fmt(rr, 1),
-                 "ha": 1 if ha == 1 else (2 if ha == 4 else
-                                          (2 if ha == 2 else 0)),
-                 "va": 0,
+                 # 4=Middle 水平居中；3=Aligned/5=Fit 是两端拉伸对齐，
+                 # 无拉伸数据暂按 LEFT+对齐点画（HQSH 语料无 3/5）
+                 "ha": 1 if ha in (1, 4) else (2 if ha == 2 else 0),
+                 "va": min(3, max(0, int(ent.get("valign", 0) or 0))),
                  "c": color,
                  "style": str(ent.get("style", "STANDARD") or
                               "STANDARD")}
@@ -1120,6 +1124,10 @@ def sanitize_entities(data) -> list[dict] | None:
                 clean["ha"] = min(2, max(0, int(ent.get("ha", 0))))
             except (TypeError, ValueError):
                 clean["ha"] = 0
+            try:
+                clean["va"] = min(3, max(0, int(ent.get("va", 0))))
+            except (TypeError, ValueError):
+                clean["va"] = 0
             f = str(ent.get("f", "")).strip().lower()[:32]
             if _FONT_HINT_RE.fullmatch(f):
                 clean["f"] = f           # 字体提示（渲染端探测系统字体还原）
@@ -1129,7 +1137,6 @@ def sanitize_entities(data) -> list[dict] | None:
                 wf = 1.0
             if 0.1 <= wf <= 10.0 and abs(wf - 1.0) > 0.01:
                 clean["wf"] = round(wf, 3)   # 41 宽度因子
-            clean["va"] = 0
         raw_rgb = ent.get("rgb")
         if isinstance(raw_rgb, (list, tuple)) and len(raw_rgb) == 3:
             try:
