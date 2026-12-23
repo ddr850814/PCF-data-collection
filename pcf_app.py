@@ -1261,14 +1261,14 @@ class PcfApp:
         self._redraw_preview()
 
     def _update_page_nav(self):
-        """翻页栏常驻状态：多页显示 SHT n/N 并按边界启用 ◀/▶，单页/无
+        """翻页栏常驻状态：多页显示 n/N 并按边界启用 ◀/▶，单页/无
         场景禁用置空——控件固定占位在「操作」行，画布高度恒定不变。"""
         scene = self._active_scene()
         pages = scene.pages if (scene is not None and scene.pages) else None
         page = getattr(self, "_preview_page", 0)
         if pages and len(pages) > 1:
             self._page_nav_var.set(
-                tr("SHT {n} / {t}").format(
+                tr("{n} / {t}").format(
                     n=page + 1, t=len(pages)))
             self._page_prev_btn.state(
                 ["!disabled"] if page > 0 else ["disabled"])
