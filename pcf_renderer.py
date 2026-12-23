@@ -378,6 +378,11 @@ def render_preview_scene(pcf_path, north_axis=None, quadrant=None, paper=None,
     # paper 必须先于 _apply_layout 定稿：面板/分割线/字段/图框按幅面键取
     if paper:
         options.paper = paper
+    # 材料表/切管表列宽比例（旧全局档传参）作兜底，须先于 _apply_layout：
+    # 图幅块内配置的列宽在 _apply_layout 里覆盖（与 _prepare_options 同序，
+    # 放后面会把块内按幅面配置的比例冲掉）
+    options.bom_col_ratios = list(bom_col_ratios) if bom_col_ratios else None
+    options.cut_col_ratios = list(cut_col_ratios) if cut_col_ratios else None
     lay = dict(layout) if layout else {}
     if show_bom is not None or show_cut_table is not None:
         # 覆盖参数写进当前幅面块（拷贝块避免写穿调用方 draft）
@@ -402,9 +407,6 @@ def render_preview_scene(pcf_path, north_axis=None, quadrant=None, paper=None,
         options.nts_max_mm = float(nts_max_mm)
     if skew_deg is not None:
         options.skew_deg = float(skew_deg)
-    # 材料表/切管表列宽比例（GUI 出图设置分区条拖出）；None=默认布局
-    options.bom_col_ratios = list(bom_col_ratios) if bom_col_ratios else None
-    options.cut_col_ratios = list(cut_col_ratios) if cut_col_ratios else None
     # 焊点编号覆盖（预览点击改号/导入 JSON）：空表/None = 纯自动编号
     options.weld_number_overrides = weld_number_overrides or None
 
