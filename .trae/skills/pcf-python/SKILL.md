@@ -87,6 +87,7 @@ PATH="$HOME/upx:$PATH" py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 - 空符号（有意不画）≠查不到回退手绘：_BUILTIN_EMPTY_SYMBOLS（TESO）、_skey_draws_nothing 缓存判定、退化保护**之前** return；TEE-STUB 双写挂点：BRANCH1-POINT 经 point_offsets 吸附主管 CENTRE 页面位
 - **挂点焊三态**（定稿 2026-12-18「按支管口一侧算」）：只看 BRANCH1 侧显式 WELD 记录——本图有=实心 dot；邻图有=空心描边环 r=0.7 w=0.2（无编号不进表）；全套没有=不画。双写两条当一个算（CENTRE 侧跳画、BRANCH1 画实心）；虚线示意焊已废
 - 阀柄独立 skey 归一 START=(0,0)，+X 旋到 SPINDLE-DIRECTION 投影、+Y 旋到轮盘平面内管轴投影
+- **FW 判定双键（定稿 2026-12-23「pcf 字段是 WELD-ATTRIBUTE3 把这个也加上」）**：`_weld_label(comp)` 查 **ITEM-DESCRIPTION 或 WELD-ATTRIBUTE3** 任一文本含 "field" → FW、否则 SW（显式 WELD 与 gap coupling 两分支同口径）——HQSH 语料现场焊信息写在 WELD-ATTRIBUTE3（"Field weld at job site, including offshore"）而 ITEM-DESCRIPTION 全空，单查旧键 11 道全漏成 SW；Weld.description 字段仍存 ITEM-DESCRIPTION 原值（CSV/邻居名不受影响）；FFW（detect_ffw 推导）与 spool 跨界改判 FW 逻辑不变
 
 ### 复合管系整体法兰端方块（FLSO 同款）
 - FP**（PIPE-FIXED）两端自画 + 垫片接点对侧只补手绘复合弯头/三通；方块高按比例孔径正比/NTS 固定 3.8，沿轴宽 0.18·h

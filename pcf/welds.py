@@ -76,10 +76,14 @@ class Weld:
         return (self.x, self.y, self.z)
 
 
-def _weld_label(description: str | None) -> str:
-    """FW when the description says field weld, SW otherwise."""
-    if description and "field" in description.lower():
-        return "FW"
+def _weld_label(comp: Component) -> str:
+    """FW 当 ITEM-DESCRIPTION 或 WELD-ATTRIBUTE3 文本含 field（HQSH 语料
+    的现场焊信息写在 WELD-ATTRIBUTE3「Field weld at job site...」，
+    ITEM-DESCRIPTION 反而全空），否则 SW。"""
+    for key in ("ITEM-DESCRIPTION", "WELD-ATTRIBUTE3"):
+        text = comp.get(key)
+        if text and "field" in str(text).lower():
+            return "FW"
     return "SW"
 
 
@@ -222,7 +226,7 @@ def derive_welds(
             if joint not in WELD_JOINT_TYPES:
                 joint = "BW"
             raw.append(((idx, 0), dict(
-                label=_weld_label(comp.description), joint=joint, source="explicit",
+                label=_weld_label(comp), joint=joint, source="explicit",
                 x=pos[0], y=pos[1], z=pos[2], bore=bore,
                 gap=gap if gap and gap > 1e-9 else None,
                 pipeline=pipeline_of[idx], description=comp.description, uci=comp.uci,
@@ -245,7 +249,7 @@ def derive_welds(
                 carried = joint_from_skey(last_skey)
                 joint = carried if carried in WELD_JOINT_TYPES else "BW"
             raw.append(((idx, 0), dict(
-                label=_weld_label(comp.description), joint=joint, source="coupling",
+                label=_weld_label(comp), joint=joint, source="coupling",
                 x=pos[0], y=pos[1], z=pos[2], bore=eps[0].bore,
                 gap=gap if gap > 1e-9 else None,
                 pipeline=pipeline_of[idx], description=comp.description, uci=comp.uci,
