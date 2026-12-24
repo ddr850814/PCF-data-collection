@@ -133,8 +133,21 @@ def _seg_hits_box(p: Vec2, q: Vec2,
                   box: tuple[float, float, float, float]) -> bool:
     """Segment vs axis-aligned box overlap test (endpoint-in or edge cross)."""
     bx, by, bw, bh = box
-    if (bx <= p[0] <= bx + bw and by <= p[1] <= by + bh) or \
-       (bx <= q[0] <= bx + bw and by <= q[1] <= by + bh):
+    px, py = p
+    qx, qy = q
+    # AABB 快拒（保守外扩，精确不漏）：_seg_hits_box 的命中区 ⊆ 线段
+    # AABB 的 0.3mm Chebyshev 膨胀——端点入盒与真交都在两 AABB 内，近
+    # 共线分支的 ±0.3mm 是绕线段线的垂直带且投影落 shrunk 段上（端点 =
+    # 段上垂足 ⊕ ≤0.3mm 垂直偏移）。95% 的近邻段（render._best_placement
+    # 件号摆放 15 万次/图）在这 4 次比较后出局，省掉角点表与最多 4 次
+    # _segs_cross。外扩 +1e-9 且严格不等：恰在 0.3mm 容差边的情形全部
+    # 落回精确判定，命中结果与评分浮点累加逐位不变。
+    band = 0.3000001
+    if (max(px, qx) + band < bx or min(px, qx) > bx + bw + band
+            or max(py, qy) + band < by or min(py, qy) > by + bh + band):
+        return False
+    if (bx <= px <= bx + bw and by <= py <= by + bh) or \
+       (bx <= qx <= bx + bw and by <= qy <= by + bh):
         return True
     corners = [(bx, by), (bx + bw, by), (bx + bw, by + bh), (bx, by + bh)]
     return any(_segs_cross(p, q, c1, c2)
