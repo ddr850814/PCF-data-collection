@@ -915,23 +915,14 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                 elif ba is not None:
                     tgt, delta = ba, resid_v
                 if tgt is not None:
-                    box = group_boxes[tgt]
-                    for kk in box[4]:
+                    for kk in group_boxes[tgt][4]:
                         pos[kk] = _v2_add(pos[kk], delta)
                     if bq is not None and ba is not None and bq != ba:
-                        other = ba if tgt == bq else bq
-                        merged = group_boxes[other][4]
-                        box[4].extend(merged)
-                        for kk in merged:
-                            key_box[kk] = tgt
-                        group_boxes[other][4] = []
+                        _merge_box(ba if tgt == bq else bq, tgt)
                     elif (bq is None) != (ba is None):
                         # 无包盒的一侧属于正在摆放的当前组，待当前组登记后再合并。
                         pending_merges.add(bq if bq is not None else ba)
-                    xs = [pos[k][0] for k in box[4]]
-                    ys = [pos[k][1] for k in box[4]]
-                    box[0], box[1] = min(xs), min(ys)
-                    box[2], box[3] = max(xs), max(ys)
+                    _refit_box(tgt)
                 else:
                     # 组内闭环（两侧包盒均未登记）：两臂严格伸缩死于方向
                     # 锥死区后，先两臂"只延长"联合贪心吃残差（_joint_
@@ -970,6 +961,34 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
     # BFS 逐组布局：组内从该件最长的跨起步，方向取其投影
     group_boxes: list[list] = []
     key_box: dict[Vec3, int] = {}   # 摆放点 → 所属包盒（锚定组合并用）
+
+    def _merge_box(other: int, bi: int) -> None:
+        """包盒 other 整体并入 bi：图面键迁移进 bi 的包盒，other 清空。"""
+        merged = group_boxes[other][4]
+        group_boxes[bi][4].extend(merged)
+        for kk in merged:
+            key_box[kk] = bi
+        group_boxes[other][4] = []
+
+    def _refit_box(bi: int) -> None:
+        """按包盒 bi 现有图面键重算 bbox。"""
+        box = group_boxes[bi]
+        xs = [pos[kk][0] for kk in box[4]]
+        ys = [pos[kk][1] for kk in box[4]]
+        box[0], box[1] = min(xs), min(ys)
+        box[2], box[3] = max(xs), max(ys)
+
+    def _seal_box(bi: int, new_keys: list[Vec3]) -> None:
+        """组登记收尾：新 keys 并入包盒 bi、吸收 pending_merges、重算 bbox。"""
+        box = group_boxes[bi]
+        box[4].extend(new_keys)
+        for kk in new_keys:
+            key_box[kk] = bi
+        for other in pending_merges:
+            if other != bi:
+                _merge_box(other, bi)
+        _refit_box(bi)
+
     for start in range(len(real)):
         if start in placed:
             continue
@@ -1100,40 +1119,12 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
             # 否则主结构平移后锚定件被撕在原地（腿被拽长的根因）
             bi = key_box.get(anchor0)
             if bi is not None and (keys or pending_merges):
-                box = group_boxes[bi]
-                box[4].extend(keys)
-                for k in keys:
-                    key_box[k] = bi
-                for other in pending_merges:
-                    if other == bi:
-                        continue
-                    merged = group_boxes[other][4]
-                    box[4].extend(merged)
-                    for k in merged:
-                        key_box[k] = bi
-                    group_boxes[other][4] = []
-                xs = [pos[k][0] for k in box[4]]
-                ys = [pos[k][1] for k in box[4]]
-                box[0], box[1] = min(xs), min(ys)
-                box[2], box[3] = max(xs), max(ys)
+                _seal_box(bi, keys)
             continue
         if keys:
             bi = len(group_boxes)
-            key_box.update({k: bi for k in keys})
-            group_boxes.append([0.0, 0.0, 0.0, 0.0, keys])
-            box = group_boxes[bi]
-            for other in pending_merges:
-                if other == bi:
-                    continue
-                merged = group_boxes[other][4]
-                box[4].extend(merged)
-                for k in merged:
-                    key_box[k] = bi
-                group_boxes[other][4] = []
-            xs = [pos[k][0] for k in box[4]]
-            ys = [pos[k][1] for k in box[4]]
-            box[0], box[1] = min(xs), min(ys)
-            box[2], box[3] = max(xs), max(ys)
+            group_boxes.append([0.0, 0.0, 0.0, 0.0, []])
+            _seal_box(bi, keys)
 
     if not pos:
         return None
