@@ -105,7 +105,6 @@ PATH="$HOME/upx:$PATH" py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 - **管线分色（合并图默认开 pipeline_colors）**：直管/符号经 `_paint_color(proj, base)` gate（pipeline_colors 置位返回 None 跟随管线色）；端口符号同 gate（合并图跟管线色）；调色板 _PIPELINE_PALETTE 14 色，原材料表栏位改画管线图例
 - **端口/焊缝分离**：端口=组件连接码、焊缝=WELD 记录，正交概念。SWF 只由端口层贴（`_swf_port_targets` 枚举 SW 码端口、含 PIPE、朝向=宿主最近邻接点−端口），延后统一绘；_draw_weld_symbol 只画焊点
 - **焊点统一 1.4mm 直径**：实心/示意焊虚环 r=0.7、分页幻影 1.4；虚线样式区分幻影/真实
-- **焊点符号 NTS 按 SKEY 画（定稿 2026-12-24「焊点不按比例模式绘图改成用 skey」）**：不按比例模式（`proj.proportional=False`）`_draw_weld_symbol` 按 WELD 记录自身 SKEY 查符号库（`find_symbol_full`，ALIAS.asc：WW/WS/WF/WO/WM…）画焊点符号——整符号等比缩到固定 **4.5mm**（同普通符号 NTS 档）、包围盒中心对准焊点位、X 轴顺管道走向（`_nearest_pipe_run_dir`）+ 横向 `_across_v`、笔画 0.2、`record=False`（骑管线上不进尺寸评分集）；无 SKEY / 查无符号（gap 耦合、邻近推导 FFW）回退 **1.4mm 实心点**；**按比例模式维持实心点不改**；`Weld.skey` 字段存 WELD 记录 SKEY（explicit 分支填，gap coupling/FFW 留空）。实测 2105-SC-00500：WW 2 道各 243 段（ALIAS.asc WW 同心圆靶形，库内最重）+ WS 22 道各 15 段
 
 ### END-POSITION 与接图点
 - END-POSITION-OPEN/CLOSED 是声明止点（经 _is_run_terminus 校验），置信高于连通图行走；END-CONNECTION-\* 为跨管线接续

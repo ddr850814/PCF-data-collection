@@ -2561,7 +2561,7 @@ def _render_document(
             # 照常）
             with canvas.tagged("weld", weld.number, wkey,
                                auto_numbers.get(wkey, weld.number)):
-                _draw_weld_symbol(canvas, projector, weld, dot, doc)
+                _draw_weld_symbol(canvas, projector, weld, dot)
         nps = format_bore(weld.bore, doc.units_bore) if weld.bore else "?"
         weld_positions.append(WeldPosition(
             number=weld.number, label=weld.label, joint=weld.joint, nps=nps,

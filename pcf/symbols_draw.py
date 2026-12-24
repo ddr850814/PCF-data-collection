@@ -3552,7 +3552,7 @@ def _draw_olet(canvas: _Canvas, proj: Projector, centre: Vec2, branch: Vec2,
 
 
 def _draw_weld_symbol(canvas: _Canvas, proj: Projector, weld: Weld,
-                      dot: Vec2, doc=None) -> None:
+                      dot: Vec2) -> None:
     """The symbol for one weld: a filled dot.
 
     Socket-weld marks are a port-layer concern（端口/焊缝分离定稿
@@ -3568,65 +3568,8 @@ def _draw_weld_symbol(canvas: _Canvas, proj: Projector, weld: Weld,
     焊点统一 1.4mm 直径（r=0.7，实心/空心环同尺寸，用户定稿 2026-12-18）：
     与分页幻影焊点（render.py _draw_phantom_mate 的 1.4mm 虚线圆）一致；
     预览悬停高亮盖本体 bbox、自动跟随缩到同尺寸。
-
-    NTS 按 SKEY 画（用户定稿 2026-12-24「焊点不按比例模式绘图改成用
-    skey」）：不按比例模式（proj.proportional=False）按 WELD 记录自身
-    SKEY（WW/WS/WF/WO/WM…）查符号库画对应焊点符号，查不到/无 SKEY
-    （gap 耦合、邻近推导 FFW）回退实心点；按比例模式维持实心点不变。
     """
-    if (doc is not None and not getattr(proj, "proportional", True)
-            and _draw_weld_skey_symbol(canvas, proj, weld, dot, doc)):
-        return
     canvas.dot(dot, r=0.7)
-
-
-def _draw_weld_skey_symbol(canvas: _Canvas, proj: Projector, weld: Weld,
-                           dot: Vec2, doc) -> bool:
-    """不按比例模式焊点符号：按 WELD 的 SKEY 查符号库（WW/WS/WF/WO/WM…）。
-
-    整符号等比缩到固定 4.5mm（与普通符号 NTS 档同尺寸），包围盒中心对准
-    焊点位、X 轴顺管道走向（_nearest_pipe_run_dir，同支架符号），笔画
-    0.2、record=False（骑在管线上，不进尺寸评分集）。查无符号或几何退化
-    返回 False，调用方回退 1.4mm 实心点。
-    """
-    skey = (weld.skey or "").strip().upper()
-    if not skey:
-        return False
-    try:
-        from .asc_symbols import find_symbol_full
-        found = find_symbol_full(skey)
-    except Exception:
-        found = None
-    if not found or not found[0]:
-        return False
-    sym = found[0]
-    xs = [c for seg in sym for c in (seg[0], seg[2])]
-    ys = [c for seg in sym for c in (seg[1], seg[3])]
-    if not xs or not ys:
-        return False
-    cx = (min(xs) + max(xs)) / 2.0
-    cy = (min(ys) + max(ys)) / 2.0
-    extent = max(max(xs) - min(xs), max(ys) - min(ys), 1e-6)
-    s = 4.5 / extent
-    if getattr(proj, "schematic_scale", 1.0) != 1.0:
-        s *= proj.schematic_scale
-    u = (1.0, 0.0)
-    v = (0.0, 1.0)
-    wp = (weld.x, weld.y, weld.z)
-    run = _nearest_pipe_run_dir(proj, doc, dot, wp)
-    if run is not None:
-        d, dw = run
-        ln = _v2_len(d)
-        if ln > 1e-9:
-            u = (d[0] / ln, d[1] / ln)
-        v = _across_v(proj, dw, wp, u) or _v2_perp(u)
-    for x1, y1, x2, y2 in sym:
-        a = (dot[0] + (x1 - cx) * s * u[0] + (y1 - cy) * s * v[0],
-             dot[1] + (x1 - cx) * s * u[1] + (y1 - cy) * s * v[1])
-        b = (dot[0] + (x2 - cx) * s * u[0] + (y2 - cy) * s * v[0],
-             dot[1] + (x2 - cx) * s * u[1] + (y2 - cy) * s * v[1])
-        canvas.line(a, b, width=0.2, record=False)
-    return True
 
 
 # --- 传统 Isogen 管架符号 ---------------------------------------------------
