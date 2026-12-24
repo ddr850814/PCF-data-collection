@@ -1234,8 +1234,9 @@ class PcfApp:
             if item.kind == "text":
                 if not include_furniture and item.tags and "furniture" in item.tags:
                     continue
-                if HAS_AA and item.matrix is not None:
-                    continue   # 斜切文字已按 CTM 变形贴进位图层
+                if HAS_AA and (item.matrix is not None or
+                               float(getattr(item, "wf", 1.0) or 1.0) != 1.0):
+                    continue   # 斜切/宽度因子文字已贴位图层
                 self._draw_scene_text(c, item, PX, PY, k,
                                       ("elem", str(i), "text"))
         if not include_furniture:
@@ -1376,6 +1377,17 @@ class PcfApp:
             font, ascent = self._scene_font(item.size, item.bold, k,
                                             cjk=cjk, family=fam)
             x, y = item.pts[0]
+            if float(getattr(item, "wf", 1.0) or 1.0) != 1.0:
+                # DXF 宽度因子（无 PIL 仿射的降级）：按记录宽度（已含
+                # 因子）逐字符压缩步进——总宽与 PDF 一致，字形不缩
+                widths = item.widths or tuple(
+                    font.measure(ch) / k for ch in item.text)
+                adv = 0.0
+                for ch, w in zip(item.text, widths):
+                    c.create_text(PX(x + adv), PY(y) - ascent, text=ch,
+                                  fill=col, font=font, anchor="nw", tags=tag)
+                    adv += w
+                return
             # fpdf text() 的 y 是基线；Tk anchor=nw 从顶画，先减 ascent
             c.create_text(PX(x), PY(y) - ascent, text=item.text,
                           fill=col, font=font, anchor="nw", tags=tag)
@@ -1457,7 +1469,13 @@ class PcfApp:
             if item.kind == "text":
                 if item.matrix is not None:
                     self._pil_matrix_text(img, item, PX, PY, k, ss)
-                continue          # 水平文字走 Tk 层；矩阵字已贴位图
+                elif float(getattr(item, "wf", 1.0) or 1.0) != 1.0 and \
+                        (include_furniture or
+                         not (item.tags and "furniture" in item.tags)):
+                    # DXF 41 宽度因子文字：贴位图做水平压缩（同 PDF 的
+                    # 字形 stretching，整串总宽与出图一致）
+                    self._pil_matrix_text(img, item, PX, PY, k, ss)
+                continue          # 水平文字走 Tk 层；矩阵/宽度因子字已贴位图
             if not include_furniture and item.tags and "furniture" in item.tags:
                 continue   # 家具固定角落画，不随场景变换
             col = tuple(item.color)
@@ -1501,7 +1519,10 @@ class PcfApp:
         的逐字符旋转（降级路径）。
         """
         from PIL import Image, ImageDraw
-        m = item.matrix
+        m = item.matrix or (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+        # DXF 41 宽度因子：基线方向整体压缩（字形+间距，同 fpdf
+        # stretching）；字高不缩（cy 不动、scale 用原 CTM 模长）
+        wf = float(getattr(item, "wf", 1.0) or 1.0)
         bx, by = item.pts[0]
         cjk = self._text_has_cjk(item.text)
         scale = math.hypot(m[0], m[1]) or 1.0
@@ -1528,7 +1549,7 @@ class PcfApp:
         # （cx = 基线方向、cy = 文字空间 +y 即 -(字形上方向)）——草稿
         # 字体已按 pt·25.4/72·k·ss 渲染（=超采样分辨率），向量再乘
         # k·ss 会放大 k·ss 倍
-        cx = (m[0], m[1])
+        cx = (m[0] * wf, m[1] * wf)
         cy = (m[2], m[3])
         # 锚点先过 CTM 映到页面毫米（pts[0] 是变换前的局部文字坐标——
         # 老逐字符分支 m[0]·x+m[2]·y+m[4] 同款），再投超采样像素；

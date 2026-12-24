@@ -668,6 +668,7 @@ class SceneItem:
     widths: tuple[float, ...] = ()             # 逐字符字宽 mm（斜切文字排布用）
     tags: tuple = ()                           # 语义标签 ("weld", 3) 等
     font: str = ""                             # DXF 具名字体（Tk 族名，""=默认）
+    wf: float = 1.0                            # DXF 41 宽度因子（水平字符缩放）
 
 
 @dataclass
@@ -712,6 +713,7 @@ class _SceneBackend:
         self._dash: float | None = None
         self._ctm = None
         self._tags: tuple = ()
+        self._stretch = 1.0            # DXF 41 宽度因子（1.0=原宽）
 
     # ---- 状态设置（fpdf2 同名接口）-------------------------------------
     def set_draw_color(self, r, g, b):
@@ -740,6 +742,11 @@ class _SceneBackend:
             family = "Helvetica"   # 度量单例没有 CJK 字体：退西文度量
         _metrics().set_font(family, style=style, size=size)
 
+    def set_stretching(self, percent):
+        # fpdf2 同名接口（DXF 41 宽度因子）：场景端记录进文字条目，
+        # 度量（widths/ink）按因子缩放——预览回放与 PDF 同宽
+        self._stretch = max(0.01, float(percent) / 100.0)
+
     @property
     def font_size_pt(self):
         # fpdf2 同名接口（sheet_tables 列宽折行取当前字号用）：场景后端
@@ -753,12 +760,14 @@ class _SceneBackend:
     @contextmanager
     def local_context(self):
         snap = (self._stroke, self._fill, self._text, self._width,
-                self._size, self._bold, self._dash, self._ctm, self._tags)
+                self._size, self._bold, self._dash, self._ctm, self._tags,
+                self._stretch)
         try:
             yield self
         finally:
             (self._stroke, self._fill, self._text, self._width,
-             self._size, self._bold, self._dash, self._ctm, self._tags) = snap
+             self._size, self._bold, self._dash, self._ctm, self._tags,
+             self._stretch) = snap
 
     @contextmanager
     def tags(self, *tags_):
@@ -872,13 +881,14 @@ class _SceneBackend:
                 cjk = False
             if cjk:
                 met.set_font(_CJK_FAMILY, size=self._size)
-        w = met.get_string_width(txt)
-        widths = tuple(met.get_string_width(ch) for ch in txt)
+        w = met.get_string_width(txt) * self._stretch
+        widths = tuple(met.get_string_width(ch) * self._stretch
+                       for ch in txt)
         cap = _cap_height_mm(self._size)
         self.scene.items.append(SceneItem(
             "text", pts=((x, y),), text=txt, size=self._size,
             color=self._text, bold=self._bold, matrix=self._ctm,
-            widths=widths, tags=self._tags, font=fam))
+            widths=widths, tags=self._tags, font=fam, wf=self._stretch))
         corners = [(x, y - cap), (x + w, y - cap), (x, y), (x + w, y)]
         if self._ctm is not None:
             corners = [_mat_apply(self._ctm, c) for c in corners]
@@ -2100,9 +2110,9 @@ def _draw_dxf_frame(canvas, entities: list, page_w: float,
                 pdf.set_text_color(*rgb)
                 # DXF 41 宽度因子：水平字符缩放（percent）。fpdf 量宽不随
                 # stretching 变，右对齐/居中退进按拉伸后宽度自算；画完还原
-                # 100（fpdf 文字状态不随字体重置）。场景后端无 set_stretching
-                # 也不做逐字水平缩放——预览按原宽降级（hasattr 守卫，同
-                # add_font 先例），仅 PDF 出图还原宽度因子。
+                # 100（fpdf 文字状态不随字体重置）。场景后端 set_stretching
+                # 把因子记进 SceneItem.wf（widths/ink 同步缩放），预览回放
+                # PIL 仿射真压缩、Tk 逐字符步进压缩间距（2026-12-24 定稿）。
                 try:
                     wf = float(ent.get("wf", 1.0) or 1.0)
                 except (TypeError, ValueError):
