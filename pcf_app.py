@@ -208,6 +208,28 @@ def _paper_display(key):
     return f"{size[0]:g}×{size[1]:g}" if size else str(key).upper()
 
 
+def _sheet_title(name: str, used: set[str]) -> str:
+    """PCF 类型名 → 合法 Excel sheet 名（导出兜底）。
+
+    Excel 禁用字符 \\/?*[]: 与首尾单引号会让 Excel 报「工作表属性」
+    修复（openpyxl 对禁字符更是直接 raise）；空名兜底、截 31 字符、
+    按 Excel 不分大小写规则显式去重。PCF 类型来自语料原文，历史语料
+    出过 "! Unable to calculate..." 注释混进类型（解析层已治本），这
+    层是最后一道防线。
+    """
+    title = re.sub(r"[\\*?:/\[\]]", "_", (name or "").strip()).strip("'")
+    if not title:
+        title = "SHEET"
+    title = title[:31]
+    base, n = title, 1
+    while title.lower() in used:
+        suffix = str(n)
+        title = base[:31 - len(suffix)] + suffix
+        n += 1
+    used.add(title.lower())
+    return title
+
+
 class PcfApp:
     """PCF 收集器主应用程序"""
 
@@ -4528,8 +4550,8 @@ class PcfApp:
                 for pl in doc.pipelines:
                     values = {}
                     for a in pl.header_lines:
-                        if a.key == "PIPELINE-REFERENCE":
-                            continue
+                        if a.key == "PIPELINE-REFERENCE" or a.key.startswith("!"):
+                            continue  # "!" 行是 ISOGEN 注释，不是管线属性
                         if a.key not in values and a.key not in pipe_keys:
                             pipe_keys.append(a.key)
                         values[a.key] = _cell(a)
@@ -4545,6 +4567,8 @@ class PcfApp:
                     data = comp_data.setdefault(c.type, {"keys": [], "rows": []})
                     fields, points = {}, {}
                     for a in c.attributes:
+                        if a.key.startswith("!"):
+                            continue  # "!" 行是 ISOGEN 注释，不进字段表
                         val = _cell(a)
                         if a.key.endswith("-POINT") or a.key == "CO-ORDS":
                             n = sum(1 for k in points if k.startswith(a.key + "#")) + 1
@@ -4560,8 +4584,9 @@ class PcfApp:
                     self.status_var.set(tr("导出解析 {c}/{t}").format(c=c, t=t)),
                     self._set_batch_progress(100.0 * c / max(t, 1), False)))
 
+            used_titles: set[str] = set()
             if pipe_rows:
-                ws = wb.create_sheet("PIPELINE")
+                ws = wb.create_sheet(_sheet_title("PIPELINE", used_titles))
                 headers = ["REFERENCE", "FILE"] + pipe_keys
                 for j, h in enumerate(headers):
                     ws.cell(row=1, column=j + 1, value=h)
@@ -4572,7 +4597,7 @@ class PcfApp:
                         ws.cell(row=i + 2, column=3 + j,
                                 value=self._safe_str(pr["values"].get(k)))
             for comp_type, data in comp_data.items():
-                ws = wb.create_sheet(comp_type[:31])
+                ws = wb.create_sheet(_sheet_title(comp_type, used_titles))
                 headers = ["REFERENCE"] + data["keys"]
                 for j, h in enumerate(headers):
                     ws.cell(row=1, column=j + 1, value=h)
