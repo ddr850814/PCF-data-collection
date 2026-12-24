@@ -1867,11 +1867,10 @@ class PcfApp:
         if item.tags and item.tags[0] == "weld":
             self._edit_weld_number(item.tags)      # 单击焊点：改号对话框
             return
-        if item.tags and item.tags[0] == "welderx" and len(item.tags) >= 3:
-            self._edit_weld_number(item.tags)   # 点中 ERECTION 大叉臂=点中焊点
-            return
+        if item.tags and item.tags[0] == "welderx":
+            return    # ERECTION 大叉臂不可点：穿透无动作（用户定稿）
         if item.tags:
-            # 单标签图元（幻影大叉/图例等）tags[1] 不存在——不越界
+            # 单标签图元（图例等）tags[1] 不存在——不越界
             b = item.tags[1] if len(item.tags) > 1 else ""
             self.status_var.set(tr("选中：{a} {b}").format(a=item.tags[0], b=b))
 
