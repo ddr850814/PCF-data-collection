@@ -3859,7 +3859,9 @@ def _crowding_cost(point: Vec2, occupied: list[Vec2]) -> float:
 def _draw_callout_box(canvas: _Canvas, anchor: Vec2, label: str,
                       draw_centre: Vec2,
                       options: list[Vec2] | None = None,
-                      occupied: list[Vec2] | None = None) -> tuple[Vec2, Vec2]:
+                      occupied: list[Vec2] | None = None,
+                      occupied_subtract: list[Vec2] | None = None
+                      ) -> tuple[Vec2, Vec2]:
     """One square or rectangular callout box with a leader to the run.
 
     The single style for **everything the shop has to identify** -- a fitting's
@@ -3867,6 +3869,9 @@ def _draw_callout_box(canvas: _Canvas, anchor: Vec2, label: str,
     Every callout stands clear of the centreline and points at its run -- bare
     labels force proximity-inference, which fails on busy sheets or wherever
     the warp brings two runs close.
+
+    ``occupied_subtract``：障碍集含自身锚点时减去其拥挤代价（_crowding_cost
+    是逐邻居线性求和，减法与按索引排除数学等价）——调用方免建每管过滤副本。
     """
     canvas.pdf.set_font("Helvetica", size=_CALLOUT_FONT)
     tw = canvas.pdf.get_string_width(label)
@@ -3877,7 +3882,9 @@ def _draw_callout_box(canvas: _Canvas, anchor: Vec2, label: str,
             options, box_w, box_h, draw_centre,
             min_leader=_CALLOUT_LEADER_MM, avoid_geometry=True,
             clearance=_CALLOUT_CLEARANCE_MM,
-            anchor_cost=lambda p: _crowding_cost(p, occupied or []))
+            anchor_cost=lambda p: (
+                _crowding_cost(p, occupied or [])
+                - _crowding_cost(p, occupied_subtract or [])))
     else:
         pos = canvas.place_label(anchor, box_w, box_h, draw_centre,
                                  min_leader=_CALLOUT_LEADER_MM,
@@ -3922,6 +3929,9 @@ def _draw_callouts(canvas: _Canvas, proj: Projector, comps, anchors, bom_rows,
     """
     callouts: list[Callout] = []
     dots = list(weld_dots or [])
+    # 全量障碍集建一次（原每根管重建 filtered 列表是 O(P²)）：排除自身
+    # 锚点经 occupied_subtract 代价减法（线性求和，等价按索引排除）
+    occupied_all: list[Vec2] = list(anchors.values()) + dots
 
     # -- pass 1: pipe item-number callouts（Isogen 惯例：直管也标 BOM 项号） --
     for idx, (comp, _ref) in enumerate(comps):
@@ -3939,12 +3949,12 @@ def _draw_callouts(canvas: _Canvas, proj: Projector, comps, anchors, bom_rows,
         # What the foot must keep clear of: every *other* component's anchor and
         # every weld dot -- the pipe's own anchor is one of the candidates, not
         # an obstacle.
-        occupied = [p for i, p in anchors.items() if i != idx] + dots
         with canvas.tagged("callout", label):
             anchor, pos = _draw_callout_box(
                 canvas, anchor, label, draw_centre,
                 options=_pipe_anchor_options(comp, proj) or [anchor],
-                occupied=occupied)
+                occupied=occupied_all,
+                occupied_subtract=[anchors[idx]])
         callouts.append(Callout(
             item=label, kind="pipe", x_mm=round(pos[0], 2), y_mm=round(pos[1], 2),
             anchor_x_mm=round(anchor[0], 2), anchor_y_mm=round(anchor[1], 2)))
@@ -3954,6 +3964,15 @@ def _draw_callouts(canvas: _Canvas, proj: Projector, comps, anchors, bom_rows,
     # 没有法兰时不并入阀门、三通等父件，单独出“螺栓/垫片”球标。
     flanges = [(i, comp) for i, (comp, _ref) in enumerate(comps)
                if looks_like_flange(comp.type, comp.description, comp.skey)]
+    # 法兰点网格桶（原每垫片/螺栓 × 全法兰 × 全点 any() 是 O(children×F×
+    # pts) 全量 dist）：格边=容差，27 邻桶覆盖圈内候选；命中取法兰索引
+    # 最小者（与原 next() 按列表序取第一个数学一致）
+    _fcell: dict[tuple[int, int, int], list[tuple[int, Vec3]]] = {}
+    for i, flange in flanges:
+        for q in flange.all_points():
+            _fcell.setdefault(
+                (round(q.xyz[0] / tolerance), round(q.xyz[1] / tolerance),
+                 round(q.xyz[2] / tolerance)), []).append((i, q.xyz))
     flange_children: dict[int, dict[str, str]] = {}
     loose_children: dict[tuple[str, str], dict[str, str]] = {}
     loose_anchors: dict[tuple[str, str], Vec2] = {}
@@ -3965,11 +3984,19 @@ def _draw_callouts(canvas: _Canvas, proj: Projector, comps, anchors, bom_rows,
         child_points = child.all_points()
         if child_row is None or not child_points:
             continue
-        near_flange = next((
-            i for i, flange in flanges
-            if any(geometry.dist(p.xyz, q.xyz) <= tolerance
-                   for p in child_points for q in flange.all_points())
-        ), None)
+        hits: set[int] = set()
+        for p in child_points:
+            cx, cy, cz = (round(p.xyz[0] / tolerance),
+                          round(p.xyz[1] / tolerance),
+                          round(p.xyz[2] / tolerance))
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for dz in (-1, 0, 1):
+                        for fi, qxyz in _fcell.get(
+                                (cx + dx, cy + dy, cz + dz), ()):
+                            if geometry.dist(p.xyz, qxyz) <= tolerance:
+                                hits.add(fi)
+        near_flange = min(hits) if hits else None
         if near_flange is not None:
             group = flange_children.setdefault(near_flange, {})
         else:

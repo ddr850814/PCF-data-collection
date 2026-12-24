@@ -100,9 +100,25 @@ def collapse_pairs(info: SheetInfo, skip: frozenset[int] = frozenset()
                 and _seg_overlap(seg_a, seg_b, ua) >= _COLLAPSE_OVERLAP_MM)
 
     ids = sorted(segs_by_comp)
+    # 包盒粗筛（原组件两两 any(_hit) 是 O(n²)×段对精判）：两组件段集的
+    # AABB 间距 > _COLLAPSE_NEAR_MM 时任何段对都不可能近到阈值内，直接
+    # 跳过精判——平行/重叠判定阈值不变，只省掉远距对的空转
+    boxes_c: dict[int, tuple[float, float, float, float]] = {}
+    for i in ids:
+        xs, ys = [], []
+        for a, b in segs_by_comp[i]:
+            xs.extend((a[0], b[0]))
+            ys.extend((a[1], b[1]))
+        boxes_c[i] = (min(xs), min(ys), max(xs), max(ys))
     pairs: set[tuple[int, int]] = set()
     for x, i in enumerate(ids):
+        bi = boxes_c[i]
         for j in ids[x + 1:]:
+            bj = boxes_c[j]
+            if (max(bi[0] - bj[2], bj[0] - bi[2], 0.0) ** 2
+                    + max(bi[1] - bj[3], bj[1] - bi[3], 0.0) ** 2) \
+                    >= _COLLAPSE_NEAR_MM ** 2:
+                continue
             if any(_hit(sa, sb) for sa in segs_by_comp[i]
                    for sb in segs_by_comp[j]):
                 pairs.add((i, j))

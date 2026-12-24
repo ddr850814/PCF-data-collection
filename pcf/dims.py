@@ -135,8 +135,31 @@ def _collect_landmarks(doc: PcfDocument,
 
     landmarks: list[_Landmark] = []
 
+    # tol*4 半径去重的网格索引（原对 landmarks 全列表线性扫是 O(L²)，大
+    # 图数千次全量 dist）：格边=去重半径，27 邻桶必覆盖圈内全部候选；
+    # 候选按列表序取（first-match 语义与原线性扫描逐点一致）
+    _g = tol * 4
+    _grid: dict[tuple[int, int, int], list[int]] = {}
+
+    def _cell(p: Vec3) -> tuple[int, int, int]:
+        return (round(p[0] / _g), round(p[1] / _g), round(p[2] / _g))
+
+    def _cands(point: Vec3) -> list[int]:
+        cx, cy, cz = _cell(point)
+        out: list[int] = []
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    out.extend(_grid.get((cx + dx, cy + dy, cz + dz), ()))
+        out.sort()
+        return out
+
+    def _bucket(li: int, cell: tuple[int, int, int]) -> None:
+        _grid.setdefault(cell, []).append(li)
+
     def add(point: Vec3, name: str, rank: int) -> None:
-        for existing in landmarks:
+        for li in _cands(point):
+            existing = landmarks[li]
             d = geometry.dist(existing.point, point)
             if d <= tol * 4:
                 # 变径端（RED LG/RED SM）与近旁其它地标落在 tol*4 内但不同点：
@@ -146,18 +169,31 @@ def _collect_landmarks(doc: PcfDocument,
                 incoming_red = name in _REDUCER_LANDMARK_NAMES
                 existing_red = existing.name in _REDUCER_LANDMARK_NAMES
                 if incoming_red != existing_red and d > _COINCIDENT_EPS:
-                    landmarks.append(_Landmark(point=point, name=name, rank=rank))
+                    new = _Landmark(point=point, name=name, rank=rank)
+                    landmarks.append(new)
+                    _bucket(len(landmarks) - 1, _cell(new.point))
                     return
                 if rank < existing.rank:
                     # 名字/级别/锚点一起换：名与点必须一致（INSTR 端 rank0
                     # 压过近旁 FLG FACE 时，点不换会得到"名字是 INSTR、位
                     # 置在法兰面"的杂交 landmark——链配出的档跨错区间
                     # （2105-PA-32314 的 182 含垫片大档压住 178 本体档）。
+                    # 点换了格要重挂（旧格残留会让后续 add 找不到它）
+                    old_cell = _cell(existing.point)
                     existing.name = name
                     existing.rank = rank
                     existing.point = point
+                    new_cell = _cell(point)
+                    if new_cell != old_cell:
+                        try:
+                            _grid[old_cell].remove(li)
+                        except (KeyError, ValueError):
+                            pass
+                        _bucket(li, new_cell)
                 return
-        landmarks.append(_Landmark(point=point, name=name, rank=rank))
+        new = _Landmark(point=point, name=name, rank=rank)
+        landmarks.append(new)
+        _bucket(len(landmarks) - 1, _cell(new.point))
 
     # -- pass 1: the points a fitter lays out to ---------------------------
     speaks_for_itself: set[int] = set()

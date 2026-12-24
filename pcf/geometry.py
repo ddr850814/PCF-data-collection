@@ -143,13 +143,10 @@ class ConnectivityGraph:
         buckets: dict[tuple[int, int, int], list[int]] = defaultdict(list)
         for idx, comp in enumerate(self.components):
             for pt in comp.connection_points():
-                key = self._quantize(pt.xyz)
-                # Register in the 27 neighbouring cells so near-boundary
-                # points still meet.
-                for dx in (-1, 0, 1):
-                    for dy in (-1, 0, 1):
-                        for dz in (-1, 0, 1):
-                            buckets[(key[0] + dx, key[1] + dy, key[2] + dz)].append(idx)
+                # 只注册本格、查侧扫 27 邻格（与原「注册 27 邻格、查本格」
+                # 相遇条件对称等价：两格各轴差 ≤1 才可能同在对方圈内）；
+                # 桶元素总量从 点数×27 降到 点数×1，append/内存同比例降
+                buckets[self._quantize(pt.xyz)].append(idx)
 
         # 同一对组件在多个共享桶会重复 _touches 测试（幂等纯浪费）——
         # seen 去重每对只测一次；adjacency 的 add 集合幂等，结果不变
@@ -157,16 +154,23 @@ class ConnectivityGraph:
         for idx, comp in enumerate(self.components):
             for pt in comp.connection_points():
                 key = self._quantize(pt.xyz)
-                for other in buckets.get(key, ()):
-                    if other == idx:
-                        continue
-                    pair = (idx, other) if idx < other else (other, idx)
-                    if pair in seen_pairs:
-                        continue
-                    seen_pairs.add(pair)
-                    if self._touches(comp, self.components[other]):
-                        self.adjacency[idx].add(other)
-                        self.adjacency[other].add(idx)
+                for dx in (-1, 0, 1):
+                    for dy in (-1, 0, 1):
+                        for dz in (-1, 0, 1):
+                            for other in buckets.get(
+                                    (key[0] + dx, key[1] + dy,
+                                     key[2] + dz), ()):
+                                if other == idx:
+                                    continue
+                                pair = (idx, other) if idx < other \
+                                    else (other, idx)
+                                if pair in seen_pairs:
+                                    continue
+                                seen_pairs.add(pair)
+                                if self._touches(
+                                        comp, self.components[other]):
+                                    self.adjacency[idx].add(other)
+                                    self.adjacency[other].add(idx)
 
         # Set-on attachments (olets, supports): the rider's CENTRE-POINT sits
         # mid-pipe, far from any pipe endpoint, so buckets never pair them.

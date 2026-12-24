@@ -3272,9 +3272,19 @@ _LINE_TIE_STUB_MM = 6.0   # 跨管线虚线示意短管的图面长度
 
 
 def _sheet_line_refs(doc: PcfDocument) -> set[str]:
-    """本图所有管线号（PIPELINE-REFERENCE 属性）。"""
-    return {p.reference.strip() for p in doc.pipelines
-            if p.reference and p.reference.strip()}
+    """本图所有管线号（PIPELINE-REFERENCE 属性）。
+
+    结果挂 doc 实例缓存（同 model_tolerance 模式）：接点类型判定每个
+    接点都要问一遍，管线号解析后不变；splitmerge 复制式新文档天然新
+    缓存，无需显式失效。
+    """
+    cached = getattr(doc, "_sheet_line_refs_cache", None)
+    if cached is not None:
+        return cached
+    own = {p.reference.strip() for p in doc.pipelines
+           if p.reference and p.reference.strip()}
+    doc._sheet_line_refs_cache = own
+    return own
 
 
 def _junction_kind(doc: PcfDocument, cont: Continuation,
@@ -3363,10 +3373,14 @@ def _neighbour_mates(doc: PcfDocument, cont: Continuation,
     """邻图在接点上的紧邻零件（分图幻影件的素材，每图至多一两件）。"""
     tol = geometry.model_tolerance(doc) * 4
     # 本图 CONTINUATION/EXCLUDE 副本（导出器双写的对侧边界件）：已按虚
-    # 线画出，同 UCI 的邻图零件不再重复画幻影
-    local_copies = {c.uci for c in doc.real_components()
-                    if (c.is_continuation_copy() or c.material_excluded())
-                    and c.uci}
+    # 线画出，同 UCI 的邻图零件不再重复画幻影。副本 UCI 集是 doc 级不
+    # 变量（每个接点重建全扫 real_components 是纯浪费），挂 doc 缓存
+    local_copies = getattr(doc, "_local_copy_ucis_cache", None)
+    if local_copies is None:
+        local_copies = {c.uci for c in doc.real_components()
+                        if (c.is_continuation_copy() or c.material_excluded())
+                        and c.uci}
+        doc._local_copy_ucis_cache = local_copies
     out: list[Component] = []
     seen: set[int] = set()
     for name in cont.sheets:
@@ -3614,17 +3628,22 @@ def _tie_in_geometry_present(doc: PcfDocument, cont: Continuation) -> bool:
     不在 connection_points 里。
     """
     tol = geometry.model_tolerance(doc) * 4
-    for comp in doc.real_components():
-        cls = classify(comp.type, comp.skey)
-        if cls in ("WELD", "BOLT", "GASKET", "SUPPORT", "MESSAGE"):
-            continue
-        if not (comp.is_continuation_copy() or comp.material_excluded()
-                or cls in ("OLET", "TEE", "CROSS")):
-            continue
-        if any(geometry.dist(p.xyz, cont.point) <= tol
-               for p in comp.all_points()):
-            return True
-    return False
+    # 候选件点集挂 doc 缓存（原每个跨管线接点全量扫 real_components×
+    # all_points）：多页图按页数×接点数放大；判定只依赖文档内容，复制
+    # 式新文档天然新缓存
+    pts = getattr(doc, "_tie_in_pts_cache", None)
+    if pts is None:
+        pts = []
+        for comp in doc.real_components():
+            cls = classify(comp.type, comp.skey)
+            if cls in ("WELD", "BOLT", "GASKET", "SUPPORT", "MESSAGE"):
+                continue
+            if not (comp.is_continuation_copy() or comp.material_excluded()
+                    or cls in ("OLET", "TEE", "CROSS")):
+                continue
+            pts.extend(p.xyz for p in comp.all_points())
+        doc._tie_in_pts_cache = pts
+    return any(geometry.dist(p, cont.point) <= tol for p in pts)
 
 
 def _draw_line_tie_in(canvas: _Canvas, proj: Projector, cont: Continuation,
