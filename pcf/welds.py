@@ -57,6 +57,12 @@ class Weld:
     pipeline: str
     description: str | None
     uci: str | None
+    # 派生源记录（WELD/gap 耦合）自带 ERECTION-ITEM 触发属性 → 图面焊点
+    # 叠加大叉 X（用户定稿 2026-12-24「WELD 记录自带 ERE」）；无值触发
+    # 属性 comp.has() 判存在。数据实况：语料 WELD 全无此属性、常温除盐水
+    # 88 道 WELD 自带的全是 FABRICATION-ITEM——现测试文件零命中，纯
+    # 规范级支持
+    erection_mark: bool = False
     neighbors: list[str] = field(default_factory=list)
     # `insert_toward` = a point on the side the pipe/nipple/swage enters from --
     # a socket weld symbol is a bracket opening towards the inserted member. None
@@ -234,6 +240,7 @@ def derive_welds(
             raw.append(((idx, 0), dict(
                 label=_weld_label(comp), joint=joint, source="explicit",
                 repeat=comp.get("REPEAT-WELD-IDENTIFIER"),
+                erection_mark=comp.has("ERECTION-ITEM"),
                 x=pos[0], y=pos[1], z=pos[2], bore=bore,
                 gap=gap if gap and gap > 1e-9 else None,
                 pipeline=pipeline_of[idx], description=comp.description, uci=comp.uci,
@@ -258,6 +265,7 @@ def derive_welds(
             raw.append(((idx, 0), dict(
                 label=_weld_label(comp), joint=joint, source="coupling",
                 repeat=comp.get("REPEAT-WELD-IDENTIFIER"),
+                erection_mark=comp.has("ERECTION-ITEM"),
                 x=pos[0], y=pos[1], z=pos[2], bore=eps[0].bore,
                 gap=gap if gap > 1e-9 else None,
                 pipeline=pipeline_of[idx], description=comp.description, uci=comp.uci,

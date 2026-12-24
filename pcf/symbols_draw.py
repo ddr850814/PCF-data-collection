@@ -3568,8 +3568,19 @@ def _draw_weld_symbol(canvas: _Canvas, proj: Projector, weld: Weld,
     焊点统一 1.4mm 直径（r=0.7，实心/空心环同尺寸，用户定稿 2026-12-18）：
     与分页幻影焊点（render.py _draw_phantom_mate 的 1.4mm 虚线圆）一致；
     预览悬停高亮盖本体 bbox、自动跟随缩到同尺寸。
+
+    ERECTION-ITEM 大叉 X（用户定稿 2026-12-24「WELD 记录自带 ERE」）：
+    派生源记录自带 ERECTION-ITEM 触发属性时在焊点叠 ±1.5mm 对角大叉
+    （笔画 0.35、record=False 不进尺寸评分集——与 dot 同原则骑在管线上）。
+    画在 tagged("weld") 上下文内：点/框选 X 也能拾取焊点。
     """
     canvas.dot(dot, r=0.7)
+    if weld.erection_mark:
+        r = 1.5
+        canvas.line((dot[0] - r, dot[1] - r), (dot[0] + r, dot[1] + r),
+                    width=0.35, record=False)
+        canvas.line((dot[0] - r, dot[1] + r), (dot[0] + r, dot[1] - r),
+                    width=0.35, record=False)
 
 
 # --- 传统 Isogen 管架符号 ---------------------------------------------------
