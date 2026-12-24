@@ -331,22 +331,12 @@ def _merge_bent_piece(
     )
 
 
-def _bend_piece(
-    comp: Component,
-    idx: int,
-    pipeline: str,
-    comps: list[Component],
-    graph: geometry.ConnectivityGraph,
-    doc: PcfDocument,
-    tolerance: float,
-    inch_factor: float,
-) -> CutPiece:
-    """孤立弯制段单独出件：默认长度取弧长 R·θ，CUT-PIECE-LENGTH 优先。"""
-    eps = comp.end_points
-    end1, end2 = eps[0], eps[1]
-    raw_length = bend_arc_len(comp)
-    length_source = "geometry"
+def _cut_length_overrides(comp: Component, raw_length: float
+                          ) -> tuple[float, str]:
+    """单件切割长度口径：CUT-PIECE-LENGTH 整段取值优先，否则几何长度
+    累加 CUT-PIECE-ALLOWANCE（第二列）。返回 (cut_length, length_source)。"""
     cut_length = raw_length
+    length_source = "geometry"
     override = comp.get("CUT-PIECE-LENGTH")
     if override is not None:
         try:
@@ -363,6 +353,24 @@ def _bend_piece(
                     length_source = "allowance"
                 except ValueError:
                     pass
+    return cut_length, length_source
+
+
+def _bend_piece(
+    comp: Component,
+    idx: int,
+    pipeline: str,
+    comps: list[Component],
+    graph: geometry.ConnectivityGraph,
+    doc: PcfDocument,
+    tolerance: float,
+    inch_factor: float,
+) -> CutPiece:
+    """孤立弯制段单独出件：默认长度取弧长 R·θ，CUT-PIECE-LENGTH 优先。"""
+    eps = comp.end_points
+    end1, end2 = eps[0], eps[1]
+    raw_length = bend_arc_len(comp)
+    cut_length, length_source = _cut_length_overrides(comp, raw_length)
     bore = end1.bore if end1.bore is not None else comp.bore
     return CutPiece(
         label="",
@@ -502,27 +510,7 @@ def build_cutlist(doc: PcfDocument, *, extra_gap: float = 0.0) -> list[CutPiece]
                 continue
         end1, end2 = eps[0], eps[1]
         raw_length = end1.distance_to(end2)
-
-        length_source = "geometry"
-        cut_length = raw_length
-
-        override = comp.get("CUT-PIECE-LENGTH")
-        if override is not None:
-            try:
-                cut_length = float(override.split()[0])
-                length_source = "cut-piece-length"
-            except (ValueError, IndexError):
-                pass
-
-        if length_source == "geometry":
-            for allowance in comp.get_all("CUT-PIECE-ALLOWANCE"):
-                tokens = allowance.split()
-                if len(tokens) >= 2:
-                    try:
-                        cut_length += float(tokens[1])
-                        length_source = "allowance"
-                    except ValueError:
-                        pass
+        cut_length, length_source = _cut_length_overrides(comp, raw_length)
 
         info1 = _end_info(comp, end1, comps, graph, idx, tolerance, inch_factor)
         info2 = _end_info(comp, end2, comps, graph, idx, tolerance, inch_factor)
