@@ -1700,9 +1700,14 @@ class PcfApp:
         if HAS_AA and not (getattr(self, "_layout_edit", False)
                            and getattr(self, "_layout_scene", None) is not None):
             self._draw_scene(ss=1)
-            if getattr(self, "_preview_full_job", None) is None:
-                self._preview_full_job = self.root.after(
-                    180, self._preview_full_render)
+            # 每格重置计时：补质感必须等手势真正静止 180ms 才触发。只挂
+            # 不重置会让它在「首格后 180ms」就插进一次全质感重画——连续
+            # 滚动途中正好撞上草稿快画要躲的那笔开销，滚动发涩。
+            job = getattr(self, "_preview_full_job", None)
+            if job is not None:
+                self.root.after_cancel(job)
+            self._preview_full_job = self.root.after(
+                180, self._preview_full_render)
         else:
             self._redraw_preview()
 
