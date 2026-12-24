@@ -77,9 +77,23 @@ class Weld:
 
 
 def _weld_label(comp: Component) -> str:
-    """FW 当 ITEM-DESCRIPTION 或 WELD-ATTRIBUTE3 文本含 field（HQSH 语料
-    的现场焊信息写在 WELD-ATTRIBUTE3「Field weld at job site...」，
-    ITEM-DESCRIPTION 反而全空），否则 SW。"""
+    """焊点标签（用户定稿 2026-12-24「按这个方案修改」——SKEY 优先三态映射）：
+    1. SKEY 尾码（规范 p106 焊点族）：WS/WO→FW、WF→FFW、WW→SW——
+       Downloads 外部文件实锤（2026-12-24）：500-FW-GPP1 69 道 WS 的
+       WELD-ATTRIBUTE3 装的是 RT/PT 探伤码，纯文本判据全扑空；BOG 18 道
+       WF（field fit）同理由 SKEY 抓出；HQSH 语料 WS+field 双口径一致
+       不受影响。两分支（explicit/coupling 调用点）同口径
+    2. 兜底：ITEM-DESCRIPTION 或 WELD-ATTRIBUTE3 文本含 field→FW
+       （S3D 习惯：HQSH 现场焊信息写在 WELD-ATTRIBUTE3「Field weld
+       at job site...」，ITEM-DESCRIPTION 反而全空）
+    3. 默认 SW"""
+    tail = (comp.skey or "").upper()
+    if tail.endswith(("WS", "WO")):
+        return "FW"
+    if tail.endswith("WF"):
+        return "FFW"
+    if tail.endswith("WW"):
+        return "SW"
     for key in ("ITEM-DESCRIPTION", "WELD-ATTRIBUTE3"):
         text = comp.get(key)
         if text and "field" in str(text).lower():
