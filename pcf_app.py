@@ -1903,10 +1903,9 @@ class PcfApp:
             self.status_var.set(tr("焊点 {n} 已恢复自动编号").format(n=number))
         else:
             try:
-                cur[key] = int(value)
+                cur[key] = int(value)           # 数字号照旧
             except ValueError:
-                self.status_var.set(tr("编号 {v} 不是整数，已忽略").format(v=repr(value)))
-                return
+                cur[key] = value                # 文本原号直存（方案 3 定稿）
             self.status_var.set(tr("焊点 {n} → {v}").format(n=number, v=value))
         self._refresh_weld_tags()
 
@@ -1928,7 +1927,8 @@ class PcfApp:
                 if item.tags and item.tags[0] == "weld":
                     key = item.tags[2]
                     auto = item.tags[3] if len(item.tags) > 3 else item.tags[1]
-                    # 覆盖表值与自动号均为 int，与渲染端 tags 类型契约一致
+                    # 覆盖表值/自动号为 int、文本原号为 str（方案 3 定稿），
+                    # tags 直传显示层不做类型假设
                     item.tags = ("weld", ov.get(key, auto), key, auto)
         # 手动改号标记随之增删（不重渲染整图）
         c = self.preview_canvas

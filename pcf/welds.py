@@ -44,7 +44,8 @@ _NON_WELD_CONNECTIONS = {"FL", "SC", "CP"}
 @dataclass
 class Weld:
     """One derived weld point with its number, label and joint details."""
-    number: int
+    number: int | str             # 自动号/数字声明为 int；REPEAT 文本原号
+                                  # （如 FW-3351-0101-4S）直存 str，图面同显
     label: str                    # SW | FW | FFW
     joint: str | None             # BW | SW | FW | THD ... best-effort
     source: str                   # explicit | coupling | set-on | proximity
@@ -333,10 +334,16 @@ def derive_welds(
         repeat = kw.pop("repeat", None)
         try:
             explicit = int(float(repeat)) if repeat else None
-        except ValueError:
+        except (ValueError, TypeError):
             explicit = None
         if explicit is not None and explicit > 0:  # 0/负数=导出器"无沿用"哨兵
             welds.append(Weld(number=explicit, **kw))
+        elif explicit is None and repeat and str(repeat).strip() not in ("", "0", "/"):
+            # REPEAT 文本原号（方案 3，用户定稿 2026-12-24「图面也显示原
+            # 号」）：Downloads 500-FW 实锤 69 道 "FW-3351-0101-4S" 式焊
+            # 口号（原项目焊号体系），直存 str 图面同显；number 允许
+            # int|str 混排（JSON 覆盖/tracking 对比均透传或 str() 兼容）
+            welds.append(Weld(number=str(repeat).strip(), **kw))
         else:
             auto += 1
             welds.append(Weld(number=auto, **kw))
