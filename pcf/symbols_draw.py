@@ -3604,7 +3604,7 @@ def _draw_weld_symbol(canvas: _Canvas, proj: Projector, weld: Weld,
             for d in arms:
                 canvas.line((dot[0] - rr * d[0], dot[1] - rr * d[1]),
                             (dot[0] + rr * d[0], dot[1] + rr * d[1]),
-                            width=0.35, record=False)
+                            width=0.2, record=False)   # 细线（用户 2026-12-24）
 
 
 # --- 传统 Isogen 管架符号 ---------------------------------------------------
