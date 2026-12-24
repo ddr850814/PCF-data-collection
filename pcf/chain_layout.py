@@ -285,9 +285,10 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
         for j in graph.adjacency.get(i, ()):
             if any(k == j for k, _s in edges.get(i, ())):
                 continue
+            pts_j = _cps(real[j])   # 循环不变量：提出 per-cp 重算（cached 后仅免重复建列表）
             for cp in pts_i:
                 if any(geometry.dist(cp, q) <= tol
-                       and not _across_gasket(cp, q) for q in _cps(real[j])):
+                       and not _across_gasket(cp, q) for q in pts_j):
                     edges.setdefault(i, []).append((j, cp))
                     break
 
