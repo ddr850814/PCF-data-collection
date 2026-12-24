@@ -123,24 +123,33 @@ def model_tolerance(doc: PcfDocument) -> float:
     those joints must still register as connected.
 
     结果挂 doc 实例缓存（全点包围盒扫描每次都全量重算）：渲染一次出
-    图各阶段要问多遍。就地修改文档坐标的调用方须删 ``_model_tol_cache``
-    （splitmerge 复制式构造新文档，天然新缓存，无需显式失效）。
+    图各阶段要问多遍。缓存按结构指纹守卫而非对象身份——deepcopy 会把
+    缓冲值原样带进副本，若副本被管线过滤/减法删件，对象身份不变却已
+    不是同一个模型，纯身份判定会把过期容差一路用下去。Point 冻结不
+    可变，坐标只会随组件增删而变，故 (单位, 管线数, 组件总数) 足以判
+    定 bbox 是否可能变化，成本远低于全量解析坐标。唯一检测不到的是
+    「组件数不变、就地改写 attr.raw 换坐标」——该场景调用方须自行删
+    ``_model_tol_cache``（splitmerge 切管是复制式构造新文档，不在此列）。
     """
+    units = doc.units_coords
+    struct = (units, len(doc.pipelines),
+              sum(len(pl.components) for pl in doc.pipelines))
     cached = getattr(doc, "_model_tol_cache", None)
-    if cached is not None:
-        return cached
+    if cached is not None and cached[0] == struct:
+        return cached[1]
     from .units import coord_to_inch_factor
 
-    floor = 0.11 / coord_to_inch_factor(doc.units_coords)
+    floor = 0.11 / coord_to_inch_factor(units)
     # 只用实体件算包围盒：接图/信息记录（END-CONNECTION/MESSAGE…）的
     # CO-ORDS 可远离主体，混入会虚增对角线 → 容差放大 → 误连
     pts = [p.xyz for c in doc.real_components() for p in c.all_points()]
     box = bounding_box(pts)
     if box is None:
+        doc._model_tol_cache = (struct, floor)
         return floor
     diagonal = dist(box[0], box[1])
     tol = max(diagonal * _REL_TOLERANCE, floor)
-    doc._model_tol_cache = tol
+    doc._model_tol_cache = (struct, tol)
     return tol
 
 
