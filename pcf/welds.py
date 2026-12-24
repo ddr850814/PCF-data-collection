@@ -83,20 +83,51 @@ class Weld:
         return (self.x, self.y, self.z)
 
 
-def _weld_label(comp: Component) -> str:
-    """焊点标签（用户定稿 2026-12-24「文字去掉」——纯 SKEY 尾码映射）：
-    规范 p106 焊点族 WS/WO→FW、WF→FFW、其余（含 WW）→SW；无 SKEY/
-    未知尾码默认 SW。文本判据（ITEM-DESCRIPTION/WELD-ATTRIBUTE3 含
-    field）已删——描述一般全空、ATTRIBUTE3 内容不固定（S3D 装 field
-    文本、500-FW 装 RT/PT 探伤码）不可靠，且 SKEY 已全覆盖（语料 WS+WW
-    双口径结果一致，文本分支从未真正决定过任何焊点）。explicit 与
-    gap coupling 两调用分支同口径。"""
-    tail = (comp.skey or "").upper()
-    if tail.endswith(("WS", "WO")):
-        return "FW"
-    if tail.endswith("WF"):
+# 焊点 SKEY 类别表（用户 2026-12-24「现场焊的skey 还包括很多 SW2 WSD
+# WSSR XX」）——来源 S3D Smart Isogen SystemMaterialData.xml 焊点段
+# （DrawingsIsometric/Alias/Core Components），每项带 Category 属性：
+# ERECTION=现场 / OFFSHORE=海上（并入现场）/ 车间族（WW/WWD/WWST/WM/
+# WMT 等无 Category 属性的默认车间）。尾码匹配（endswith WS/WO/WF）会
+# 漏掉大半变体：WSD 尾是 SD、WSSR 尾是 SR、XX 根本不带 W
+_WELD_SKEY_FW = {
+    # ERECTION 现场族
+    "SW2", "WS", "WST", "WSD", "WSSP", "WSSR", "WSST", "XX", "XXD",
+    # OFFSHORE 海上族（按现行口径并入 FW）
+    "WO", "WOD", "WOF", "WOFD", "WOFT", "WOSR", "WOST", "WOT", "WVST",
+}
+_WELD_SKEY_FFW = {  # ERECTION field-fit 族（现场调整焊）
+    "WF", "WFD", "WFST", "WFT", "WMF", "WMFT",
+}
+
+
+def weld_label_from_skey(skey: str | None) -> str:
+    """焊点 SKEY → FW/FFW/SW。官方类别表精确命中；未列变体按 W 后核心
+    字母兜底（S/O→FW、F→FFW、W/M→SW）——WM 斜切焊族（规范 p106：WM/
+    WMS/WMO/WMF）类别字母在第 3 位；XX 前缀→FW；其余（含无 SKEY）→SW。"""
+    sk = (skey or "").strip().upper()
+    if sk in _WELD_SKEY_FFW:
         return "FFW"
+    if sk in _WELD_SKEY_FW:
+        return "FW"
+    if sk.startswith("W"):
+        core = sk[2] if sk.startswith("WM") and len(sk) > 2 else (
+            sk[1] if len(sk) > 1 else "")
+        if core in ("S", "O"):
+            return "FW"
+        if core == "F":
+            return "FFW"
+    elif sk.startswith("XX"):
+        return "FW"
     return "SW"
+
+
+def _weld_label(comp: Component) -> str:
+    """焊点标签（定稿 2026-12-24 三步收敛：文本判据→尾码匹配→官方类别
+    表）：`weld_label_from_skey(comp.skey)`——explicit 与 gap coupling
+    两调用分支同口径。文本判据（ITEM-DESCRIPTION/WELD-ATTRIBUTE3 含
+    field）已删：描述一般全空、ATTRIBUTE3 内容不固定（S3D 装 field
+    文本、500-FW 装 RT/PT 探伤码）不可靠。"""
+    return weld_label_from_skey(comp.skey)
 
 
 def _is_gap_coupling(comp: Component, inch_factor: float) -> bool:
@@ -240,8 +271,7 @@ def derive_welds(
             raw.append(((idx, 0), dict(
                 label=_weld_label(comp), joint=joint, source="explicit",
                 repeat=comp.get("REPEAT-WELD-IDENTIFIER"),
-                erection_mark=(comp.skey or "").upper().endswith(
-                    ("WS", "WO", "WF")),
+                erection_mark=weld_label_from_skey(comp.skey) != "SW",
                 x=pos[0], y=pos[1], z=pos[2], bore=bore,
                 gap=gap if gap and gap > 1e-9 else None,
                 pipeline=pipeline_of[idx], description=comp.description, uci=comp.uci,
@@ -266,8 +296,7 @@ def derive_welds(
             raw.append(((idx, 0), dict(
                 label=_weld_label(comp), joint=joint, source="coupling",
                 repeat=comp.get("REPEAT-WELD-IDENTIFIER"),
-                erection_mark=(comp.skey or "").upper().endswith(
-                    ("WS", "WO", "WF")),
+                erection_mark=weld_label_from_skey(comp.skey) != "SW",
                 x=pos[0], y=pos[1], z=pos[2], bore=eps[0].bore,
                 gap=gap if gap > 1e-9 else None,
                 pipeline=pipeline_of[idx], description=comp.description, uci=comp.uci,

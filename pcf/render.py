@@ -40,7 +40,8 @@ from .splitmerge import split_pages
 from .units import (coord_to_inch_factor, format_bore, format_feet_inches,
                     format_length, format_mm, is_metric_units)
 from .welds import (GAP_COUPLING_MAX_INCHES, Weld, apply_number_overrides,
-                    component_spools, derive_welds, weld_key)
+                    component_spools, derive_welds, weld_key,
+                    weld_label_from_skey)
 
 from .dimensions_draw import (_ECC_ALIAS_MM, _axis_screen_dirs,
                               _chain_reducer_groups, _dim_chains,
@@ -3439,7 +3440,7 @@ def _draw_phantom_mate(canvas: _Canvas, proj: Projector, doc: PcfDocument,
             with canvas.pdf.local_context():
                 canvas.pdf.set_dash_pattern(dash=0.9, gap=0.7)
                 canvas.pdf.ellipse(at[0] - 0.7, at[1] - 0.7, 1.4, 1.4, style="D")
-                if (comp.skey or "").upper().endswith(("WS", "WO", "WF")):
+                if weld_label_from_skey(comp.skey) != "SW":
                     # 轴测斜投影 X（与实线 X 同族，用户定稿 2026-12-24）：
                     # 两臂 = 排除断点管主轴后另两世界轴的图面投影（60/120°
                     # 等长），X 躺在接头面随投影斜过去；退化回退页面 45° 叉
