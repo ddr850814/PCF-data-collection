@@ -3549,12 +3549,17 @@ class PcfApp:
                     return
                 rs = list(cur_ratios())
                 frac = min(max(e.x / cw, 0.0), 1.0)
-                left, right = sum(rs[:i]), sum(rs[:i + 1])
+                # 左列左缘=前一分隔条位（用户 2026-12-24「一拉就变最小」：
+                # 旧代码 left 取 sum(rs[:i]) 是分隔条自身位置=左列右缘，
+                # rs[i-1]=frac−left 算成拖动位移——抓条微拖即列宽≈0 被钳
+                # 到 rmin 最小值；正确宽度=frac−左列左缘）
+                prev = sum(rs[:i - 1])
+                right = sum(rs[:i + 1])
                 rmin = 4.0 / _ratio_panel_w_mm()
-                frac = min(max(frac, left + rmin), right - rmin)
-                if frac - left <= 0 or right - frac <= 0:
+                frac = min(max(frac, prev + rmin), right - rmin)
+                if frac - prev <= 0 or right - frac <= 0:
                     return
-                rs[i - 1], rs[i] = frac - left, right - frac
+                rs[i - 1], rs[i] = frac - prev, right - frac
                 total = sum(rs)
                 block()[key] = [round(r / total, 6) for r in rs]
                 st["ratios"] = rs
