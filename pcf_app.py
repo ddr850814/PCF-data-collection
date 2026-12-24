@@ -337,6 +337,7 @@ class PcfApp:
         self._preview_scene = None
         self._preview_result = None
         self._preview_page = 0      # NTS 多页时的当前页（scene.pages 索引）
+        self._preview_full_job = None  # 滚轮草稿→全质感补渲染的 after 作业号
         self._hover_weld_idx = None   # 悬停焊点的图元索引；None=未悬停
         self._hover_status = None
         self._weld_items = []          # 当前场景中的焊点图元（悬停拾取只查这些）
@@ -1156,22 +1157,14 @@ class PcfApp:
     def _scene_color(rgb):
         return f"#{rgb[0]:02x}{rgb[1]:02x}{rgb[2]:02x}"
 
-    def _draw_scene(self, include_furniture=False):
-        """按当前缩放/平移状态把缓存场景回放到画布（全矢量，缩放无损）。
-        include_furniture=True 按整页回放、家具图元照画且不叠加 GUI 角标
-        （北向标/焊点标记）——图幅设置预览编辑模式用它画含家具全场景"""
-        scene = self._active_scene()
-        if scene is None:
-            return
-        # NTS 多页：回放当前页（同源后预览与 PDF 同分页，逐页所见即所得）
-        pages = scene.pages or [scene]
-        idx = min(getattr(self, "_preview_page", 0), len(pages) - 1)
-        self._preview_page = idx
-        page = pages[idx]
+    def _preview_view_params(self, page, include_furniture):
+        """当前视图 (k, ox, oy) + 画布尺寸：zoom None = 自动 fit 居中。
+
+        普通预览按全部墨迹 bbox + 6mm 外边距裁剪；布局编辑（include_
+        furniture）按整页——图框本身就是编辑对象。滚轮从 fit 态进入
+        缩放时据此直接固化参数，不再先整帧重画一遍来「物化」fit 视图。
+        """
         c = self.preview_canvas
-        self._clear_weld_hover()
-        # 普通预览无图框：按全部墨迹 bbox 裁剪 + 6mm 外边距（同旧位图版）；
-        # 布局编辑（include_furniture）按整页画——图框本身就是编辑对象
         if include_furniture:
             bx0, by0, bx1, by1 = 0.0, 0.0, page.page_w_mm, page.page_h_mm
         else:
@@ -1189,6 +1182,25 @@ class PcfApp:
         else:
             k = self._preview_zoom
             ox, oy = self._preview_off
+        return (k, ox, oy, cw, ch)
+
+    def _draw_scene(self, include_furniture=False, ss=None):
+        """按当前缩放/平移状态把缓存场景回放到画布（全矢量，缩放无损）。
+        include_furniture=True 按整页回放、家具图元照画且不叠加 GUI 角标
+        （北向标/焊点标记）——图幅设置预览编辑模式用它画含家具全场景。
+        ss 覆盖位图层超采样倍数（滚轮手势传 1 草稿快画，None=_SS 全质感）。
+        """
+        scene = self._active_scene()
+        if scene is None:
+            return
+        # NTS 多页：回放当前页（同源后预览与 PDF 同分页，逐页所见即所得）
+        pages = scene.pages or [scene]
+        idx = min(getattr(self, "_preview_page", 0), len(pages) - 1)
+        self._preview_page = idx
+        page = pages[idx]
+        c = self.preview_canvas
+        self._clear_weld_hover()
+        k, ox, oy, cw, ch = self._preview_view_params(page, include_furniture)
         self._preview_view = (k, ox, oy)
         c.delete("all")
         PX = lambda v: v * k + ox           # 页 mm → 画布 px
@@ -1196,7 +1208,7 @@ class PcfApp:
         if HAS_AA:
             # 抗锯齿路径：矢量层画进超采样 PIL 图，LANCZOS 降采样贴底
             self._draw_scene_vectors_pil(c, page.items, PX, PY, k, cw, ch,
-                                         include_furniture)
+                                         include_furniture, ss)
         else:
             for i, item in enumerate(page.items):
                 if item.kind == "text":
@@ -1457,12 +1469,13 @@ class PcfApp:
             start += period
 
     def _draw_scene_vectors_pil(self, c, items, PX, PY, k, cw, ch,
-                                include_furniture=False):
+                                include_furniture=False, ss=None):
         """矢量层 → _SS× 超采样 PIL 图 → LANCZOS 降采样 → 贴画布底层。
         水平文字仍用 Tk 系统字体；带矩阵的文字（iso 斜切/旋转）按 CTM
         真仿射变形画进位图——Tk create_text 只有刚性旋转画不出斜切变形
-        （用户实锤 2026-12-16「预览里的字只是转动 没有变形」）。"""
-        ss = _SS
+        （用户实锤 2026-12-16「预览里的字只是转动 没有变形」）。
+        ss=None 用默认 _SS；滚轮手势传 1 跳过超采样（草稿快画）。"""
+        ss = ss or _SS
         img = Image.new("RGB", (max(1, cw * ss), max(1, ch * ss)), (255, 255, 255))
         d = ImageDraw.Draw(img)
         for item in items:
@@ -1651,13 +1664,20 @@ class PcfApp:
         self._draw_scene()
 
     def _on_preview_wheel(self, e):
-        """Ctrl+滚轮缩放（以光标位置为锚点）；未按 Ctrl 不响应"""
-        if self._active_scene() is None or not (e.state & 0x0004):
+        """Ctrl+滚轮缩放（以光标位置为锚点）；未按 Ctrl 不响应。
+
+        手势期间按 1× 草稿位图快画（跳过 2× 超采样与 LANCZOS 降采样——
+        每格滚轮全量重画超采样位图是缩放跟手性的大头），滚轮静止 180ms
+        后由 _preview_full_render 补全质感；布局编辑/无 PIL 照旧整帧重画。
+        """
+        scene = self._active_scene()
+        if scene is None or not (e.state & 0x0004):
             return
         if getattr(self, "_preview_zoom", None) is None:
-            # 从 fit 状态进入缩放：先把当前 fit 参数固化为视图状态
-            self._redraw_preview()
-            k, ox, oy = self._preview_view
+            # 从 fit 状态进入缩放：按 fit 公式直接固化视图参数
+            pages = scene.pages or [scene]
+            page = pages[min(getattr(self, "_preview_page", 0), len(pages) - 1)]
+            k, ox, oy = self._preview_view_params(page, False)[:3]
             self._preview_zoom, self._preview_off = k, (ox, oy)
         k = self._preview_zoom
         ox, oy = self._preview_off
@@ -1669,6 +1689,18 @@ class PcfApp:
         self._preview_zoom = nk
         self._preview_off = (e.x - (e.x - ox) * nk / k,
                              e.y - (e.y - oy) * nk / k)
+        if HAS_AA and not (getattr(self, "_layout_edit", False)
+                           and getattr(self, "_layout_scene", None) is not None):
+            self._draw_scene(ss=1)
+            if getattr(self, "_preview_full_job", None) is None:
+                self._preview_full_job = self.root.after(
+                    180, self._preview_full_render)
+        else:
+            self._redraw_preview()
+
+    def _preview_full_render(self):
+        """滚轮手势静止：补一次全质感渲染（_redraw_preview 会清作业号）"""
+        self._preview_full_job = None
         self._redraw_preview()
 
     def _hit_north_arrow(self, px, py) -> bool:
@@ -2371,7 +2403,12 @@ class PcfApp:
         return getattr(self, "_preview_scene", None)
 
     def _redraw_preview(self):
-        """统一重放入口：编辑模式补画布局覆盖层，其余走普通回放"""
+        """统一重放入口：编辑模式补画布局覆盖层，其余走普通回放。
+        顺带清滚轮补渲染作业——本函数即全质感渲染，作业不必再补。"""
+        job = getattr(self, "_preview_full_job", None)
+        if job is not None:
+            self.root.after_cancel(job)
+            self._preview_full_job = None
         if getattr(self, "_layout_edit", False) \
                 and getattr(self, "_layout_scene", None) is not None:
             self._draw_layout_scene()
