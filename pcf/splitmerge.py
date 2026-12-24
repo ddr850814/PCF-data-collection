@@ -57,6 +57,21 @@ def _copy_document(doc: PcfDocument) -> PcfDocument:
     return parse_document(write_document(doc), source_path=doc.source_path)
 
 
+def _real_comps_with_owner(
+    work: PcfDocument,
+) -> tuple[list[Component], list[tuple[int, int]]]:
+    """Document-order real components + their (pipeline, component) slots."""
+    comps: list[Component] = []
+    owner: list[tuple[int, int]] = []
+    for p_idx, pipeline in enumerate(work.pipelines):
+        for c_idx, comp in enumerate(pipeline.components):
+            if comp.is_connection_record:
+                continue
+            comps.append(comp)
+            owner.append((p_idx, c_idx))
+    return comps, owner
+
+
 def _format_coord(value: float) -> str:
     """Format one coordinate as the .4f text PCF files write."""
     return f"{value:.4f}"
@@ -191,14 +206,7 @@ def split_pages(
     if len(placed) != len(cuts):  # 防御：解析失败时退回投影点（键略偏但不丢页）
         placed = list(cuts)
 
-    comps: list[Component] = []
-    owner: list[tuple[int, int]] = []
-    for p_idx, pipeline in enumerate(work.pipelines):
-        for c_idx, comp in enumerate(pipeline.components):
-            if comp.is_connection_record:
-                continue
-            comps.append(comp)
-            owner.append((p_idx, c_idx))
+    comps, owner = _real_comps_with_owner(work)
     by_cell: dict[tuple[int, int], set[int]] = {}
     for i, comp in enumerate(comps):
         by_cell.setdefault(page_of(comp), set()).add(i)
@@ -241,14 +249,7 @@ def split_document(
                 continue
             break
 
-    comps: list[Component] = []
-    owner: list[tuple[int, int]] = []  # (pipeline idx, component idx)
-    for p_idx, pipeline in enumerate(work.pipelines):
-        for c_idx, comp in enumerate(pipeline.components):
-            if comp.is_connection_record:
-                continue
-            comps.append(comp)
-            owner.append((p_idx, c_idx))
+    comps, owner = _real_comps_with_owner(work)
 
     graph = geometry.ConnectivityGraph(comps, tol)
 
@@ -423,14 +424,7 @@ def split_by_distance(
     if distance <= 0:
         raise SplitError(f"split distance must be positive, got {distance}")
 
-    comps: list[Component] = []
-    owner: list[tuple[int, int]] = []
-    for p_idx, pipeline in enumerate(work.pipelines):
-        for c_idx, comp in enumerate(pipeline.components):
-            if comp.is_connection_record:
-                continue
-            comps.append(comp)
-            owner.append((p_idx, c_idx))
+    comps, owner = _real_comps_with_owner(work)
     if not comps:
         raise SplitError("document contains no components")
 
@@ -572,14 +566,7 @@ def split_by_key(
     work = _copy_document(doc)
     key_u = key.strip().upper()
 
-    comps: list[Component] = []
-    owner: list[tuple[int, int]] = []
-    for p_idx, pipeline in enumerate(work.pipelines):
-        for c_idx, comp in enumerate(pipeline.components):
-            if comp.is_connection_record:
-                continue
-            comps.append(comp)
-            owner.append((p_idx, c_idx))
+    comps, owner = _real_comps_with_owner(work)
     if not comps:
         raise SplitError("document contains no components")
 
