@@ -3429,11 +3429,34 @@ def _draw_phantom_mate(canvas: _Canvas, proj: Projector, doc: PcfDocument,
                 canvas.dashed(at, end, width=0.2)
             continue
         if cls == "WELD" or comp.type.upper().startswith("WELD"):
-            # 幻影焊点：虚线小圆（ISOGEN 幻影焊缝画法）
+            # 幻影焊点：虚线小圆（ISOGEN 幻影焊缝画法）；erection 焊族
+            # （WS/WO/WF，与实线 X 同判据）加虚线大叉（用户定稿
+            # 2026-12-24「虚线焊点要加虚线X」）——X 顺断点管向
+            # （at→inboard），±1.5mm 对角、与虚线圆同 0.9/0.7 点划同
+            # 0.2 笔宽；pdf.line 直画不经 canvas.line→不注册避让集，
+            # tagged("welderx") 与实线 X 同标（预览/拾取语义一致）
             canvas.pdf.set_line_width(0.2)
             with canvas.pdf.local_context():
                 canvas.pdf.set_dash_pattern(dash=0.9, gap=0.7)
                 canvas.pdf.ellipse(at[0] - 0.7, at[1] - 0.7, 1.4, 1.4, style="D")
+                if (comp.skey or "").upper().endswith(("WS", "WO", "WF")):
+                    u = (1.0, 0.0)
+                    if cont.inboard is not None:
+                        d = _v2_sub(pmap(cont.inboard), at)
+                        ln = _v2_len(d)
+                        if ln > 1e-6:
+                            u = (d[0] / ln, d[1] / ln)
+                    v = (-u[1], u[0])
+                    r = 1.5
+                    with canvas.tagged("welderx"):
+                        canvas.pdf.line(at[0] - r * (u[0] + v[0]),
+                                        at[1] - r * (u[1] + v[1]),
+                                        at[0] + r * (u[0] + v[0]),
+                                        at[1] + r * (u[1] + v[1]))
+                        canvas.pdf.line(at[0] - r * (u[0] - v[0]),
+                                        at[1] - r * (u[1] - v[1]),
+                                        at[0] + r * (u[0] - v[0]),
+                                        at[1] + r * (u[1] - v[1]))
             continue
         if len(eps) >= 2:
             # 幻影管件：SKEY 符号虚线，接缝侧端面对齐断点（法兰等符号按
