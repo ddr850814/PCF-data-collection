@@ -1638,6 +1638,14 @@ class PcfApp:
             tx, ty = item.pts[0]
         return max(0.0, math.hypot(x - tx, y - ty) - item.size * 0.35)
 
+    def _scene_xy(self, e):
+        """画布事件 → 场景坐标：返回 (x, y, k, ox, oy)；无预览视图返回 None。"""
+        view = getattr(self, "_preview_view", None)
+        if view is None:
+            return None
+        k, ox, oy = view
+        return (e.x - ox) / k, (e.y - oy) / k, k, ox, oy
+
     def _pick_scene_item(self, e):
         """画布像素 → 页 mm，按屏幕 6px 阈值找当前页最近场景图元。
         抗锯齿路径下矢量在位图里，无法靠 Tk 条目命中，统一几何拾取。
@@ -1846,11 +1854,10 @@ class PcfApp:
         if not getattr(self, "_preview_path", None) or not self._weld_items:
             self._clear_weld_hover()
             return
-        view = getattr(self, "_preview_view", None)
-        if view is None:
+        got = self._scene_xy(e)
+        if got is None:
             return
-        k, ox, oy = view
-        x, y = (e.x - ox) / k, (e.y - oy) / k
+        x, y, k, ox, oy = got
         best, best_d = None, 7.0 / k
         for idx, item in self._weld_items:
             dist = self._scene_item_dist(item, x, y)
@@ -2810,11 +2817,10 @@ class PcfApp:
         self._preview_drag = None
         if self._layout_scene is None:
             return
-        view = getattr(self, "_preview_view", None)
-        if view is None:
+        got = self._scene_xy(e)
+        if got is None:
             return
-        k, ox, oy = view
-        x, y = (e.x - ox) / k, (e.y - oy) / k
+        x, y, *_ = got
         hit = self._layout_hit(x, y)
         if hit is None:
             self._layout_active = None
@@ -2850,11 +2856,10 @@ class PcfApp:
         d = getattr(self, "_layout_drag", None)
         if d is None:
             return
-        view = getattr(self, "_preview_view", None)
-        if view is None:
+        got = self._scene_xy(e)
+        if got is None:
             return
-        k, ox, oy = view
-        x, y = (e.x - ox) / k, (e.y - oy) / k
+        x, y, *_ = got
         geo = self._layout_rects()
         if geo is None:
             return
@@ -2920,11 +2925,10 @@ class PcfApp:
     def _layout_cursor(self, e):
         """编辑模式悬停：按命中对象改光标（移动/八向缩放/分割线/字段）"""
         cur = ""
-        view = getattr(self, "_preview_view", None)
-        if view is not None and self._layout_scene is not None \
+        got = self._scene_xy(e)
+        if got is not None and self._layout_scene is not None \
                 and getattr(self, "_layout_drag", None) is None:
-            k, ox, oy = view
-            x, y = (e.x - ox) / k, (e.y - oy) / k
+            x, y, *_ = got
             hit = self._layout_hit(x, y)
             if hit is not None:
                 kind, _key, name = hit
