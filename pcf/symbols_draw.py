@@ -3579,21 +3579,26 @@ def _draw_weld_symbol(canvas: _Canvas, proj: Projector, weld: Weld,
     """
     canvas.dot(dot, r=0.7)
     if weld.erection_mark:
-        # X = 两条垂直线绕管向旋转（用户定稿 2026-12-24「两个垂直的线组
-        # 成 X 然后像符号一样绕主管旋转」）：臂 = 管向 ±45°，两臂恒垂直
-        # （90° 夹角）、随管向整体旋转——立管上 45/135、30° 斜管上 75/165
+        # X = 符号式轴测投影（用户定稿 2026-12-24「两个垂直的线组成X像
+        # 符号绕主管旋转」+「转完两条线长度不一样」）：本地垂直等臂十字
+        # 经 (u,v) 基映射——u=管向、v=_across_v 跨轴投影（单位但与 u 非
+        # 正交，等轴测典型 120°），对角线 u±v 在页面上恒垂直（|u|=|v|）
+        # 但臂长不等（|u+v| : |u−v| 典型 1 : 1.73 → 3.0/5.2mm）——与管件
+        # 符号同族真投影观感；跨向退化回退页面垂直（等臂对称）
         u = (1.0, 0.0)
+        v = None
         if doc is not None:
             wp = (weld.x, weld.y, weld.z)
             run = _nearest_pipe_run_dir(proj, doc, dot, wp)
             if run is not None:
-                d = run[0]
+                d, dw = run
                 ln = _v2_len(d)
                 if ln > 1e-9:
                     u = (d[0] / ln, d[1] / ln)
-        c, s = 0.7071067811865476, 0.7071067811865476
-        arms = ((u[0] * c - u[1] * s, u[0] * s + u[1] * c),
-                (u[0] * c + u[1] * s, -u[0] * s + u[1] * c))
+                v = _across_v(proj, dw, wp, u)
+        if v is None:
+            v = _v2_perp(u)
+        arms = ((u[0] + v[0], u[1] + v[1]), (u[0] - v[0], u[1] - v[1]))
         with canvas.tagged("welderx"):
             rr = 1.5
             for d in arms:
