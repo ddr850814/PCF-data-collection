@@ -57,6 +57,10 @@ class Weld:
     pipeline: str
     description: str | None
     uci: str | None
+    # WELD 记录自身 SKEY（WW/WS/WF/WO/WM…）：不按比例模式按它查符号库画
+    # 焊点符号（用户定稿 2026-12-24「焊点不按比例模式绘图改成用 skey」）；
+    # gap 耦合/邻近推导焊无焊点 SKEY 留空 → 回退实心点
+    skey: str = ""
     neighbors: list[str] = field(default_factory=list)
     # `insert_toward` = a point on the side the pipe/nipple/swage enters from --
     # a socket weld symbol is a bracket opening towards the inserted member. None
@@ -233,6 +237,7 @@ def derive_welds(
                 joint = "BW"
             raw.append(((idx, 0), dict(
                 label=_weld_label(comp), joint=joint, source="explicit",
+                skey=skey or "",
                 repeat=comp.get("REPEAT-WELD-IDENTIFIER"),
                 x=pos[0], y=pos[1], z=pos[2], bore=bore,
                 gap=gap if gap and gap > 1e-9 else None,

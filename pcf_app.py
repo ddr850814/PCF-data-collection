@@ -1312,20 +1312,31 @@ class PcfApp:
 
     def _draw_weld_marks(self, c, k, ox, oy):
         """已手动改号的焊点画橙色小圈：不遮挡本体，只作"与自动号不同"标记。
-        编号本身按定稿规则不落库，这里仅提示当前会话覆盖表中有值。"""
+        编号本身按定稿规则不落库，这里仅提示当前会话覆盖表中有值。
+
+        NTS 按 SKEY 画焊点符号后一个焊点由多条线组成（WS 15 段 / WW 243
+        段）：按 weld_key 归并取全图元联合 bbox 中心，一个焊点只画一个圈。"""
         path = getattr(self, "_preview_path", None)
         if not path:
             return
         ov = self._weld_overrides.get(path) or {}
         if not ov:
             return
+        boxes: dict[str, tuple[float, float, float, float]] = {}
         for _, item in self._weld_items:
-            if item.tags[2] not in ov:
+            wkey = item.tags[2]
+            if wkey not in ov:
                 continue
-            anchor = self._weld_anchor_px(item, k, ox, oy)
-            if anchor is None:
+            bb = self._scene_item_bbox(item)
+            if bb is None:
                 continue
-            x, y = anchor
+            cur = boxes.get(wkey)
+            boxes[wkey] = bb if cur is None else (
+                min(cur[0], bb[0]), min(cur[1], bb[1]),
+                max(cur[2], bb[2]), max(cur[3], bb[3]))
+        for x0, y0, x1, y1 in boxes.values():
+            x = (x0 + x1) / 2 * k + ox
+            y = (y0 + y1) / 2 * k + oy
             r = 3.5
             c.create_oval(x - r, y - r, x + r, y + r,
                           outline="#d35400", width=1.4, tags=("weldmark",))
