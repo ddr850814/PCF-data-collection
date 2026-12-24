@@ -3579,26 +3579,39 @@ def _draw_weld_symbol(canvas: _Canvas, proj: Projector, weld: Weld,
     """
     canvas.dot(dot, r=0.7)
     if weld.erection_mark:
-        u = (1.0, 0.0)
+        # 轴测斜投影 X（用户定稿 2026-12-24「要轴测斜投影」）：两臂 = 排除
+        # 主管轴后另两世界轴的图面投影（等轴测互成 60/120°、等长）——X
+        # 躺在接头面（⊥管轴）随投影斜过去，与管件符号同族观感；u±v 对角
+        # 线方案弃用（|u|=|v| 时对角线恒垂直，画出不等臂十字不是叉）
+        arms = None
         if doc is not None:
             wp = (weld.x, weld.y, weld.z)
             run = _nearest_pipe_run_dir(proj, doc, dot, wp)
             if run is not None:
-                d = run[0]
-                ln = _v2_len(d)
-                if ln > 1e-9:
-                    u = (d[0] / ln, d[1] / ln)
-        # v 取页面垂直（勿用 _across_v：轴测面内跨向量非正交非单位，
-        # 叉会歪成 3.0/5.2mm 不对称）；对角线 = u±v → X 两臂与管向 ±45°
-        v = _v2_perp(u)
+                dw = run[1]
+                main = max(range(3), key=lambda i: abs(dw[i]))
+                dirs = []
+                a2 = proj.page(wp, apply_offset=False)
+                for axis in range(3):
+                    if axis == main:
+                        continue
+                    b2 = proj.page(tuple(wp[i] + (1.0 if i == axis else 0.0)
+                                         for i in range(3)), apply_offset=False)
+                    dx, dy = b2[0] - a2[0], b2[1] - a2[1]
+                    ln = (dx * dx + dy * dy) ** 0.5
+                    if ln > 1e-9:
+                        dirs.append((dx / ln, dy / ln))
+                if len(dirs) == 2:
+                    arms = dirs
+        if arms is None:
+            c = 0.7071067811865476
+            arms = [(c, c), (-c, c)]      # 回退：页面 45° 对角叉
         with canvas.tagged("welderx"):
-            r = 1.5
-            canvas.line((dot[0] - r * (u[0] + v[0]), dot[1] - r * (u[1] + v[1])),
-                        (dot[0] + r * (u[0] + v[0]), dot[1] + r * (u[1] + v[1])),
-                        width=0.35, record=False)
-            canvas.line((dot[0] - r * (u[0] - v[0]), dot[1] - r * (u[1] - v[1])),
-                        (dot[0] + r * (u[0] - v[0]), dot[1] + r * (u[1] - v[1])),
-                        width=0.35, record=False)
+            rr = 1.5
+            for d in arms:
+                canvas.line((dot[0] - rr * d[0], dot[1] - rr * d[1]),
+                            (dot[0] + rr * d[0], dot[1] + rr * d[1]),
+                            width=0.35, record=False)
 
 
 # --- 传统 Isogen 管架符号 ---------------------------------------------------
