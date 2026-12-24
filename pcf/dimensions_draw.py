@@ -31,6 +31,21 @@ if TYPE_CHECKING:
 
 _AXIS_VECS: tuple[Vec3, ...] = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 _DIM_FONT = 8.0   # = render._SHEET_FONT（图纸基准字号，标题栏/件号同源）
+
+# 尺寸文本宽度 memo：同一文本在 _plan_dim_geometry（177）/链换位（457）/
+# 碰撞判定（517）三处反复 set_font+量宽——每档候选方向×三环节最多 6-8
+# 次；Helvetica 度量与渲染后端无关（场景端同走 _metrics 度量），按文本
+# 缓存一次即可
+_DIM_TEXT_WIDTHS: dict[str, float] = {}
+
+
+def _dim_text_width(pdf, text: str) -> float:
+    w = _DIM_TEXT_WIDTHS.get(text)
+    if w is None:
+        pdf.set_font("Helvetica", size=_DIM_FONT)
+        w = pdf.get_string_width(text)
+        _DIM_TEXT_WIDTHS[text] = w
+    return w
 _DIM_CAP = _cap_height_mm(_DIM_FONT)
 
 # Arrowhead: length tip-to-base and half the width across the barbs.
@@ -174,8 +189,7 @@ def _plan_dim_geometry(canvas: _Canvas, a: Vec2, b: Vec2, direction: Vec2,
     mid = _v2_mid(da, db)
     back = _v2_scale(axis, -1.0)
     along, up = _iso_text_frame(axis, direction)
-    canvas.pdf.set_font("Helvetica", size=_DIM_FONT)
-    tw = canvas.pdf.get_string_width(text)
+    tw = _dim_text_width(canvas.pdf, text)
     stand_off = _v2_scale(direction, _DIM_LEADER_MM + _DIM_CAP / 2)
 
     leader: Vec2 | None = None
@@ -454,8 +468,7 @@ def _chain_text_alt(canvas: _Canvas, geom: dict, text: str, a: Vec2, b: Vec2,
     inline：文本嵌线内缺口中点，被引线等穿线时缺口沿轴滑一个文本宽
     （39003 的 2382 文本被焊点引线穿过，滑动即避）。
     """
-    canvas.pdf.set_font("Helvetica", size=_DIM_FONT)
-    tw = canvas.pdf.get_string_width(text)
+    tw = _dim_text_width(canvas.pdf, text)
     if geom["style"] == "outside":
         cands: list[dict] = []
         if geom["text_pos"] == "mid":
@@ -513,8 +526,7 @@ def _dim_text_blocked(canvas: _Canvas, geom: dict) -> bool:
         if _boxes_overlap(tb, box, 0.3):
             return True
     if canvas.segments:
-        canvas.pdf.set_font("Helvetica", size=_DIM_FONT)
-        tw = canvas.pdf.get_string_width(geom["text"])
+        tw = _dim_text_width(canvas.pdf, geom["text"])
         # _seg_hits_obb 是三轴精确 SAT（OBB 两轴 + 线段法向）：命中即
         # 真穿过文本条带，不再有斜线擦边的假命中
         for seg in canvas.segments:

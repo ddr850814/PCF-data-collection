@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from . import geometry
+from .asc_symbols import (find_symbol, find_symbol_full, load_symbols,
+                           operator_skey_of)
 from .chain_layout import (_RIDER_EDGE, _SCHEMATIC_LEG_MM,
                            _natural_run_length)
 from .continuations import Continuation
@@ -371,7 +373,6 @@ def _eccentric_small_end_exit(
         proj: Projector, comp: Component, run: tuple[Vec3, Vec3],
         proportional: bool = False) -> Vec2 | None:
     """偏心变径 SKEY 符号的小端 EXIT 图面坐标。"""
-    from .asc_symbols import find_symbol_full
 
     if not reducer_is_eccentric(comp.type, comp.skey) or len(comp.end_points) < 2:
         return None
@@ -389,6 +390,10 @@ def _eccentric_small_end_exit(
     if not stop or abs(stop[1]) <= 1e-9:
         return None
     ys = [c for seg in sym for c in (seg[1], seg[3])]
+    # 扁平符号（Y 跨度 0，如零长空符号）同款 perp 门槛：big_half=0 会使
+    # 下方 4.5/(2.0*big_half) 除零（cousins 656-662/2980-2985 同判）
+    if max(ys) - min(ys) <= 1e-9:
+        return None
     big_half = (max(ys) - min(ys)) / 2.0
     small_half = big_half * last.bore / first.bore
     centre = math.copysign(big_half - small_half, stop[1])
@@ -624,10 +629,6 @@ def _fitting_symbol_targets(comps: list[tuple[Component, str]],
     真实偏心量。返回 [axis] -> [(lo, hi, target_mm)]。
     """
     out: list[list[tuple[float, float, float]]] = [[], [], []]
-    try:
-        from .asc_symbols import find_symbol_full
-    except Exception:
-        return out
     for comp, _ref in comps:
         c = classify(comp.type, comp.skey)
         if c in ("PIPE", "WELD", "BOLT", "ELBOW", "TEE", "SUPPORT"):
@@ -818,7 +819,6 @@ def _draw_equipment_connections(canvas: _Canvas, proj: Projector,
         else:
             skey = "NZWS"
         try:
-            from .asc_symbols import find_symbol_full
             found = find_symbol_full(skey)
         except Exception:
             found = None
@@ -1168,7 +1168,6 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
         # 在管线上；柄只盖一次，锚在拐点。查不到符号仍走下方直通单画+
         # 手绘回退。
         if angle_inst:
-            from .asc_symbols import find_symbol_full as _fsf
             # flanged end（mirror==3）权威门 + 中心点离线几何门双保险：
             # 直通件（SV**/II** 等，中心点恰在 EP 连线上）不是拐点式
             # 件——回落常规 2pt 直通画法，端面消化/尺寸配档不动；只有
@@ -1177,7 +1176,7 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
             corner3 = comp.centre_points[0].xyz
             if (_mir is None or _mir == 3) \
                     and _centre_off_line(corner3, ep3[0].xyz, ep3[1].xyz) > 1.0 \
-                    and _fsf(comp.skey or ""):
+                    and find_symbol_full(comp.skey or ""):
                 # 折返画法随腿伸缩（pin_exit），腿端/拐点直接取链式位——
                 # 拐点件在链式按拐点摆位（chain_layout 拐点摆位分支，同
                 # ELBOW corner 口径），两腿与上下游管同系，无需回退近似。
@@ -1275,7 +1274,6 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                         if abs(vv[0] * u[0] + vv[1] * u[1]) < 0.99:
                             v = vv
                 try:
-                    from .asc_symbols import find_symbol
                     flow_sym = find_symbol("FLOW")
                 except Exception:
                     flow_sym = None
@@ -1873,7 +1871,6 @@ def _draw_swf_block(canvas: _Canvas, proj: Projector, at: Vec2, u_in: Vec2,
         if _v2_len(_v2_sub(at, w)) < 2.5:
             return False
     try:
-        from .asc_symbols import find_symbol_full
         found = find_symbol_full("SWF")
     except Exception:
         found = None
@@ -2194,7 +2191,6 @@ def _valve_operator_skey(skey: str | None) -> str | None:
             continue
         if (p.endswith("**") and s.startswith(p[:-2])) or p == s:
             return op
-    from .asc_symbols import operator_skey_of
     paired = operator_skey_of(s)
     if paired:
         return paired
@@ -2208,12 +2204,18 @@ def _skey_draws_nothing(skey: str | None) -> bool:
     = 回退手绘是两条路——零长符号曾与扁平退化符号一起被 span/perp 保护
     拦去走手绘，把两种语义混为一谈，此函数把空画判定独立出来。
     """
+    global _EMPTY_CACHE_LIB
     if not skey:
         return False
+    lib = load_symbols()
+    if _EMPTY_CACHE_LIB is not lib:
+        # 符号库重载（load_symbols(force=True) 换新表对象）后旧判定过期：
+        # 编辑 .asc 把零长符号改成有形，缓存不清会永久按空画跳过整件
+        _EMPTY_SKEY_CACHE.clear()
+        _EMPTY_CACHE_LIB = lib
     key = skey.strip().upper()
     hit = _EMPTY_SKEY_CACHE.get(key)
     if hit is None:
-        from .asc_symbols import find_symbol_full
         found = find_symbol_full(key)
         sym = found[0] if found else None
         hit = bool(sym) and all(
@@ -2223,6 +2225,7 @@ def _skey_draws_nothing(skey: str | None) -> bool:
 
 
 _EMPTY_SKEY_CACHE: dict[str, bool] = {}
+_EMPTY_CACHE_LIB = None   # 空画判定缓存对应的符号表对象（身份比对失效）
 
 
 def _stub_anchor_component(comp) -> bool:
@@ -2915,7 +2918,6 @@ def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,
     II/NC 的中位短竖线；横线/斜线/长线/成组填充是符号本体笔画不剔。
     """
     try:
-        from .asc_symbols import find_symbol_full
         found = find_symbol_full(skey or "")
     except Exception:
         return False
@@ -3095,7 +3097,6 @@ def _draw_symbol_2pt(canvas: _Canvas, skey: str | None, p0: Vec2, p1: Vec2,
         # 方向的投影（臂顺管：立管阀臂竖直、平管阀臂顺管），缩放沿用阀体高度
         # 标尺 sy。
         op_skey, sp2, spy = operator
-        from .asc_symbols import find_symbol_full
         # find_symbol_full 未命中返回 None（柄 skey 不在库时）：直接下标
         # [0] 会 TypeError，整个阀门被组件级 except 吞成丢件
         found = find_symbol_full(op_skey) if op_skey else None
@@ -3710,7 +3711,6 @@ def _draw_support_symbol(canvas: _Canvas, at: Vec2, comp,
 
     # 优先使用 Isogen Symbol Editor 导出的 .ASC 符号库（symbols 目录）
     try:
-        from .asc_symbols import find_symbol
         found = find_symbol(skey)
     except Exception:
         found = None

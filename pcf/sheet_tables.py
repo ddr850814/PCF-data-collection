@@ -152,19 +152,19 @@ def _build_bom(doc: PcfDocument, comps: list[tuple[Component, str]]) -> dict:
         merged_bend = cls == "ELBOW" and comp.item_code in pipe_codes
         if merged_bend:
             cls = "PIPE"
-        if _bom_row_key(comp, materials, pipe_codes, bolt_unit_dia) is None:
+        # 行 key 用 _bom_row_key 的返回值（内部已跑完整过滤链）：旧代码
+        # 丢弃后 BOLT/非 BOLT 分支再各算一遍 key 是纯浪费
+        key = _bom_row_key(comp, materials, pipe_codes, bolt_unit_dia)
+        if key is None:
             continue
         bolt_qty = 1
         if cls == "BOLT":
             # 一条 BOLT 记录 = 一副法兰面的全部螺栓：数量按 BOLT-QUANTITY
             code, description, nps = _bolt_fields(comp, materials, bolt_unit_dia)
-            key = _bolt_bom_key(comp, materials, bolt_unit_dia)
             try:
                 bolt_qty = int(float(comp.get("BOLT-QUANTITY") or 1))
             except ValueError:
                 bolt_qty = 1
-        else:
-            key = _bom_key(comp, cls)
         row = rows.get(key)
         if row is None:
             if cls != "BOLT":

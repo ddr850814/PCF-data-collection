@@ -120,12 +120,18 @@ class _Landmark:
 
 
 def _collect_landmarks(doc: PcfDocument,
-                       extra_ends: list[Vec3] | None = None
+                       extra_ends: list[Vec3] | None = None,
+                       graph: "geometry.ConnectivityGraph | None" = None
                        ) -> list[_Landmark]:
-    """Fitting centres first, faces second, genuinely open ends last."""
+    """Fitting centres first, faces second, genuinely open ends last.
+
+    ``graph``：调用方（infer_dimensions）已建的连通图传入复用——同
+    comps+tol 建两遍是纯浪费（桶配对全跑两遍）；缺省自建保持独立可用。
+    """
     tol = geometry.model_tolerance(doc)
     comps = doc.real_components()
-    graph = geometry.ConnectivityGraph(comps, tol)
+    if graph is None:
+        graph = geometry.ConnectivityGraph(comps, tol)
 
     landmarks: list[_Landmark] = []
 
@@ -704,11 +710,15 @@ def infer_dimensions(doc: PcfDocument,
     ``extra_ends``：渲染侧指定的链端补桩点（NTS 分页接图点），按
     LINE END 地标注入——见 _collect_landmarks 尾部分页接缝说明。
     """
-    landmarks = _collect_landmarks(doc, extra_ends)
+    comps = doc.real_components()
+    grp_tol = geometry.model_tolerance(doc)
+    # 连通图建一次：传入 _collect_landmarks 复用 + 下方连通组门共用
+    # （原先同参重建两遍：这里一遍 + _collect_landmarks 里一遍）
+    grp_graph = geometry.ConnectivityGraph(comps, grp_tol)
+    landmarks = _collect_landmarks(doc, extra_ends, grp_graph)
     if len(landmarks) < 2:
         return []
 
-    comps = doc.real_components()
     pts = [p.xyz for c in comps for p in c.all_points()]
     box = geometry.bounding_box(pts)
     diag = geometry.dist(box[0], box[1]) if box else 1.0
@@ -749,8 +759,6 @@ def infer_dimensions(doc: PcfDocument,
     # 管轴上即算连通，为支管台/支座挂标签用）不能用作材料连通——合并
     # 出图时邻线的弯头中心同样会落在对方管轴上，用它分组两条线并成一
     # 组、门即失效。
-    grp_tol = geometry.model_tolerance(doc)
-    grp_graph = geometry.ConnectivityGraph(comps, grp_tol)
     cp_pts = [[p.xyz for p in c.connection_points()] for c in comps]
     strict: dict[int, set[int]] = {i: set() for i in range(len(comps))}
     for i, js in grp_graph.adjacency.items():

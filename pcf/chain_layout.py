@@ -17,6 +17,7 @@ from collections import deque
 from typing import TYPE_CHECKING
 
 from . import geometry
+from .asc_symbols import find_symbol_full
 from .draw_geom import (Vec2, Vec3, _v2_add, _v2_len, _v2_mid,
                         _v2_scale, _v2_sub)
 from .model import Component, PcfDocument
@@ -115,7 +116,6 @@ def _natural_run_length(skey: str | None) -> float | None:
     自然长度。无符号或几何退化（无收笔点/零高度）返回 None。
     """
     try:
-        from .asc_symbols import find_symbol_full
         found = find_symbol_full(skey or "")
     except Exception:
         return None

@@ -281,6 +281,11 @@ def _output_subpaths(files, pcf_paths, mirror_root=None) -> dict[str, str]:
 
 _SET_CACHE: dict = {}
 _SET_LOCK = threading.Lock()
+# render_set 缓存构建锁：miss 路径的 load/建表全程持锁（_SET_LOCK 只护
+# 表读写会留窗口——两线程同时 miss 会并发重复解析同一目录，与文档声明
+# 「只建一份」不符；GUI 预览 worker 串行时无实害，进程池 worker 是独立
+# 进程各自建表不受此锁影响）
+_SET_BUILD_LOCK = threading.Lock()
 _SET_CACHE_MAX = 4   # 最多同时保留几个目录的整套数据
 
 
@@ -332,28 +337,35 @@ def render_set(pcf_path, encoding="auto"):
         hit = _SET_CACHE.get(key)
         if hit is not None and hit[0] == stamp:
             return hit[1], hit[2]
-    loaded = []
-    for p in sorted(Path(folder).glob("*.pcf")):
+    with _SET_BUILD_LOCK:
+        # 双检：等锁期间别的线程可能已建好同目录缓存（指纹取新建时的）
+        with _SET_LOCK:
+            hit = _SET_CACHE.get(key)
+            if hit is not None and hit[0] == _folder_stamp(folder):
+                return hit[1], hit[2]
+        loaded = []
+        for p in sorted(Path(folder).glob("*.pcf")):
+            try:
+                loaded.append((p, load(p, encoding=encoding)))
+            except Exception as e:
+                # 单个坏文件跳过，不拖垮整套缓存；预览目标本身坏时下方
+                # docs.get(stem) or load() 仍会重新加载并报错给用户
+                print(f"警告: 跳过损坏的 PCF 文件 {p.name}: {e}")
+        if not loaded:
+            raise RuntimeError(f"目录内没有可解析的 PCF 文件: {folder}")
         try:
-            loaded.append((p, load(p, encoding=encoding)))
-        except Exception as e:
-            # 单个坏文件跳过，不拖垮整套缓存；预览目标本身坏时下方
-            # docs.get(stem) or load() 仍会重新加载并报错给用户
-            print(f"警告: 跳过损坏的 PCF 文件 {p.name}: {e}")
-    if not loaded:
-        raise RuntimeError(f"目录内没有可解析的 PCF 文件: {folder}")
-    try:
-        cont_map = build_continuation_map([(p.stem, d) for p, d in loaded])
-    except Exception:
-        cont_map = {}   # 续接解析失败不阻塞预览
-    docs = {p.stem: d for p, d in loaded}
-    by_path = {str(p.resolve()): d for p, d in loaded}
-    stamp = _folder_stamp(folder)
-    with _SET_LOCK:
-        _SET_CACHE[key] = (stamp, docs, cont_map, by_path)
-        while len(_SET_CACHE) > _SET_CACHE_MAX:
-            _SET_CACHE.pop(next(iter(_SET_CACHE)))
-    return docs, cont_map
+            cont_map = build_continuation_map(
+                [(p.stem, d) for p, d in loaded])
+        except Exception:
+            cont_map = {}   # 续接解析失败不阻塞预览
+        docs = {p.stem: d for p, d in loaded}
+        by_path = {str(p.resolve()): d for p, d in loaded}
+        stamp = _folder_stamp(folder)
+        with _SET_LOCK:
+            _SET_CACHE[key] = (stamp, docs, cont_map, by_path)
+            while len(_SET_CACHE) > _SET_CACHE_MAX:
+                _SET_CACHE.pop(next(iter(_SET_CACHE)))
+        return docs, cont_map
 
 
 def render_preview_scene(pcf_path, north_axis=None, quadrant=None, paper=None,

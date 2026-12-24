@@ -1699,6 +1699,11 @@ class PcfApp:
             return
         m = self._merged_preview_last
         if m:
+            # 锁忙先退出且不抬 token：先抬 token 再抢锁失败会把旧合并
+            # 预览的合法回帖永久压制且无提示（预览再也不会更新）
+            if not self._render_lock.acquire(blocking=False):
+                return
+            self._render_lock.release()
             self._preview_token = getattr(self, "_preview_token", 0) + 1
             # m 末位是 layout（10 元组）：显式切片传参，防止挤占 token 位置
             self._start_merged_preview(*m[:9], token=self._preview_token,
@@ -2427,15 +2432,17 @@ class PcfApp:
         if src[0] == "single":
             _kind, pcf_path, _ref, weld_snapshot = src
             s = self.render_settings
+            # 字段种子在主线程完成（原在 worker 里写 draft：顶层虽是浅拷贝，
+            # papers/title_fields 嵌套对象与主 draft 共享，worker 写与拖拽/
+            # 弹窗并发是数据竞争——焊点快照同款口径，worker 不碰共享可变态）
+            pk = self._layout_scene_paper_key()
+            self._seed_title_fields(draft, pk)
 
             def work():
-                merged_fields = None
+                merged_fields = (((draft.get("papers") or {})
+                                  .get(pk) or {}).get("title_fields"))
                 try:
                     import pcf_renderer
-                    pk = self._layout_scene_paper_key()
-                    self._seed_title_fields(draft, pk)
-                    merged_fields = (((draft.get("papers") or {})
-                                      .get(pk) or {}).get("title_fields"))
                     scene, _res = pcf_renderer.render_preview_scene(
                         pcf_path, north_axis=s["north"],
                         quadrant=(self._preview_quadrant or s["quadrant"]),
@@ -2457,9 +2464,12 @@ class PcfApp:
                             tr("布局编辑渲染失败：{err}").format(err=err[:160]))
                     self._post(fail)
                 finally:
-                    if merged_fields is not None \
-                            and token == getattr(self, "_preview_token", 0):
+                    if merged_fields is not None:
                         def sync_fields():
+                            # token 二次校验：post 到主线程执行前 token 仍可
+                            # 变，过期回帖不覆盖弹窗中已编辑的字段表
+                            if token != getattr(self, "_preview_token", 0):
+                                return
                             d = self._layout_draft
                             if d is not None:
                                 b = d.setdefault("papers", {}).setdefault(
@@ -2475,14 +2485,13 @@ class PcfApp:
         else:
             (_kind, paths, north, quadrant, to_scale, nts_min, nts_max,
              skew, encoding, weld_overrides, _lay0) = src
+            self._seed_title_fields(draft)   # 主线程种子（同上，合并固定 a1）
 
             def work():
-                merged_fields = None
+                merged_fields = (((draft.get("papers") or {})
+                                  .get("a1") or {}).get("title_fields"))
                 try:
                     import pcf_renderer
-                    self._seed_title_fields(draft)
-                    merged_fields = (((draft.get("papers") or {})
-                                      .get("a1") or {}).get("title_fields"))
                     scene, _res = pcf_renderer.render_merged_scene(
                         [(p, None) for p in paths], north_axis=north,
                         quadrant=(self._preview_quadrant or quadrant),
@@ -2500,9 +2509,11 @@ class PcfApp:
                             tr("布局编辑渲染失败：{err}").format(err=err[:160]))
                     self._post(fail)
                 finally:
-                    if merged_fields is not None \
-                            and token == getattr(self, "_preview_token", 0):
+                    if merged_fields is not None:
                         def sync_fields():
+                            # token 二次校验（同单管分支）：过期回帖不覆盖
+                            if token != getattr(self, "_preview_token", 0):
+                                return
                             d = self._layout_draft
                             if d is not None:
                                 b = d.setdefault("papers", {}).setdefault(
@@ -2968,9 +2979,11 @@ class PcfApp:
         # 像素、负字号即像素；不以 fit 为基准，滚动缩放时与图面文字同速率变化
         # 基线对齐：同 _draw_scene_text 口径 anchor=nw、顶=基线-行ascent
         try:
-            from pcf.sheet_tables import _TITLE_LABEL_FONT as _label_pt
-        except Exception:
+            from pcf.sheet_tables import (
+                _SHEET_FONT as _tfv, _TITLE_LABEL_FONT as _label_pt)
+        except ImportError:
             _label_pt = 6.5
+            _tfv = 8.0
         # 行级字号（字段独立设置）的字段绿字独享自己的缩放；键名恒标准号
         _blk = {}
         try:
@@ -4205,7 +4218,9 @@ class PcfApp:
                     else:
                         messagebox.showinfo(tr("生成轴测图"), msg, parent=self.root)
                     if summaries and not cancelled:
-                        os.startfile(out_dir)
+                        # 打不开目录不能中断 done 后半段（_refresh_pdf_flags/
+                        # 自动预览会整段跳过），用吞 OSError 的 _open_path
+                        self._open_path(out_dir)
                 # 出图后刷新清单"图"列；令牌未变才自动预览第一条管线
                 self._refresh_pdf_flags()
                 src = next((s["pcf"] for s in summaries), None)
@@ -4317,7 +4332,7 @@ class PcfApp:
                     msg += (tr("\n\n警告:\n") + "\n".join(warns[:8])
                             + ("\n..." if len(warns) > 8 else ""))
                 messagebox.showinfo(tr("合并出图"), msg, parent=self.root)
-                os.startfile(out_dir)
+                self._open_path(out_dir)   # 打不开目录不阻断合并预览询问
                 # 预览按需：用户确认后才渲染第二遍；令牌相等才切画布，
                 # 避免顶掉用户刚点开的单管预览。合并图 path=None 禁改号。
                 if token == getattr(self, "_preview_token", 0) and messagebox.askyesno(

@@ -600,7 +600,11 @@ def split_by_key(
         tol = tolerance if tolerance is not None else geometry.model_tolerance(work)
         values = geometry.flood_values(comps, values, tol)
         unlabelled = sum(1 for v in values if v is None)
-        assert unlabelled == 0
+        if unlabelled:
+            # assert 在 -O 下被剥离会让 None 键混进分组；显式抛错保口径
+            raise SplitError(
+                f"{unlabelled} components could not be attached to a "
+                f"{key_u} value")
         notes.append(
             f"components without {key_u} were attached to their nearest "
             "labelled neighbour"

@@ -207,6 +207,7 @@ def load_symbols(force: bool = False) -> dict[str, tuple]:
     if _CACHE is not None and not force:
         return _CACHE
     _OP_PAIRS.clear()
+    _FIND_MEMO.clear()   # 符号表重建：查找 memo 一并失效（防查旧表）
     merged: dict[str, tuple] = {}
     seen = False
     for d in _candidate_dirs():
@@ -241,28 +242,42 @@ def find_symbol(skey: str):
     return full[:2] if full else None
 
 
+_FIND_MEMO: dict[str, tuple | None] = {}
+_FIND_MISS = object()      # 哨兵：None（查不到）也是合法 memo 值
+
+
 def find_symbol_full(skey: str):
     """按 SKEY 查符号；返回 (segments, orient, stop)，未加载/未找到返回 None。
 
     stop = 收笔点（EXIT 接点）在归一化符号空间的坐标，START 恒为 (0,0)。
     查找顺序（SKEY 组合规则：前两位基形 + 后两位端部形式，如 VTPL）：
       精确 SKEY → 前两位+"**" 模板 → 前两位基形
+    渲染热路径（每组件至少一查）：按归一化 SKEY memo，重载符号表时
+    随 load_symbols 一并失效。
     """
     if not skey:
         return None
     key = skey.strip().upper()
+    hit = _FIND_MEMO.get(key, _FIND_MISS)
+    if hit is not _FIND_MISS:
+        return hit
     cands = [key, key[:2] + "**"]
     if len(key) > 2:
         cands.append(key[:2])
+    found = None
     lib = load_symbols()
     for k in cands:                      # 第一优先：ASC 符号库（用户可控）
         if k in lib:
-            return lib[k]
-    js = _load_json_symbols()            # 第二优先：skeys.json 官方库（干净腿）
-    for k in cands:
-        if k in js:
-            return js[k]
-    return None
+            found = lib[k]
+            break
+    if found is None:
+        js = _load_json_symbols()        # 第二优先：skeys.json 官方库（干净腿）
+        for k in cands:
+            if k in js:
+                found = js[k]
+                break
+    _FIND_MEMO[key] = found
+    return found
 
 
 def operator_skey_of(skey: str | None) -> str | None:

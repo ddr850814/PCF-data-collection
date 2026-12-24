@@ -1146,7 +1146,10 @@ class _Canvas:
                 best = (score, anchor, pos, box)
             if score <= 0.0:
                 break       # the preferred anchor is clean; stop looking
-        assert best is not None
+        if best is None:
+            # 候选环/锚点为空：assert 在 -O 下被剥离后 best[3] 是裸
+            # TypeError，显式抛错保住两种模式同一失败口径
+            raise ValueError("place_label: no anchors to place")
         self.label_boxes.append(best[3])
         return best[1], best[2]
 
@@ -1224,7 +1227,8 @@ class _Canvas:
             if best is None or score < best_score:
                 best, best_box, best_score = candidate, box, score
 
-        assert best is not None and best_box is not None
+        if best is None:
+            raise ValueError("_best_placement: no placement candidates")
         return best, best_box, best_score
 
     def _segments_near(self, point: Vec2, radius: float) -> list[tuple[Vec2, Vec2]]:
@@ -1614,6 +1618,14 @@ def _render_pdf_nts(doc: PcfDocument, options: RenderOptions, backend, pdf,
     链式失败时回退旧整页路径（warp 兜底缩），保证出图不中断。
     """
     warnings: list[str] = []
+
+    def _with_notes(res: RenderResult) -> RenderResult:
+        """把分页规划层收集的告警并入结果——曾整体丢失（只聚合各页 result
+        的 warnings，外层局部 warnings 被丢弃，规划/切管告警用户看不到）。"""
+        if warnings:
+            res.warnings = warnings + res.warnings
+        return res
+
     # 图框布局统一解析（图幅设置：面板固定 mm 定位；None=默认布局）。
     # 标题栏活动字段不占绘图区避让，测量遍/绘制遍几何一致。
     border, bom_rect, title_rect, draw_region = _sheet_layout(
@@ -1637,7 +1649,7 @@ def _render_pdf_nts(doc: PcfDocument, options: RenderOptions, backend, pdf,
                                   pdf_path=output_path)
         result.warnings.append(
             "chain layout unavailable; sheet scaled to fit as before")
-        return result
+        return _with_notes(result)
     delta, info = measured
     usable = _usable_window(draw_region)
     # 材料表文字按列宽自动折行：容量预算按全图 BOM 行折行后的平均行高缩放，
@@ -1720,7 +1732,7 @@ def _render_pdf_nts(doc: PcfDocument, options: RenderOptions, backend, pdf,
                                       pdf_path=output_path)
             result.warnings.append(
                 f"page split error ({exc}); sheet rendered whole")
-            return result
+            return _with_notes(result)
         warnings.extend(f"page split: {n}" for n in cut_notes)
         if cells != [p.cell for p in plans]:
             # 归格与切片计划不一致（不应发生）：回退整页，保证出图不中断
@@ -1729,7 +1741,7 @@ def _render_pdf_nts(doc: PcfDocument, options: RenderOptions, backend, pdf,
                                       pdf_path=output_path)
             result.warnings.append(
                 "page grouping mismatch; sheet rendered whole")
-            return result
+            return _with_notes(result)
     else:
         subdocs = [doc]
     # 落刀点精确键（.4f 重写后的解析值）← (pipe_idx, 计划切点)
@@ -1833,7 +1845,7 @@ def _render_pdf_nts(doc: PcfDocument, options: RenderOptions, backend, pdf,
         if total > 1:
             res.warnings = [f"[SHT {k + 1}] {w}" for w in res.warnings]
         results.append(res)
-    return _merge_results(results, output_path)
+    return _with_notes(_merge_results(results, output_path))
 
 
 def _union_box(a, b):
