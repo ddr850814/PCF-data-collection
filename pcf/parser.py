@@ -76,6 +76,18 @@ def parse_document(text: str, source_path: str | None = None) -> PcfDocument:
                 doc.pipelines.append(current_pipeline)
                 current_component = None
                 continue
+            if stripped.startswith("!"):
+                # ISOGEN 注释行（"! Unable to calculate ..." 等）：不是
+                # 组件。夹在属性行中间时若照常建组件会把真实组件拦腰
+                # 截断——其后的 END-POINT 全被假组件截胡。原样挂回当前
+                # 上下文，write 靠 raw 逐字回放，PCF 往返不变。
+                if current_pipeline is None:
+                    doc.header_lines.append(line)
+                elif current_component is None:
+                    current_pipeline.header_lines.append(AttrLine(line))
+                else:
+                    current_component.attributes.append(AttrLine(line))
+                continue
             if current_pipeline is None:
                 doc.header_lines.append(line)
                 continue
