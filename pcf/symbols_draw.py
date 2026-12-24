@@ -3579,10 +3579,9 @@ def _draw_weld_symbol(canvas: _Canvas, proj: Projector, weld: Weld,
     """
     canvas.dot(dot, r=0.7)
     if weld.erection_mark:
-        # X 两臂 = 管向 ±30°（用户定稿 2026-12-24「立管上的大叉应该绕立
-        # 管旋转 现在是绕水平线在旋转」）：锐角 60° 楔口沿管向张开、叉体
-        # 绕管对称——立管上臂落 60/120 竖向张开。弃世界轴投影臂方案（臂
-        # 恒落轴测轴族 30/90/150，立管上锐角横开成"绕水平线"）
+        # X = 两条垂直线绕管向旋转（用户定稿 2026-12-24「两个垂直的线组
+        # 成 X 然后像符号一样绕主管旋转」）：臂 = 管向 ±45°，两臂恒垂直
+        # （90° 夹角）、随管向整体旋转——立管上 45/135、30° 斜管上 75/165
         u = (1.0, 0.0)
         if doc is not None:
             wp = (weld.x, weld.y, weld.z)
@@ -3592,9 +3591,9 @@ def _draw_weld_symbol(canvas: _Canvas, proj: Projector, weld: Weld,
                 ln = _v2_len(d)
                 if ln > 1e-9:
                     u = (d[0] / ln, d[1] / ln)
-        c30, s30 = 0.8660254037844387, 0.5
-        arms = ((u[0] * c30 - u[1] * s30, u[0] * s30 + u[1] * c30),
-                (u[0] * c30 + u[1] * s30, -u[0] * s30 + u[1] * c30))
+        c, s = 0.7071067811865476, 0.7071067811865476
+        arms = ((u[0] * c - u[1] * s, u[0] * s + u[1] * c),
+                (u[0] * c + u[1] * s, -u[0] * s + u[1] * c))
         with canvas.tagged("welderx"):
             rr = 1.5
             for d in arms:

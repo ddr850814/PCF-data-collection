@@ -3441,18 +3441,17 @@ def _draw_phantom_mate(canvas: _Canvas, proj: Projector, doc: PcfDocument,
                 canvas.pdf.set_dash_pattern(dash=0.9, gap=0.7)
                 canvas.pdf.ellipse(at[0] - 0.7, at[1] - 0.7, 1.4, 1.4, style="D")
                 if weld_label_from_skey(comp.skey) != "SW":
-                    # X 两臂 = 断点管向 ±30°（与实线 X 同构造，用户定稿
-                    # 2026-12-24「立管上的大叉应该绕立管旋转」）：锐角 60°
-                    # 楔口沿管向张开
+                    # X = 两条垂直线绕断点管向旋转（与实线 X 同构造，用户
+                    # 定稿 2026-12-24「垂直线组成 X 像符号绕主管旋转」）
                     u = (1.0, 0.0)
                     if cont.inboard is not None:
                         d = _v2_sub(pmap(cont.inboard), at)
                         ln = _v2_len(d)
                         if ln > 1e-6:
                             u = (d[0] / ln, d[1] / ln)
-                    c30, s30 = 0.8660254037844387, 0.5
-                    arms = ((u[0] * c30 - u[1] * s30, u[0] * s30 + u[1] * c30),
-                            (u[0] * c30 + u[1] * s30, -u[0] * s30 + u[1] * c30))
+                    c, s = 0.7071067811865476, 0.7071067811865476
+                    arms = ((u[0] * c - u[1] * s, u[0] * s + u[1] * c),
+                            (u[0] * c + u[1] * s, -u[0] * s + u[1] * c))
                     rr = 1.5
                     with canvas.tagged("welderx"):
                         for d in arms:
