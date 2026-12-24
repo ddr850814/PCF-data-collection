@@ -3441,30 +3441,18 @@ def _draw_phantom_mate(canvas: _Canvas, proj: Projector, doc: PcfDocument,
                 canvas.pdf.set_dash_pattern(dash=0.9, gap=0.7)
                 canvas.pdf.ellipse(at[0] - 0.7, at[1] - 0.7, 1.4, 1.4, style="D")
                 if weld_label_from_skey(comp.skey) != "SW":
-                    # 轴测斜投影 X（与实线 X 同族，用户定稿 2026-12-24）：
-                    # 两臂 = 排除断点管主轴后另两世界轴的图面投影（60/120°
-                    # 等长），X 躺在接头面随投影斜过去；退化回退页面 45° 叉
-                    arms = None
+                    # X 两臂 = 断点管向 ±30°（与实线 X 同构造，用户定稿
+                    # 2026-12-24「立管上的大叉应该绕立管旋转」）：锐角 60°
+                    # 楔口沿管向张开
+                    u = (1.0, 0.0)
                     if cont.inboard is not None:
-                        run3 = tuple(cont.inboard[i] - at3[i] for i in range(3))
-                        main = max(range(3), key=lambda i: abs(run3[i]))
-                        dirs = []
-                        a2 = proj.page(at3, apply_offset=False)
-                        for axis in range(3):
-                            if axis == main:
-                                continue
-                            b2 = proj.page(
-                                tuple(at3[i] + (1.0 if i == axis else 0.0)
-                                      for i in range(3)), apply_offset=False)
-                            dx, dy = b2[0] - a2[0], b2[1] - a2[1]
-                            ln = (dx * dx + dy * dy) ** 0.5
-                            if ln > 1e-9:
-                                dirs.append((dx / ln, dy / ln))
-                        if len(dirs) == 2:
-                            arms = dirs
-                    if arms is None:
-                        c = 0.7071067811865476
-                        arms = [(c, c), (-c, c)]
+                        d = _v2_sub(pmap(cont.inboard), at)
+                        ln = _v2_len(d)
+                        if ln > 1e-6:
+                            u = (d[0] / ln, d[1] / ln)
+                    c30, s30 = 0.8660254037844387, 0.5
+                    arms = ((u[0] * c30 - u[1] * s30, u[0] * s30 + u[1] * c30),
+                            (u[0] * c30 + u[1] * s30, -u[0] * s30 + u[1] * c30))
                     rr = 1.5
                     with canvas.tagged("welderx"):
                         for d in arms:

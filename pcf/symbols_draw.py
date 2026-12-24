@@ -3579,33 +3579,22 @@ def _draw_weld_symbol(canvas: _Canvas, proj: Projector, weld: Weld,
     """
     canvas.dot(dot, r=0.7)
     if weld.erection_mark:
-        # 轴测斜投影 X（用户定稿 2026-12-24「要轴测斜投影」）：两臂 = 排除
-        # 主管轴后另两世界轴的图面投影（等轴测互成 60/120°、等长）——X
-        # 躺在接头面（⊥管轴）随投影斜过去，与管件符号同族观感；u±v 对角
-        # 线方案弃用（|u|=|v| 时对角线恒垂直，画出不等臂十字不是叉）
-        arms = None
+        # X 两臂 = 管向 ±30°（用户定稿 2026-12-24「立管上的大叉应该绕立
+        # 管旋转 现在是绕水平线在旋转」）：锐角 60° 楔口沿管向张开、叉体
+        # 绕管对称——立管上臂落 60/120 竖向张开。弃世界轴投影臂方案（臂
+        # 恒落轴测轴族 30/90/150，立管上锐角横开成"绕水平线"）
+        u = (1.0, 0.0)
         if doc is not None:
             wp = (weld.x, weld.y, weld.z)
             run = _nearest_pipe_run_dir(proj, doc, dot, wp)
             if run is not None:
-                dw = run[1]
-                main = max(range(3), key=lambda i: abs(dw[i]))
-                dirs = []
-                a2 = proj.page(wp, apply_offset=False)
-                for axis in range(3):
-                    if axis == main:
-                        continue
-                    b2 = proj.page(tuple(wp[i] + (1.0 if i == axis else 0.0)
-                                         for i in range(3)), apply_offset=False)
-                    dx, dy = b2[0] - a2[0], b2[1] - a2[1]
-                    ln = (dx * dx + dy * dy) ** 0.5
-                    if ln > 1e-9:
-                        dirs.append((dx / ln, dy / ln))
-                if len(dirs) == 2:
-                    arms = dirs
-        if arms is None:
-            c = 0.7071067811865476
-            arms = [(c, c), (-c, c)]      # 回退：页面 45° 对角叉
+                d = run[0]
+                ln = _v2_len(d)
+                if ln > 1e-9:
+                    u = (d[0] / ln, d[1] / ln)
+        c30, s30 = 0.8660254037844387, 0.5
+        arms = ((u[0] * c30 - u[1] * s30, u[0] * s30 + u[1] * c30),
+                (u[0] * c30 + u[1] * s30, -u[0] * s30 + u[1] * c30))
         with canvas.tagged("welderx"):
             rr = 1.5
             for d in arms:
