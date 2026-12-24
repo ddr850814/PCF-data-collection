@@ -52,6 +52,24 @@ _OUTSIDE_TAIL_MM = 3.6
 # spools; page-space also accounts for the warp, which stretches those legs.
 _MIN_LEG_MM = 1.5
 _MIN_LEG_INCH = 0.25
+
+# 坡度管判定（用户定稿 2026-12-24「坡度在坡度管判定范围的 只有 z 向角度
+# 的这些 不需要再标虚线或者分解盒」）：唯一显著非主轴分量是 Z（高程）且
+# 坡度比 ≤ 上限（50‰——VE 17‰/BR2S 5‰/VT 3‰ 实测族内，真斜管 45°=1000‰
+# 远在外）。纯 X/Y 平面偏移不是坡度（平面斜管照旧画盒），三轴斜管不塌缩。
+_SLOPE_PIPE_MAX = 0.05
+
+
+def is_slope_pipe(delta: Vec3) -> bool:
+    """方向+角度像坡度定义：主轴为水平轴（X/Y）、副轴仅 Z 且 |dz|/主 ≤ 50‰。"""
+    main = max(range(3), key=lambda i: abs(delta[i]))
+    if main == 2:
+        return False                       # 主轴即 Z：竖直管无坡度语义
+    noise = max(abs(delta[main]) * 1e-4, 1e-6)
+    for i in (0, 1):
+        if i != main and abs(delta[i]) > noise:
+            return False                   # 平面内第二水平轴分量：平面斜管
+    return abs(delta[2]) / max(abs(delta[main]), 1e-9) <= _SLOPE_PIPE_MAX
 # 引导边扎进所连管件腿方向的罚分权重（用户定稿 2026-12-13）：腿碰撞
 # 代价量级 0~20（_score_dim_geometry 单类 1~10），×1000 让"弯头外"几乎
 # 绝对胜出；端点没贴管件（avoid 为空）罚分为 0，退回纯碰撞选边。
@@ -827,6 +845,10 @@ def _draw_dimension(canvas: _Canvas, proj: Projector, dim: Dimension,
                            coord_to_inch_factor(units_coords))
     if not span_axes:
         return False, None, None  # nothing measurable at this scale
+    if len(span_axes) >= 2 and is_slope_pipe(delta):
+        # 坡度管塌缩为主轴单轴：不画分解盒（用户定稿 2026-12-24），
+        # 走普通单轴标注——Z 向微坡 ≤50‰ 不值得拆轴
+        span_axes = [max(range(3), key=lambda i: abs(delta[i]))]
     # Magnitude only: the side is chosen by collision scoring, and an
     # explicit sidecar offset_mm of 0 (flush on the run) is honoured.
     offset_mm = abs(dim.offset_mm)

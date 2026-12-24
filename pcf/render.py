@@ -46,7 +46,7 @@ from .welds import (GAP_COUPLING_MAX_INCHES, Weld, apply_number_overrides,
 from .dimensions_draw import (_ECC_ALIAS_MM, _axis_screen_dirs,
                               _chain_reducer_groups, _dim_chains,
                               _draw_arrowhead, _draw_dimension,
-                              _draw_offset_box, _span_axes)
+                              _draw_offset_box, _span_axes, is_slope_pipe)
 from .chain_layout import (_RIDER_EDGE, _RIDER_EXTRA, _WELD_GAP_BREAK_MM,
                            _SCHEMATIC_LEG_MM, _centre_off_line,
                            _chain_layout, _natural_run_length)
@@ -2890,7 +2890,9 @@ def _render_document(
             p_to = pts[ts.index(max(ts))]
             delta = tuple(t - f for f, t in zip(p_from, p_to))
             axes = _span_axes(projector, p_from, delta, inch_f)
-            if len(axes) < 2:
+            if len(axes) < 2 or is_slope_pipe(delta):
+                # 坡度管（Z 向微坡 ≤50‰）不画整段分解盒（用户定稿
+                # 2026-12-24）——成员照旧沿线连续标注
                 continue
             seg = Dimension(id="", kind="auto", p_from=p_from, p_to=p_to,
                             landmark_from=members[0].landmark_from,
