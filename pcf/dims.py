@@ -403,6 +403,16 @@ def _reducer_ends(comp: Component) -> list[tuple[Vec3, str, int]]:
     return [(big.xyz, "RED LG", RANK_FACE), (small.xyz, "RED SM", RANK_FACE)]
 
 
+def _centre_or_midpoint(comp: Component) -> Vec3 | None:
+    """CENTRE-POINT when present, else the midpoint of the two ends."""
+    if comp.centre_points:
+        return comp.centre_points[0].xyz
+    eps = comp.end_points
+    if len(eps) >= 2:
+        return geometry.midpoint(eps[0].xyz, eps[1].xyz)
+    return None
+
+
 def _elbow_corner(comp: Component) -> Vec3 | None:
     """Tangent-intersection corner of an elbow/bend.
 
@@ -410,32 +420,17 @@ def _elbow_corner(comp: Component) -> Vec3 | None:
     itself; when it is missing, the midpoint of the two ends is the best
     available stand-in.
     """
-    if comp.centre_points:
-        return comp.centre_points[0].xyz
-    eps = comp.end_points
-    if len(eps) >= 2:
-        return geometry.midpoint(eps[0].xyz, eps[1].xyz)
-    return None
+    return _centre_or_midpoint(comp)
 
 
 def branch_centre(comp: Component) -> Vec3 | None:
     """Tee/olet branch centreline on the header."""
-    if comp.centre_points:
-        return comp.centre_points[0].xyz
-    eps = comp.end_points
-    if len(eps) >= 2:
-        return geometry.midpoint(eps[0].xyz, eps[1].xyz)
-    return None
+    return _centre_or_midpoint(comp)
 
 
 def _valve_centre(comp: Component) -> Vec3 | None:
     """Valve centreline point (CENTRE-POINT, else midpoint of the ends)."""
-    if comp.centre_points:
-        return comp.centre_points[0].xyz
-    eps = comp.end_points
-    if len(eps) >= 2:
-        return geometry.midpoint(eps[0].xyz, eps[1].xyz)
-    return None
+    return _centre_or_midpoint(comp)
 
 
 def _cap_end(comp: Component, comps: list[Component],
