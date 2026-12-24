@@ -1696,7 +1696,7 @@ def _render_pdf_nts(doc: PcfDocument, options: RenderOptions, backend, pdf,
     placed_cuts: list[Vec3] = []
     if total > 1:
         def page_of(comp: Component) -> tuple[int, int]:
-            oidx = getattr(comp, "_orig_idx", -1)
+            oidx = comp._orig_idx
             segs = seg_cells.get(oidx)
             if segs is None:
                 if 0 <= oidx < len(comp_cell):

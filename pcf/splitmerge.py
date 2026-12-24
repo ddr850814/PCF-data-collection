@@ -98,7 +98,7 @@ def _split_pipe(comp: Component, cut: Vec3) -> tuple[Component, Component]:
     first = clone_with_ends(end1, cut)
     second = clone_with_ends(cut, end2)
     # 分页切管：两半继承原组件的文档序标号（split_pages 的 page_of 归格用）
-    first._orig_idx = second._orig_idx = getattr(comp, "_orig_idx", -1)  # type: ignore[attr-defined]
+    first._orig_idx = second._orig_idx = comp._orig_idx
     # The second pipe's first END-POINT template used end1's raw line; rebuild
     # it from the cut point explicitly.
     for attr in second.attributes:
@@ -154,7 +154,7 @@ def split_pages(
         for comp in pipeline.components:
             if comp.is_connection_record:
                 continue
-            comp._orig_idx = idx  # type: ignore[attr-defined]
+            comp._orig_idx = idx
             idx += 1
 
     placed: list[Vec3] = []

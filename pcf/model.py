@@ -41,9 +41,13 @@ CONNECTION_RECORD_PREFIXES = (
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Point:
-    """A parsed coordinate record: position, optional bore, trailing flags."""
+    """A parsed coordinate record: position, optional bore, trailing flags.
+
+    每个坐标属性行解析即新建（一次出图数十万实例），slots 去实例 dict：
+    省内存、属性访问更快；无可变属性、外部无动态附加，冻结语义不变。
+    """
 
     key: str
     x: float
@@ -96,9 +100,13 @@ def parse_point(raw: str) -> Point | None:
     return Point(key=key, x=x, y=y, z=z, bore=bore, flags=tuple(flags))
 
 
-@dataclass
+@dataclass(slots=True)
 class AttrLine:
-    """One attribute line of a component or pipeline header, kept verbatim."""
+    """One attribute line of a component or pipeline header, kept verbatim.
+
+    与文件行一一对应（一图十几万实例），slots 去实例 dict；派生字段
+    _key/_value 已是声明槽，动态附加不存在。
+    """
 
     raw: str
     # key/value 派生自 raw：渲染一次出图要读几十万次（get/_points/
@@ -131,22 +139,26 @@ class AttrLine:
         self.refresh()
 
 
-@dataclass
+@dataclass(slots=True)
 class Component:
     """One component (or connection/information) record and its attributes."""
 
     type: str
     attributes: list[AttrLine] = field(default_factory=list)
+    # 坐标解析缓存槽（slots 化后显式声明，替代原动态附加）：渲染链一次
+    # 出图要反复取同一批点（ConnectivityGraph 每文档重建多次），逐次重
+    # 解析属性字符串是纯浪费；set/remove 时置 None 失效。
+    _pcache: dict[str, list] | None = field(
+        default=None, init=False, repr=False, compare=False)
+    # 分页切管的文档序标号（splitmerge 打标、render.page_of 归格用；-1=未打标）
+    _orig_idx: int = field(default=-1, init=False, repr=False, compare=False)
 
     # -- typed accessors -------------------------------------------------
-    # 坐标解析结果缓存：渲染链一次出图要反复取同一批点（ConnectivityGraph
-    # 每文档重建多次），逐次重解析属性字符串是纯浪费；set/remove 时失效。
 
     def _cached_points(self, kind: str, compute) -> list[Point]:
-        cache = getattr(self, "_pcache", None)
+        cache = self._pcache
         if cache is None:
-            cache = {}
-            self._pcache = cache
+            cache = self._pcache = {}
         pts = cache.get(kind)
         if pts is None:
             pts = compute()
@@ -361,14 +373,32 @@ class PcfDocument:
     # 文档级告警（如未识别的单位声明）：解析时收集，渲染时并入
     # RenderResult.warnings，保证 GUI/CLI 都能看到
     warnings: list[str] = field(default_factory=list)
+    # header_get 的 key→value 索引缓存（init=False 不入构造）：units 等
+    # 属性每图数千次读取，逐次全表 split 纯浪费。(列表身份, 长度) 双守卫
+    # ——parser 追加变长度、splitmerge/合并整表替换变身份，均触发重建；
+    # 头行就地改文本不存在（只回写不编辑），无损回写不受影响。
+    _header_idx_cache: tuple[list, int, dict] | None = field(
+        default=None, init=False, repr=False, compare=False)
+
+    def _header_index(self) -> dict[str, str]:
+        """header_lines 的 key→value 索引，首见行优先（线性扫描同语义）。"""
+        cache = self._header_idx_cache
+        lines = self.header_lines
+        if cache is not None and cache[0] is lines and cache[1] == len(lines):
+            return cache[2]
+        idx: dict[str, str] = {}
+        for line in lines:
+            tokens = line.split()
+            if tokens:
+                k = tokens[0].upper()
+                if k not in idx:
+                    idx[k] = (line.strip().split(None, 1)[1]
+                              if len(tokens) > 1 else "")
+        self._header_idx_cache = (lines, len(lines), idx)
+        return idx
 
     def header_get(self, key: str, default: str | None = None) -> str | None:
-        key = key.upper()
-        for line in self.header_lines:
-            tokens = line.split()
-            if tokens and tokens[0].upper() == key:
-                return line.strip().split(None, 1)[1] if len(tokens) > 1 else ""
-        return default
+        return self._header_index().get(key.upper(), default)
 
     @property
     def units_coords(self) -> str:
