@@ -118,10 +118,6 @@ class AttrLine:
         self._value = parts[1] if len(parts) > 1 else ""
 
     @property
-    def tokens(self) -> list[str]:
-        return self.raw.split()
-
-    @property
     def key(self) -> str:
         return self._key
 
@@ -312,16 +308,6 @@ class Component:
             return None
 
     @property
-    def angle_degrees(self) -> float | None:
-        raw = self.get("ANGLE")
-        if raw is None:
-            return None
-        try:
-            return float(raw) / 100.0
-        except ValueError:
-            return None
-
-    @property
     def bore(self) -> float | None:
         """Largest bore found on any keypoint (main-run size)."""
         bores = [p.bore for p in self.all_points() if p.bore is not None]
@@ -357,21 +343,6 @@ class Pipeline:
     header_lines: list[AttrLine] = field(default_factory=list)
     components: list[Component] = field(default_factory=list)
     raw_line: str | None = None
-
-    def get(self, key: str, default: str | None = None) -> str | None:
-        key = key.upper()
-        for attr in self.header_lines:
-            if attr.key == key:
-                return attr.value
-        return default
-
-    def set(self, key: str, value: str) -> None:
-        key_u = key.upper()
-        for attr in self.header_lines:
-            if attr.key == key_u:
-                attr.set_value(value)
-                return
-        self.header_lines.append(AttrLine(f"{INDENT}{key.upper()}  {value}"))
 
     def real_components(self) -> list[Component]:
         """Components that are physical items (not END-CONNECTION/MESSAGE...)."""

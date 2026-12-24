@@ -121,15 +121,6 @@ def weld_label_from_skey(skey: str | None) -> str:
     return "SW"
 
 
-def _weld_label(comp: Component) -> str:
-    """焊点标签（定稿 2026-12-24 三步收敛：文本判据→尾码匹配→官方类别
-    表）：`weld_label_from_skey(comp.skey)`——explicit 与 gap coupling
-    两调用分支同口径。文本判据（ITEM-DESCRIPTION/WELD-ATTRIBUTE3 含
-    field）已删：描述一般全空、ATTRIBUTE3 内容不固定（S3D 装 field
-    文本、500-FW 装 RT/PT 探伤码）不可靠。"""
-    return weld_label_from_skey(comp.skey)
-
-
 def _is_gap_coupling(comp: Component, inch_factor: float) -> bool:
     """Whether a COUPLING record is really a weld with a modelled root gap."""
     if classify(comp.type, comp.skey) != "COUPLING":
@@ -268,10 +259,13 @@ def derive_welds(
             joint = joint_from_skey(skey) or joint_from_skey(last_skey)
             if joint not in WELD_JOINT_TYPES:
                 joint = "BW"
+            # 标签算一次：label 与 erection_mark 同源（同 skey 两次查表
+            # 是纯浪费），explicit 与 coupling 两分支同口径
+            lbl = weld_label_from_skey(skey)
             raw.append(((idx, 0), dict(
-                label=_weld_label(comp), joint=joint, source="explicit",
+                label=lbl, joint=joint, source="explicit",
                 repeat=comp.get("REPEAT-WELD-IDENTIFIER"),
-                erection_mark=weld_label_from_skey(comp.skey) != "SW",
+                erection_mark=lbl != "SW",
                 x=pos[0], y=pos[1], z=pos[2], bore=bore,
                 gap=gap if gap and gap > 1e-9 else None,
                 pipeline=pipeline_of[idx], description=comp.description, uci=comp.uci,
@@ -293,10 +287,11 @@ def derive_welds(
             else:
                 carried = joint_from_skey(last_skey)
                 joint = carried if carried in WELD_JOINT_TYPES else "BW"
+            lbl = weld_label_from_skey(skey)
             raw.append(((idx, 0), dict(
-                label=_weld_label(comp), joint=joint, source="coupling",
+                label=lbl, joint=joint, source="coupling",
                 repeat=comp.get("REPEAT-WELD-IDENTIFIER"),
-                erection_mark=weld_label_from_skey(comp.skey) != "SW",
+                erection_mark=lbl != "SW",
                 x=pos[0], y=pos[1], z=pos[2], bore=eps[0].bore,
                 gap=gap if gap > 1e-9 else None,
                 pipeline=pipeline_of[idx], description=comp.description, uci=comp.uci,

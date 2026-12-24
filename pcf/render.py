@@ -12,15 +12,11 @@ lie on isometric planes (see _plan_dim_geometry()).
 
 from __future__ import annotations
 
-import json
 import math
 import os
 import re
-import sys
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
-from datetime import date as _date
-from itertools import permutations
 from pathlib import Path
 
 from . import geometry
@@ -77,7 +73,7 @@ from .symbols_draw import (Callout, _CALLOUT_CLEARANCE_MM, _FLANGE_BANDS,
                            _olet_header_points, _reducer_runs,
                            _stub_anchor_component, _symbol_face_offsets)
 from .projector import (Projector, _apply_view_skew, _build_nts_warp,
-                        _draws_flat_run_vertically, _NTS_ITERATIONS,
+                        _NTS_ITERATIONS,
                         _NTS_TINY_INCHES, _orient_plan, _skew_rigid_spans,
                         _skew_segments, _straight_runs, _branch_leg_points)
 from .draw_geom import (Vec2, Vec3, _boxes_overlap, _box_edge_toward,
@@ -1414,9 +1410,6 @@ def _largest_free_rect(inner: tuple, blockers: list[tuple]) -> tuple:
                 if area > best_area:
                     best_area, best = area, (cx0, cur, cx1 - cx0, y1 - cur)
     return best
-
-
-_PROP_SKIP_VALUES = {"", "UNDEFINED", "NONE", "-"}
 
 
 def _clamp_draw_region(dr, page_w: float, page_h: float,

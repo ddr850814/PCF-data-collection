@@ -306,7 +306,7 @@ def _score_dim_geometry(canvas: _Canvas, geom: dict, away: Vec2, *,
 
 def _plan_best_dim(canvas: _Canvas, proj: Projector, p3a: Vec3, p3b: Vec3,
                    text: str, offset_mm: float, span_axes: list[int],
-                   draw_centre: Vec2, *, coaxial: bool = False,
+                   draw_centre: Vec2, *,
                    prefer: Vec2 | None = None,
                    chain_line: tuple[Vec2, Vec2] | None = None,
                    text_pos: str = "near") -> tuple[dict | None, float]:
@@ -873,7 +873,7 @@ def _draw_dimension(canvas: _Canvas, proj: Projector, dim: Dimension,
     geom, _ = _plan_best_dim(canvas, proj, dim.p_from, dim.p_to,
                              dim.computed_text(units_coords),
                              offset_mm, span_axes, draw_centre,
-                             coaxial=dim.coaxial, prefer=prefer,
+                             prefer=prefer,
                              chain_line=chain_line, text_pos=text_pos)
     if geom is None:
         return False, None, None  # both ends project to the same page point

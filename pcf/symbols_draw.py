@@ -54,7 +54,6 @@ class Callout:
     y_mm: float
     anchor_x_mm: float   # component the callout points at
     anchor_y_mm: float
-    leadered: bool
 
 
 def _centre_off_line(p: Vec3, a: Vec3, b: Vec3) -> float:
@@ -3948,8 +3947,7 @@ def _draw_callouts(canvas: _Canvas, proj: Projector, comps, anchors, bom_rows,
                 occupied=occupied)
         callouts.append(Callout(
             item=label, kind="pipe", x_mm=round(pos[0], 2), y_mm=round(pos[1], 2),
-            anchor_x_mm=round(anchor[0], 2), anchor_y_mm=round(anchor[1], 2),
-            leadered=True))
+            anchor_x_mm=round(anchor[0], 2), anchor_y_mm=round(anchor[1], 2)))
 
     # -- pass 2: material item-number callouts ------------------------------
     # 垫片/螺栓优先并入任一端实际相邻的法兰（顺序“法兰/螺栓/垫片”）；两端都
@@ -4009,8 +4007,7 @@ def _draw_callouts(canvas: _Canvas, proj: Projector, comps, anchors, bom_rows,
         callouts.append(Callout(
             item=label, kind="material",
             x_mm=round(pos[0], 2), y_mm=round(pos[1], 2),
-            anchor_x_mm=round(anchor[0], 2), anchor_y_mm=round(anchor[1], 2),
-            leadered=True))
+            anchor_x_mm=round(anchor[0], 2), anchor_y_mm=round(anchor[1], 2)))
 
     for group_key, children in loose_children.items():
         anchor = loose_anchors.get(group_key)
@@ -4022,7 +4019,6 @@ def _draw_callouts(canvas: _Canvas, proj: Projector, comps, anchors, bom_rows,
         callouts.append(Callout(
             item=label, kind="material",
             x_mm=round(pos[0], 2), y_mm=round(pos[1], 2),
-            anchor_x_mm=round(anchor[0], 2), anchor_y_mm=round(anchor[1], 2),
-            leadered=True))
+            anchor_x_mm=round(anchor[0], 2), anchor_y_mm=round(anchor[1], 2)))
 
     return callouts

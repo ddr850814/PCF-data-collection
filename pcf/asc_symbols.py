@@ -22,7 +22,6 @@ import re
 import sys
 from pathlib import Path
 
-_DRAW_PENS = {2, 6}      # 画线的 pen 号
 _CACHE: dict | None = None
 _JSON_CACHE: dict | None = None
 

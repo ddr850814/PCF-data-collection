@@ -131,8 +131,9 @@ class _Parser:
                     return f.read()
             except UnicodeDecodeError:
                 continue
-        with open(filepath, "r", encoding="utf-8", errors="replace") as f:
-            return f.read()
+        # latin-1 可解码任意字节序列，循环必有一次成功返回（原
+        # errors="replace" 兜底读取不可达，已删）
+        raise OSError(f"cannot decode {filepath}")
 
     # -- 顶层：按 SECTION 分发 --
     def parse(self, filepath):

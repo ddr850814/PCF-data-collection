@@ -118,18 +118,6 @@ class Projector:
         # 最近点回退改用局部压缩比 σ 缩放 raw 差量（链式方向=raw 轴测方向）。
         self.nearest_local_scale = False
 
-    def set_skew(self, degrees: float) -> None:
-        """Tilt the plan diagonal that projects vertical by ``degrees``.
-
-        The shear is ``e, n += k * (e - n) / 2``, which leaves ``e - n``
-        (and so the page y of a plan point) untouched while sliding ``e + n``
-        (page x) by an amount proportional to it. Elevation is not involved
-        at all, so risers stay exactly vertical; the diagonal run picks up a
-        horizontal component and tilts by ``atan(k * sqrt(3))``.
-        """
-        self.skew = math.tan(math.radians(degrees)) / math.sqrt(3.0)
-        self._axis_dirs_cache = None   # the projected axes just moved
-
     def _project(self, e: float, n: float, z: float) -> Vec2:
         """Isometric projection of (east, north, elevation), skew applied."""
         if self.skew:
@@ -1160,25 +1148,5 @@ def _straight_runs(comps: list[tuple[Component, str]]) -> list[tuple[Vec3, Vec3]
                 if q != corner:
                     runs.append((corner, q))
     return runs
-
-
-def _draws_flat_run_vertically(proj: Projector,
-                               runs: list[tuple[Vec3, Vec3]]) -> bool:
-    """True when some run flat to the ground projects (near) vertical.
-
-    Judged through the projector as configured, warp included: whether the
-    collision actually happens on this sheet is a question about the picture,
-    not about the model.
-    """
-    for a, b in runs:
-        delta = geometry.sub(b, a)
-        world_len = geometry.length(delta)
-        if world_len < 1e-9 or abs(delta[2]) > _SKEW_FLAT_FRACTION * world_len:
-            continue  # a riser or a sloped run: vertical is the honest answer
-        pa, pb = proj.raw(a), proj.raw(b)
-        dx, dy = pb[0] - pa[0], pb[1] - pa[1]
-        if abs(dy) > 1e-9 and abs(dx) <= _SKEW_VERTICAL_TAN * abs(dy):
-            return True
-    return False
 
 

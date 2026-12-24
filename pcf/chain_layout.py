@@ -194,8 +194,6 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
     返回 (全点图面平移表, 警告|None)；与 point_offsets 通道一致。
     失败返回 None，调用方回退 warp 布局。
     """
-    from collections import deque
-
     _chain_debug.clear()     # 批量渲染多图时不累积（防内存无限增长）
     real = [c for c, _r in comps]
     if len(real) < 2:
@@ -682,8 +680,7 @@ def _chain_layout(proj: "Projector", doc: PcfDocument,
                 段 j 净伸缩恰为 Δ_j、root 端位移恰为 target，stop（分叉
                 点，pts[-1]）不动，臂外侧枝随挂点刚性跟随。
                 """
-                arm = set(pts[:-1])
-                moved = set(arm)
+                moved = set(pts[:-1])
                 acc = (0.0, 0.0)
                 _chain_debug.append(
                     "arm shift: root=" + str(root) + " picked="
