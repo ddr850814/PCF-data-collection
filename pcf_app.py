@@ -1867,8 +1867,13 @@ class PcfApp:
         if item.tags and item.tags[0] == "weld":
             self._edit_weld_number(item.tags)      # 单击焊点：改号对话框
             return
+        if item.tags and item.tags[0] == "welderx" and len(item.tags) >= 3:
+            self._edit_weld_number(item.tags)   # 点中 ERECTION 大叉臂=点中焊点
+            return
         if item.tags:
-            self.status_var.set(tr("选中：{a} {b}").format(a=item.tags[0], b=item.tags[1]))
+            # 单标签图元（幻影大叉/图例等）tags[1] 不存在——不越界
+            b = item.tags[1] if len(item.tags) > 1 else ""
+            self.status_var.set(tr("选中：{a} {b}").format(a=item.tags[0], b=b))
 
     def _on_preview_resize(self):
         """窗口/分栏变化：防抖后全量重放矢量（场景已缓存，无需重新渲染）"""

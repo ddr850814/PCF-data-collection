@@ -33,7 +33,8 @@ from .skeys import (classify, connection_from_skey, is_slip_on_flange,
                     is_weld_coupling, looks_like_flange, mirror_from_skey,
                     reducer_is_eccentric, type_from_skey, valve_subtype)
 from .units import coord_to_inch_factor, format_length
-from .welds import GAP_COUPLING_MAX_INCHES, Weld, component_spools
+from .welds import (GAP_COUPLING_MAX_INCHES, Weld, component_spools,
+                    weld_key)
 
 if TYPE_CHECKING:
     from .render import Projector, RenderOptions, _Canvas
@@ -3571,11 +3572,12 @@ def _draw_weld_symbol(canvas: _Canvas, proj: Projector, weld: Weld,
 
     ERECTION 大叉 X（定稿 2026-12-24：初版 WELD 自带 ERECTION-ITEM →
     「不可靠，改用 skey 判断」）：SKEY 尾码 WS/WO/WF（erection 焊族，
-    与 label FW/FFW 同源）→ 在焊点叠 ±1.5mm 对角大叉（笔画 0.35、
+    与 label FW/FFW 同源）→ 在焊点叠 ±1.5mm 对角大叉（笔画 0.2 细线、
     record=False 不进尺寸评分集）。X 的基向量顺管道走向（_nearest_
     pipe_run_dir 取 u、页面垂直 v，退化回退正交基）——等轴测里随
-    管向旋转。X 画在独立 tagged("welderx") 内：不进 weld 语义集，悬停
-    距离/联合 bbox 高亮/改号橙圈全不受影响（选焊点只认圆点本体）。
+    管向旋转。X 画在独立 tagged("welderx", 编号, 键) 内：不进 weld
+    语义集（悬停距离/联合 bbox 高亮不受影响），点中 X 臂=点中焊点，
+    GUI 路由到改号对话框。
     """
     canvas.dot(dot, r=0.7)
     if weld.erection_mark:
@@ -3599,7 +3601,10 @@ def _draw_weld_symbol(canvas: _Canvas, proj: Projector, weld: Weld,
         if v is None:
             v = _v2_perp(u)
         arms = ((u[0] + v[0], u[1] + v[1]), (u[0] - v[0], u[1] - v[1]))
-        with canvas.tagged("welderx"):
+        # X 臂带 (编号, 键) 三元标签：点中 X 臂等同点中焊点（pcf_app
+        # _on_preview_release 路由改号），旧版单标签 ("welderx",) 点中
+        # 会 tags[1] 越界崩溃（2026-12-24 实锤）
+        with canvas.tagged("welderx", weld.number, weld_key(weld)):
             rr = 1.5
             for d in arms:
                 canvas.line((dot[0] - rr * d[0], dot[1] - rr * d[1]),
