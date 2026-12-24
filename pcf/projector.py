@@ -71,6 +71,54 @@ def _rotate_quadrant(e: float, n: float, quadrant: str) -> tuple[float, float]:
     return e, n
 
 
+class _OffsetTable(dict):
+    """point_offsets 专用 dict：写入自增版本号（外部代码零改动透明跟踪）。
+
+    Projector.page() 的最近点回退扫描按 (查询点, 表版本) 记忆化——表在
+    渲染期间被 render/dimensions_draw 多处就地改写（链式增量、尺寸盒角
+    点临时注册/恢复、整表替换），朴素缓存会读到过期邻居；任何写操作
+    （含纯值变更）都自增 _ver，page() 懒比对版本清缓存，结果始终与表
+    内容一致。
+    """
+
+    __slots__ = ("_ver",)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._ver = 0
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        self._ver += 1
+
+    def __delitem__(self, key):
+        super().__delitem__(key)
+        self._ver += 1
+
+    def update(self, *args, **kwargs):
+        super().update(*args, **kwargs)
+        self._ver += 1
+
+    def pop(self, *args):
+        out = super().pop(*args)
+        self._ver += 1
+        return out
+
+    def popitem(self):
+        out = super().popitem()
+        self._ver += 1
+        return out
+
+    def clear(self):
+        super().clear()
+        self._ver += 1
+
+    def setdefault(self, key, default=None):
+        out = super().setdefault(key, default)
+        self._ver += 1        # 未写入也自增：误失效只多算一次，方向安全
+        return out
+
+
 class Projector:
     """Model → page mapping: orientation, NTS warp, plan skew and fit.
 
@@ -105,7 +153,11 @@ class Projector:
         self.scale = 1.0
         self.offset = (0.0, 0.0)
         # 偏心变径正算出口带动小端侧管线的图面平移（世界坐标键）。
-        self.point_offsets: dict[Vec3, Vec2] = {}
+        # 经 property 存取：赋值侧（render 整表替换）自动包成 _OffsetTable
+        # 保版本跟踪，同时清最近点扫描缓存
+        self._point_offsets = _OffsetTable()
+        self._nn_cache: dict[Vec3, tuple] = {}
+        self._nn_cache_ver: int | None = None
         # 出图模式：True=按比例（符号铺满实际端距），False=不按比例示意
         # （符号恒等比 sx=sy，端点/尺寸锚随符号端面走）。
         self.proportional = not options.not_to_scale
@@ -117,6 +169,19 @@ class Projector:
         # 平移会把 raw 差量按真实长度画出页外（尺寸偏移盒 sprawled）；置 True 时
         # 最近点回退改用局部压缩比 σ 缩放 raw 差量（链式方向=raw 轴测方向）。
         self.nearest_local_scale = False
+
+    @property
+    def point_offsets(self) -> "_OffsetTable":
+        return self._point_offsets
+
+    @point_offsets.setter
+    def point_offsets(self, table) -> None:
+        # 整表替换（render._eccentric_small_side_offsets 等赋值侧）：包成
+        # 版本化表；新表版本号可能恰好等于旧缓存版本号，必须同步清缓存
+        self._nn_cache.clear()
+        self._nn_cache_ver = None
+        self._point_offsets = table if isinstance(table, _OffsetTable) \
+            else _OffsetTable(table or {})
 
     def _project(self, e: float, n: float, z: float) -> Vec2:
         """Isometric projection of (east, north, elevation), skew applied."""
@@ -213,16 +278,28 @@ class Projector:
             if off is None and self.offset_nearest and self.point_offsets:
                 # 链式布局：未映射派生点（尺寸盒角点/设备管口/流向箭头/管架等）跟随邻近
                 # 几何；最近两点沿连线按投影比例插值平移，避免管线两端平移量不同时掉线。
-                best: tuple[float, Vec3, Vec2] | None = None
-                second: tuple[float, Vec3, Vec2] | None = None
-                for k, d in self.point_offsets.items():
-                    dd = ((k[0] - p[0]) ** 2 + (k[1] - p[1]) ** 2
-                          + (k[2] - p[2]) ** 2)
-                    if best is None or dd < best[0]:
-                        second = best
-                        best = (dd, k, d)
-                    elif second is None or dd < second[0]:
-                        second = (dd, k, d)
+                # 扫描按 (查询点, 表版本) 记忆化：同一派生点在尺寸规划/绘制中反复
+                # 查询（每档最多 6-8 次），原每次 O(表长) 全扫；表任何写入自增
+                # 版本（见 _OffsetTable），懒清缓存保证与表内容严格一致
+                tbl = self._point_offsets
+                if self._nn_cache_ver != tbl._ver:
+                    self._nn_cache.clear()
+                    self._nn_cache_ver = tbl._ver
+                hit = self._nn_cache.get(p)
+                if hit is not None:
+                    best, second = hit
+                else:
+                    best: tuple[float, Vec3, Vec2] | None = None
+                    second: tuple[float, Vec3, Vec2] | None = None
+                    for k, d in tbl.items():
+                        dd = ((k[0] - p[0]) ** 2 + (k[1] - p[1]) ** 2
+                              + (k[2] - p[2]) ** 2)
+                        if best is None or dd < best[0]:
+                            second = best
+                            best = (dd, k, d)
+                        elif second is None or dd < second[0]:
+                            second = (dd, k, d)
+                    self._nn_cache[p] = (best, second)
                 if best is not None and second is not None and \
                         second[0] <= best[0] * 25.0 + 1e-9:
                     _d1, k1, t1 = best
