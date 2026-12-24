@@ -66,6 +66,24 @@ def point_segment_distance(p: Vec3, a: Vec3, b: Vec3) -> float:
     return dist(p, add(a, scale(normalize(ab), t)))
 
 
+def point_line_distance(p: Vec3, a: Vec3, b: Vec3) -> float:
+    """Perpendicular distance from point ``p`` to the infinite line a-b.
+
+    Unlike point_segment_distance the endpoints do not clamp the result:
+    this measures how far ``p`` sits off the a-b axis; 0.0 when a-b is
+    degenerate.
+    """
+    ab = sub(b, a)
+    ap = sub(p, a)
+    cr = (ap[1] * ab[2] - ap[2] * ab[1],
+          ap[2] * ab[0] - ap[0] * ab[2],
+          ap[0] * ab[1] - ap[1] * ab[0])
+    n = length(ab)
+    if n < 1e-9:
+        return 0.0
+    return length(cr) / n
+
+
 def direction_name(vec: Vec3) -> str:
     """Human-readable compass/elevation direction of a vector.
 

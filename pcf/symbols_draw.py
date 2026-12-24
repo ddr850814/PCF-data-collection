@@ -56,23 +56,6 @@ class Callout:
     anchor_y_mm: float
 
 
-def _centre_off_line(p: Vec3, a: Vec3, b: Vec3) -> float:
-    """世界坐标点到 a-b 直线的距离（mm）——判定仪表件是否拐点式。
-
-    直通型仪表（SV**/II**）的 CENTRE-POINT 恰在 EP 连线上（0.0）；角式件
-    （RA** 折返双三角）的中心点是拐点，离线距离为腿长量级。
-    """
-    ab = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
-    ap = (p[0] - a[0], p[1] - a[1], p[2] - a[2])
-    cr = (ap[1] * ab[2] - ap[2] * ab[1],
-          ap[2] * ab[0] - ap[0] * ab[2],
-          ap[0] * ab[1] - ap[1] * ab[0])
-    n = math.sqrt(ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2)
-    if n < 1e-9:
-        return 0.0
-    return math.sqrt(cr[0] ** 2 + cr[1] ** 2 + cr[2] ** 2) / n
-
-
 def _rider_mid(cos: list[Vec2], eps: list[Vec2]) -> Vec2 | None:
     """骑管符号（管架/流向箭头）绘制锚点。
 
@@ -796,7 +779,7 @@ def _draw_equipment_connections(canvas: _Canvas, proj: Projector,
             corner3 = (comp.centre_points[0].xyz
                        if comp.centre_points else None)
             if corner3 is not None \
-                    and _centre_off_line(corner3, we, ws) > 1.0:
+                    and geometry.point_line_distance(corner3, we, ws) > 1.0:
                 cp = proj.page(corner3)
                 sx, sy = cp[0] - pe[0], cp[1] - pe[1]
             else:
@@ -1173,8 +1156,10 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
             # mirror 表标 3（或库缺该符号回退几何判定）且中心点离线
             # （真拐点，RA** 仪表折返双三角、角阀 AV** 同）才按腿盖章。
             corner3 = comp.centre_points[0].xyz
+            off_line = geometry.point_line_distance(
+                corner3, ep3[0].xyz, ep3[1].xyz)
             if (_mir is None or _mir == 3) \
-                    and _centre_off_line(corner3, ep3[0].xyz, ep3[1].xyz) > 1.0 \
+                    and off_line > 1.0 \
                     and find_symbol_full(comp.skey or ""):
                 # 折返画法随腿伸缩（pin_exit），腿端/拐点直接取链式位——
                 # 拐点件在链式按拐点摆位（chain_layout 拐点摆位分支，同

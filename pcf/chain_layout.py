@@ -153,21 +153,12 @@ _chain_qa: list[str] = []      # 闭环 QA：事件世界坐标/残差 + 歪管�
 
 
 def _centre_off_line(comp: Component) -> float:
-    """组件 CENTRE-POINT 到两 END-POINT 连线的距离（mm）——真拐点判定，
-    与 symbols_draw._centre_off_line 同口径（本地实现避免循环 import）。"""
+    """组件 CENTRE-POINT 到两 END-POINT 连线的距离（mm）——真拐点判定。"""
     eps = comp.end_points[:2]
     if len(eps) < 2 or not comp.centre_points:
         return 0.0
-    a, b, p = eps[0].xyz, eps[1].xyz, comp.centre_points[0].xyz
-    ab = [b[i] - a[i] for i in range(3)]
-    ap = [p[i] - a[i] for i in range(3)]
-    cr = (ap[1] * ab[2] - ap[2] * ab[1],
-          ap[2] * ab[0] - ap[0] * ab[2],
-          ap[0] * ab[1] - ap[1] * ab[0])
-    n = (ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2) ** 0.5
-    if n < 1e-9:
-        return 0.0
-    return (cr[0] ** 2 + cr[1] ** 2 + cr[2] ** 2) ** 0.5 / n
+    return geometry.point_line_distance(
+        comp.centre_points[0].xyz, eps[0].xyz, eps[1].xyz)
 
 
 def _chain_layout(proj: "Projector", doc: PcfDocument,

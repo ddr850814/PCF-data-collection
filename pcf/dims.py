@@ -367,20 +367,9 @@ def _own_landmarks(comp: Component, comps: list[Component],
         # 连线>1mm）两端不同轴、弦不是图画的线，不进链（同 ELBOW 口径）。
         eps = comp.end_points[:2]
         if len(eps) >= 2 and eps[0].xyz != eps[1].xyz:
-            a, b, p = eps[0].xyz, eps[1].xyz, (
-                comp.centre_points[0].xyz if comp.centre_points else None)
-            if p is None:
-                return [(a, "INSTR", RANK_CENTRE),
-                        (b, "INSTR", RANK_CENTRE)]
-            ab = [b[i] - a[i] for i in range(3)]
-            ap = [p[i] - a[i] for i in range(3)]
-            cr = (ap[1] * ab[2] - ap[2] * ab[1],
-                  ap[2] * ab[0] - ap[0] * ab[2],
-                  ap[0] * ab[1] - ap[1] * ab[0])
-            n = (ab[0] ** 2 + ab[1] ** 2 + ab[2] ** 2) ** 0.5
-            off = (cr[0] ** 2 + cr[1] ** 2 + cr[2] ** 2) ** 0.5 / n \
-                if n > 1e-9 else 0.0
-            if off <= 1.0:
+            a, b = eps[0].xyz, eps[1].xyz
+            p = comp.centre_points[0].xyz if comp.centre_points else None
+            if p is None or geometry.point_line_distance(p, a, b) <= 1.0:
                 return [(a, "INSTR", RANK_CENTRE),
                         (b, "INSTR", RANK_CENTRE)]
         return []
