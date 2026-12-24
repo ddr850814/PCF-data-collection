@@ -78,27 +78,18 @@ class Weld:
 
 
 def _weld_label(comp: Component) -> str:
-    """焊点标签（用户定稿 2026-12-24「按这个方案修改」——SKEY 优先三态映射）：
-    1. SKEY 尾码（规范 p106 焊点族）：WS/WO→FW、WF→FFW、WW→SW——
-       Downloads 外部文件实锤（2026-12-24）：500-FW-GPP1 69 道 WS 的
-       WELD-ATTRIBUTE3 装的是 RT/PT 探伤码，纯文本判据全扑空；BOG 18 道
-       WF（field fit）同理由 SKEY 抓出；HQSH 语料 WS+field 双口径一致
-       不受影响。两分支（explicit/coupling 调用点）同口径
-    2. 兜底：ITEM-DESCRIPTION 或 WELD-ATTRIBUTE3 文本含 field→FW
-       （S3D 习惯：HQSH 现场焊信息写在 WELD-ATTRIBUTE3「Field weld
-       at job site...」，ITEM-DESCRIPTION 反而全空）
-    3. 默认 SW"""
+    """焊点标签（用户定稿 2026-12-24「文字去掉」——纯 SKEY 尾码映射）：
+    规范 p106 焊点族 WS/WO→FW、WF→FFW、其余（含 WW）→SW；无 SKEY/
+    未知尾码默认 SW。文本判据（ITEM-DESCRIPTION/WELD-ATTRIBUTE3 含
+    field）已删——描述一般全空、ATTRIBUTE3 内容不固定（S3D 装 field
+    文本、500-FW 装 RT/PT 探伤码）不可靠，且 SKEY 已全覆盖（语料 WS+WW
+    双口径结果一致，文本分支从未真正决定过任何焊点）。explicit 与
+    gap coupling 两调用分支同口径。"""
     tail = (comp.skey or "").upper()
     if tail.endswith(("WS", "WO")):
         return "FW"
     if tail.endswith("WF"):
         return "FFW"
-    if tail.endswith("WW"):
-        return "SW"
-    for key in ("ITEM-DESCRIPTION", "WELD-ATTRIBUTE3"):
-        text = comp.get(key)
-        if text and "field" in str(text).lower():
-            return "FW"
     return "SW"
 
 
