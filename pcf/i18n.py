@@ -298,6 +298,37 @@ _EN = {
     "布局编辑：拖动块移动 · 拖手柄缩放 · 拖橙点调分割线 · 数值见设置弹窗":
         "Drag box to move - drag handles to resize - drag orange dot "
         "for divider - see dialog for values",
+    "布局编辑：拖动块移动 · 拖手柄缩放 · 拖橙点调分割线 · 拖绿字移动标题栏字段 · 数值见设置弹窗":
+        "Layout edit: drag blocks to move, handles to resize, orange dot "
+        "for divider, green text for title fields; values in settings dialog",
+    " [系统图]": " [System Drawing]",
+    "BOM标题": "BOM Title",
+    "CUT标题": "CUT Title",
+    "分割线:": "Divider:",
+    "图框布局已是默认": "Frame layout already default",
+    "图面区:": "Draw Region:",
+    "面板位置:": "Panel Pos:",
+    "字体大小:": "Font Size:",
+    "字号": "Size",
+    "字号(pt)": "Size (pt)",
+    "宽 × 高 (mm):": "W × H (mm):",
+    "幅面:": "Paper:",
+    "显示开关:": "Show:",
+    "表格列宽": "Table Columns",
+    "面板与字体（按幅面）": "Panels & Fonts (per paper)",
+    "自定义尺寸…": "Custom size…",
+    "自定义幅面 (mm)": "Custom paper (mm)",
+    "范围 {}–{} mm": "Range {}–{} mm",
+    "编号值必须为整数": "Number must be an integer",
+    "已生成合并轴测图:\n{pdf}\n\n管线 {n} 张, 焊缝 {w} 个, BOM {b} 行\n\n合并 PCF 已同步输出:\n{m}":
+        "Merged isometric generated:\n{pdf}\n\nPipelines {n}, welds {w}, "
+        "BOM rows {b}\n\nMerged PCF also written:\n{m}",
+    "键名可下拉选常驻/默认键（可重复添加），或输入自定义键；值留空=自动取 PCF 同名字段或固定字段口径；字号留空=默认 8.0（每属性独立设置）":
+        "Key dropdown lists stock/default keys (duplicates allowed) or "
+        "type a custom one; blank value = auto from the PCF same-name "
+        "field or fixed set; blank size = default 8.0 (per field)",
+    "，跳过同名歧义管线 {n} 条": ", {n} ambiguous same-name pipelines skipped",
+    "，跳过非整数编号 {n} 条": ", {n} non-integer numbers skipped",
 }
 
 
