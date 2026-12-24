@@ -3569,11 +3569,11 @@ def _draw_weld_symbol(canvas: _Canvas, proj: Projector, weld: Weld,
     与分页幻影焊点（render.py _draw_phantom_mate 的 1.4mm 虚线圆）一致；
     预览悬停高亮盖本体 bbox、自动跟随缩到同尺寸。
 
-    ERECTION-ITEM 大叉 X（用户定稿 2026-12-24「WELD 记录自带 ERE」→
-    「大叉需要投影」+「大叉会影响选焊点高亮」两修）：派生源记录自带
-    ERECTION-ITEM 触发属性时在焊点叠 ±1.5mm 对角大叉（笔画 0.35、
+    ERECTION 大叉 X（定稿 2026-12-24：初版 WELD 自带 ERECTION-ITEM →
+    「不可靠，改用 skey 判断」）：SKEY 尾码 WS/WO/WF（erection 焊族，
+    与 label FW/FFW 同源）→ 在焊点叠 ±1.5mm 对角大叉（笔画 0.35、
     record=False 不进尺寸评分集）。X 的基向量顺管道走向（_nearest_
-    pipe_run_dir 取 u、_across_v 取 v，退化回退正交基）——等轴测里随
+    pipe_run_dir 取 u、页面垂直 v，退化回退正交基）——等轴测里随
     管向旋转。X 画在独立 tagged("welderx") 内：不进 weld 语义集，悬停
     距离/联合 bbox 高亮/改号橙圈全不受影响（选焊点只认圆点本体）。
     """
