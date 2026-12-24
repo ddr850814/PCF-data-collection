@@ -3552,7 +3552,7 @@ def _draw_olet(canvas: _Canvas, proj: Projector, centre: Vec2, branch: Vec2,
 
 
 def _draw_weld_symbol(canvas: _Canvas, proj: Projector, weld: Weld,
-                      dot: Vec2) -> None:
+                      dot: Vec2, doc=None) -> None:
     """The symbol for one weld: a filled dot.
 
     Socket-weld marks are a port-layer concern（端口/焊缝分离定稿
@@ -3569,18 +3569,36 @@ def _draw_weld_symbol(canvas: _Canvas, proj: Projector, weld: Weld,
     与分页幻影焊点（render.py _draw_phantom_mate 的 1.4mm 虚线圆）一致；
     预览悬停高亮盖本体 bbox、自动跟随缩到同尺寸。
 
-    ERECTION-ITEM 大叉 X（用户定稿 2026-12-24「WELD 记录自带 ERE」）：
-    派生源记录自带 ERECTION-ITEM 触发属性时在焊点叠 ±1.5mm 对角大叉
-    （笔画 0.35、record=False 不进尺寸评分集——与 dot 同原则骑在管线上）。
-    画在 tagged("weld") 上下文内：点/框选 X 也能拾取焊点。
+    ERECTION-ITEM 大叉 X（用户定稿 2026-12-24「WELD 记录自带 ERE」→
+    「大叉需要投影」+「大叉会影响选焊点高亮」两修）：派生源记录自带
+    ERECTION-ITEM 触发属性时在焊点叠 ±1.5mm 对角大叉（笔画 0.35、
+    record=False 不进尺寸评分集）。X 的基向量顺管道走向（_nearest_
+    pipe_run_dir 取 u、_across_v 取 v，退化回退正交基）——等轴测里随
+    管向旋转。X 画在独立 tagged("welderx") 内：不进 weld 语义集，悬停
+    距离/联合 bbox 高亮/改号橙圈全不受影响（选焊点只认圆点本体）。
     """
     canvas.dot(dot, r=0.7)
     if weld.erection_mark:
-        r = 1.5
-        canvas.line((dot[0] - r, dot[1] - r), (dot[0] + r, dot[1] + r),
-                    width=0.35, record=False)
-        canvas.line((dot[0] - r, dot[1] + r), (dot[0] + r, dot[1] - r),
-                    width=0.35, record=False)
+        u = (1.0, 0.0)
+        if doc is not None:
+            wp = (weld.x, weld.y, weld.z)
+            run = _nearest_pipe_run_dir(proj, doc, dot, wp)
+            if run is not None:
+                d = run[0]
+                ln = _v2_len(d)
+                if ln > 1e-9:
+                    u = (d[0] / ln, d[1] / ln)
+        # v 取页面垂直（勿用 _across_v：轴测面内跨向量非正交非单位，
+        # 叉会歪成 3.0/5.2mm 不对称）；对角线 = u±v → X 两臂与管向 ±45°
+        v = _v2_perp(u)
+        with canvas.tagged("welderx"):
+            r = 1.5
+            canvas.line((dot[0] - r * (u[0] + v[0]), dot[1] - r * (u[1] + v[1])),
+                        (dot[0] + r * (u[0] + v[0]), dot[1] + r * (u[1] + v[1])),
+                        width=0.35, record=False)
+            canvas.line((dot[0] - r * (u[0] - v[0]), dot[1] - r * (u[1] - v[1])),
+                        (dot[0] + r * (u[0] - v[0]), dot[1] + r * (u[1] - v[1])),
+                        width=0.35, record=False)
 
 
 # --- 传统 Isogen 管架符号 ---------------------------------------------------
