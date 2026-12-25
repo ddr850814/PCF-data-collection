@@ -40,6 +40,20 @@ _UNSET = object()
 # 临时切象限只影响预览渲染，不写 render_settings、不出现在出图
 _QUAD_CYCLE = ("NE", "NW", "SW", "SE")
 
+# 预览北向标 N 字形（_draw_preview_furniture 专用；出图版在
+# sheet_tables._draw_north_arrow 按页 mm 独立量取）
+_N_FONT = ("Helvetica", 11, "bold")
+_N_METRIC_CACHE: dict = {}
+
+
+def _north_n_metrics(root) -> tuple[int, int]:
+    """N 字形的 (宽, 行框高)，Tk 字体度量按需量一次全局缓存。"""
+    if "N" not in _N_METRIC_CACHE:
+        from tkinter import font as tkfont
+        f = tkfont.Font(root=root, font=_N_FONT)
+        _N_METRIC_CACHE["N"] = (f.measure("N"), f.metrics("linespace"))
+    return _N_METRIC_CACHE["N"]
+
 # 预览矢量层抗锯齿：有 Pillow 时走超采样位图（方案同管架册 dxf_canvas.py），
 # 缺 Pillow 自动回退 Tk 原生画法（边缘硬但功能不受影响）
 try:
@@ -1383,15 +1397,24 @@ class PcfApp:
                 north = math.atan2(y2 - y1, x2 - x1)   # 页/画布同为 y 向下
             elif item.kind == "text" and "NOT TO SCALE" in item.text:
                 nts = True
-        self._north_arrow_pt = (34.0, 48.0) if north is not None else None
+        self._north_arrow_pt = None
         if north is not None:
-            cx, cy = 34.0, 48.0
+            # 自适应贴角（同出图版 sheet_tables._draw_north_arrow 思路）：
+            # 箭杆+N 字形整体包围盒平移到距画布左/上边 12px——朝左象限
+            # N 不压画布边（原钉死 (34,48) 时 SE 象限 N 左缘仅 ~1.4px）、
+            # 朝右象限中心不悬空，四象限恒钉同一留白框
             dx, dy = math.cos(north), math.sin(north)
+            w, h = _north_n_metrics(self.root)
+            nx, ny = dx * 33.0, dy * 33.0          # N 中心（tip 外 11px）
+            xs = (-dx * 6, dx * 22, nx - w / 2, nx + w / 2)
+            ys = (-dy * 6, dy * 22, ny - h / 2, ny + h / 2)
+            cx, cy = 12.0 - min(xs), 12.0 - min(ys)
+            self._north_arrow_pt = (cx, cy)
             tipx, tipy = cx + dx * 22, cy + dy * 22
             c.create_line(cx - dx * 6, cy - dy * 6, tipx, tipy,
                           width=2, arrow=tk.LAST, fill="#333333")
             c.create_text(tipx + dx * 11, tipy + dy * 11, text="N",
-                          font=("Helvetica", 11, "bold"), fill="#333333")
+                          font=_N_FONT, fill="#333333")
         if nts:
             c.create_text(12, ch - 10, text="NOT TO SCALE",
                           font=("Helvetica", 9, "bold"), anchor="sw",
