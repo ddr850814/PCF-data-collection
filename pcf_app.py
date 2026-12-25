@@ -4627,14 +4627,17 @@ class PcfApp:
                 desc_var.set(parts_cache[0].description[:100])
             else:
                 desc_var.set("")
+            refresh_turn()
 
         def sel_part():
             sel = parts_list.curselection()
             return parts_cache[sel[0]] if sel else None
 
         bore_combo.bind("<<ComboboxSelected>>", refresh_parts)
-        parts_list.bind("<<ListboxSelect>>", lambda _e: desc_var.set(
-            (sel_part().description[:100] if sel_part() else "")))
+        parts_list.bind("<<ListboxSelect>>",
+                        lambda _e: (desc_var.set(
+                            (sel_part().description[:100] if sel_part()
+                             else "")), refresh_turn()))
 
         def on_spec_changed():
             """等级库变化（管理弹窗操作后）：刷新等级下拉与选料列表"""
