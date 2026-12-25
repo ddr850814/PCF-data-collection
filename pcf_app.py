@@ -4511,7 +4511,7 @@ class PcfApp:
         端点+方向（固定尺寸取材料库），直管输长度；右侧实时只读预览；
         生成 PCF 前连通校验+写盘闭环对拍"""
         from pcf.editor import (ALL_SPEC, ChainError, ChainItem, ChainModel,
-                                DIRS, MaterialLibrary, build_chain,
+                                MaterialLibrary, build_chain,
                                 elbow_radius, open_ends, ortho_examples,
                                 vec_label)
         from pcf.writer import build_document, save_chain
@@ -4535,9 +4535,6 @@ class PcfApp:
         dlg.transient(self.root)
         dlg.geometry("1240x720")
 
-        DIR_LABELS = {"+X": "+X 东", "-X": "-X 西", "+Y": "+Y 北",
-                      "-Y": "-Y 南", "+Z": "+Z 上", "-Z": "-Z 下"}
-        DIR_KEY = {v: k for k, v in DIR_LABELS.items()}
         st = {"items": [], "placed": None, "error": "", "doc": None,
               "job": 0}
 
@@ -4549,7 +4546,6 @@ class PcfApp:
         sn_var = tk.StringVar(value="0")
         se_var = tk.StringVar(value="0")
         sz_var = tk.StringVar(value="0")
-        sd_var = tk.StringVar(value=DIR_LABELS["+X"])
         spec_var = tk.StringVar(value=ALL_SPEC)
         for i, (label, var, width) in enumerate((
                 (tr("管线号"), ref_var, 16),
@@ -4560,11 +4556,7 @@ class PcfApp:
                                              padx=(10 if i else 0, 3))
             ttkb.Entry(top, textvariable=var, width=width).grid(
                 row=0, column=i * 2 + 1)
-        ttkb.Label(top, text=tr("首段方向")).grid(row=0, column=10,
-                                                  padx=(10, 3))
-        ttkb.Combobox(top, textvariable=sd_var, state="readonly", width=7,
-                      values=list(DIR_LABELS.values())).grid(row=0, column=11)
-        # 首段方向向量（三分量，仅比值有效；下拉为快捷预设回填正交轴）
+        # 首段方向向量（三分量，仅比值有效）：正交填单轴 1/0/0，斜向如 1/1/0
         for j, (lbl, var, w) in enumerate((
                 ("ΔN", sdn_var := tk.StringVar(value="1"), 7),
                 ("ΔE", sde_var := tk.StringVar(value="0"), 7),
@@ -4573,7 +4565,7 @@ class PcfApp:
                                            padx=(8 if j == 0 else 0, 2))
             ttkb.Entry(top, textvariable=var, width=w).grid(
                 row=0, column=13 + j * 2)
-        ttkb.Label(top, text=tr("（向量比值，支持斜向）"),
+        ttkb.Label(top, text=tr("首段方向（向量比值，支持斜向）"),
                    bootstyle=SECONDARY).grid(row=0, column=18, padx=(4, 0),
                                              sticky=W)
         ttkb.Label(top, text=tr("等级")).grid(row=1, column=0, padx=(0, 3),
@@ -4704,12 +4696,9 @@ class PcfApp:
             except ValueError:
                 raise ChainError(tr("首段方向 ΔN/ΔE/ΔEL 必须是数字"))
             if any(sv):
-                return ChainModel(start=start,
-                                  start_dir=DIR_KEY.get(sd_var.get(), "+X"),
-                                  start_vec=sv, items=list(st["items"]))
-            return ChainModel(start=start,
-                              start_dir=DIR_KEY.get(sd_var.get(), "+X"),
-                              items=list(st["items"]))
+                return ChainModel(start=start, start_vec=sv,
+                                  items=list(st["items"]))
+            return ChainModel(start=start, items=list(st["items"]))
 
         def sel_end():
             name = end_var.get()
@@ -5061,17 +5050,8 @@ class PcfApp:
             if pending["id"] is not None:
                 dlg.after_cancel(pending["id"])
             pending["id"] = dlg.after(400, lambda: refresh())
-        for var in (sn_var, se_var, sz_var, sd_var, sdn_var, sde_var,
-                    sdel_var):
+        for var in (sn_var, se_var, sz_var, sdn_var, sde_var, sdel_var):
             var.trace_add("write", debounced_refresh)
-        # 六轴下拉=快捷预设：点选自动回填三分量（正交轴），手动改分量即斜向
-        def fill_vec_from_preset(*_a):
-            name = DIR_KEY.get(sd_var.get())
-            if name:
-                dv = DIRS[name]
-                for var, comp in zip((sdn_var, sde_var, sdel_var), dv):
-                    var.set(str(comp))
-        sd_var.trace_add("write", fill_vec_from_preset)
         spec_combo.config(postcommand=lambda: spec_combo.config(
             values=[ALL_SPEC] + lib.specs()))
         spec_var.trace_add("write", lambda *_a: (
