@@ -18,8 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .cutlist import CutPiece, bend_arc_len
-from .dimensions_draw import _draw_arrowhead
-from .draw_geom import Vec2, _v2_norm, _v2_scale, _v2_sub
+from .draw_geom import Vec2, _v2_norm, _v2_sub
 from .model import Component, PcfDocument
 from .skeys import (classify, is_annotation_symbol, is_weld_coupling,
                     looks_like_flange)
@@ -276,6 +275,8 @@ def _draw_frame_divider(canvas: _Canvas, page_w: float, page_h: float,
 
 
 _N_SHAFT_MM = 6.0        # 箭杆长
+_N_HEAD_MM = 2.0         # 实心三角箭头长（tip 往杆内回撤）
+_N_HEAD_HALF_MM = 0.75   # 实心三角底边半宽
 _N_TEXT_OFF_MM = 3.0     # N 基线锚点距尖端
 _N_FONT_PT = 8.0
 
@@ -284,20 +285,24 @@ def _draw_north_arrow(canvas: _Canvas, proj: Projector,
                       region: tuple, margin: float = 4.0) -> None:
     """North arrow: shaft along the projected north, "N" beyond the tip.
 
-    整体（箭杆+撇+N 字形）按象限自适应贴角：先以锚点为原点算出全部
-    端点的包围盒，再平移到距绘图区左/上边线 ``margin`` 处——朝左象限
+    整体（箭杆+实心三角+ N 字形）按象限自适应贴角：先以锚点为原点算出
+    全部端点的包围盒，再平移到距绘图区左/上边线 ``margin`` 处——朝左象限
     （SE/SW）N 不压边线，朝右象限（NE/NW）锚点不悬空，四象限整体恒
     钉在角落同一留白框内。固定角落偏移对朝左/朝右分别入不敷出/富余，
     顾此失彼（用户实锤：8mm 偏移 SE 压线、12mm 偏移 NE 左侧空 12mm）。
+
+    箭头统一为实心三角（与管线预览 Tk arrow=LAST 同款：平底、填充），
+    不再用开放两撇——两处北向标视觉一致（用户定稿）。
     """
     angle = math.radians(proj.north_arrow_angle())
     d = (math.cos(angle), -math.sin(angle))            # 页面 y 向下
     perp = (-d[1], d[0])
     tip = (d[0] * _N_SHAFT_MM, d[1] * _N_SHAFT_MM)
-    # 撇端点：尖端沿 -d 回撤 1.4（_ARROW_MM），垂直 ±0.45
-    barbs = [(tip[0] - d[0] * 1.4 + perp[0] * s * 0.45,
-              tip[1] - d[1] * 1.4 + perp[1] * s * 0.45)
-             for s in (1.0, -1.0)]
+    # 实心三角底边两角：尖端沿 -d 回撤 _N_HEAD_MM，垂直 ±_N_HEAD_HALF_MM
+    base = (tip[0] - d[0] * _N_HEAD_MM, tip[1] - d[1] * _N_HEAD_MM)
+    corners = [(base[0] + perp[0] * s * _N_HEAD_HALF_MM,
+                base[1] + perp[1] * s * _N_HEAD_HALF_MM)
+               for s in (1.0, -1.0)]
     # N 基线锚点：尖端外 3mm，上移 1mm；量实际字宽
     pdf = canvas.pdf
     pdf.set_font("Helvetica", size=_N_FONT_PT)
@@ -306,14 +311,18 @@ def _draw_north_arrow(canvas: _Canvas, proj: Projector,
     n_anchor = (tip[0] + d[0] * _N_TEXT_OFF_MM,
                 tip[1] + d[1] * _N_TEXT_OFF_MM + 1.0)
     xs = [0.0, tip[0], n_anchor[0], n_anchor[0] + w,
-          barbs[0][0], barbs[1][0]]
+          corners[0][0], corners[1][0]]
     ys = [0.0, tip[1], n_anchor[1] - cap, n_anchor[1],
-          barbs[0][1], barbs[1][1]]
+          corners[0][1], corners[1][1]]
     at = (region[0] + margin - min(xs), region[1] + margin - min(ys))
     tip = (at[0] + tip[0], at[1] + tip[1])
     canvas.line(at, tip, width=0.4)
+    tri = [tip,
+           (at[0] + corners[0][0], at[1] + corners[0][1]),
+           (at[0] + corners[1][0], at[1] + corners[1][1])]
+    pdf.set_fill_color(0, 0, 0)
+    pdf.polygon(tri, style="F")
     direction = _v2_norm(_v2_sub(tip, at))
-    _draw_arrowhead(canvas, tip, _v2_scale(direction, -1.0))
     canvas.text((tip[0] + direction[0] * _N_TEXT_OFF_MM,
                  tip[1] + direction[1] * _N_TEXT_OFF_MM + 1.0),
                 "N", size=_N_FONT_PT)
