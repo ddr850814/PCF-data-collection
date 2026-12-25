@@ -323,10 +323,14 @@ class PlacedItem:
 
 @dataclass
 class ChainModel:
-    """拼装模型：起点 + 首段方向 + 放置序列（3D 管段模型唯一事实源）。"""
+    """拼装模型：起点 + 首段方向 + 放置序列（3D 管段模型唯一事实源）。
+
+    start_vec 优先于 start_dir：三分量方向向量（任意斜向，构造时归一化）；
+    None 时回退 start_dir 六轴名。"""
 
     start: tuple[int, int, int] = (0, 0, 0)
     start_dir: str = "+X"
+    start_vec: tuple | None = None
     items: list[ChainItem] = field(default_factory=list)
 
 
@@ -416,9 +420,14 @@ def build_chain(chain: ChainModel) -> list[PlacedItem]:
     """
     if not chain.items:
         raise ChainError("管线为空：请先放置元件")
-    d0 = DIRS.get(chain.start_dir)
-    if d0 is None:
-        raise ChainError(f"非法首段方向：{chain.start_dir}")
+    if chain.start_vec is not None:
+        d0 = _norm(tuple(float(a) for a in chain.start_vec))
+        if not any(d0):
+            raise ChainError("首段方向向量不能全为零")
+    else:
+        d0 = DIRS.get(chain.start_dir)
+        if d0 is None:
+            raise ChainError(f"非法首段方向：{chain.start_dir}")
     pos = (float(chain.start[0]), float(chain.start[1]), float(chain.start[2]))
     d: tuple = d0                                   # 当前延伸方向（单位向量）
     placed: list[PlacedItem] = []
@@ -492,7 +501,9 @@ def open_ends(chain: ChainModel, placed: list[PlacedItem]) -> list[OpenEnd]:
              for i, it in enumerate(chain.items)}
     out: list[OpenEnd] = []
     if -1 not in taken:
-        out.append(OpenEnd(pos=chain.start, vec=DIRS[chain.start_dir],
+        sv = chain.start_vec
+        v0 = _norm(tuple(float(a) for a in sv)) if sv else DIRS[chain.start_dir]
+        out.append(OpenEnd(pos=chain.start, vec=v0 or (1.0, 0.0, 0.0),
                            owner=-1, label="管线起点"))
     for i, p in enumerate(placed or []):
         if i in taken:

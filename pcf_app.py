@@ -4560,9 +4560,22 @@ class PcfApp:
                                              padx=(10 if i else 0, 3))
             ttkb.Entry(top, textvariable=var, width=width).grid(
                 row=0, column=i * 2 + 1)
-        ttkb.Label(top, text=tr("首段方向")).grid(row=0, column=10, padx=(10, 3))
+        ttkb.Label(top, text=tr("首段方向")).grid(row=0, column=10,
+                                                  padx=(10, 3))
         ttkb.Combobox(top, textvariable=sd_var, state="readonly", width=7,
                       values=list(DIR_LABELS.values())).grid(row=0, column=11)
+        # 首段方向向量（三分量，仅比值有效；下拉为快捷预设回填正交轴）
+        for j, (lbl, var, w) in enumerate((
+                ("ΔN", sdn_var := tk.StringVar(value="1"), 7),
+                ("ΔE", sde_var := tk.StringVar(value="0"), 7),
+                ("ΔEL", sdel_var := tk.StringVar(value="0"), 7))):
+            ttkb.Label(top, text=lbl).grid(row=0, column=12 + j * 2,
+                                           padx=(8 if j == 0 else 0, 2))
+            ttkb.Entry(top, textvariable=var, width=w).grid(
+                row=0, column=13 + j * 2)
+        ttkb.Label(top, text=tr("（向量比值，支持斜向）"),
+                   bootstyle=SECONDARY).grid(row=0, column=18, padx=(4, 0),
+                                             sticky=W)
         ttkb.Label(top, text=tr("等级")).grid(row=1, column=0, padx=(0, 3),
                                               pady=(4, 0))
         spec_combo = ttkb.Combobox(top, textvariable=spec_var,
@@ -4684,6 +4697,16 @@ class PcfApp:
                               for v in (sn_var, se_var, sz_var))
             except ValueError:
                 raise ChainError(tr("起点 N/E/EL 必须是数字"))
+            # 首段方向：三分量向量优先（比值有效，支持斜向）；解析失败回退六轴
+            try:
+                sv = tuple(float(v.get() or 0)
+                           for v in (sdn_var, sde_var, sdel_var))
+            except ValueError:
+                raise ChainError(tr("首段方向 ΔN/ΔE/ΔEL 必须是数字"))
+            if any(sv):
+                return ChainModel(start=start,
+                                  start_dir=DIR_KEY.get(sd_var.get(), "+X"),
+                                  start_vec=sv, items=list(st["items"]))
             return ChainModel(start=start,
                               start_dir=DIR_KEY.get(sd_var.get(), "+X"),
                               items=list(st["items"]))
@@ -5038,8 +5061,17 @@ class PcfApp:
             if pending["id"] is not None:
                 dlg.after_cancel(pending["id"])
             pending["id"] = dlg.after(400, lambda: refresh())
-        for var in (sn_var, se_var, sz_var, sd_var):
+        for var in (sn_var, se_var, sz_var, sd_var, sdn_var, sde_var,
+                    sdel_var):
             var.trace_add("write", debounced_refresh)
+        # 六轴下拉=快捷预设：点选自动回填三分量（正交轴），手动改分量即斜向
+        def fill_vec_from_preset(*_a):
+            name = DIR_KEY.get(sd_var.get())
+            if name:
+                dv = DIRS[name]
+                for var, comp in zip((sdn_var, sde_var, sdel_var), dv):
+                    var.set(str(comp))
+        sd_var.trace_add("write", fill_vec_from_preset)
         spec_combo.config(postcommand=lambda: spec_combo.config(
             values=[ALL_SPEC] + lib.specs()))
         spec_var.trace_add("write", lambda *_a: (
