@@ -728,6 +728,14 @@ class PcfApp:
         frame_menu.add_command(label=tr("重置图框布局"),
                                command=self._reset_layout)
         menubar.add_cascade(label=tr("图框"), menu=frame_menu)
+        # 「建模」菜单：SQLite 材料库 + 链式拼装反向生成 PCF（阶段1 定稿：
+        # 材料先行、直管顺延只输长度、弯头显式转向、不允许管道中断）
+        model_menu = tk.Menu(menubar, tearoff=0)
+        model_menu.add_command(label=tr("材料库..."),
+                               command=self._open_material_library)
+        model_menu.add_command(label=tr("管线建模..."),
+                               command=self._open_pipeline_builder)
+        menubar.add_cascade(label=tr("建模"), menu=model_menu)
         help_menu = tk.Menu(menubar, tearoff=0)
         help_menu.add_command(label=tr("关于 PCF 收集器"), command=self._show_about)
         menubar.add_cascade(label=tr("帮助"), menu=help_menu)
@@ -4180,6 +4188,834 @@ class PcfApp:
         ttkb.Button(btns, text=tr("确定"), command=on_ok, bootstyle=SUCCESS).pack(side=RIGHT, padx=4)
         ttkb.Button(btns, text=tr("取消"), command=dlg.destroy, bootstyle=(SECONDARY, OUTLINE)).pack(side=RIGHT)
         dlg.wait_window()
+
+    # ------------------------------------------------------------------
+    # 建模（阶段1）：SQLite 材料库+等级、链式/分支放置、反向生成 PCF
+    # ------------------------------------------------------------------
+
+    def _open_material_library(self):
+        """材料库管理弹窗（materials.db）：列表、从 PCF BOM 导入、新增/
+        编辑/删除；元件固定尺寸（法兰面距/弯头半径）在此维护"""
+        from pcf.editor import MaterialLibrary
+        dlg = getattr(self, "_material_dialog", None)
+        if dlg is not None and dlg.winfo_exists():
+            dlg.deiconify()
+            dlg.lift()
+            dlg.focus_set()
+            return
+        lib = MaterialLibrary()
+        try:
+            lib.load()
+        except Exception as exc:
+            messagebox.showerror(tr("材料库"), str(exc), parent=self.root)
+            return
+        dlg = ttkb.Toplevel(self.root)
+        self._material_dialog = dlg
+        dlg.title(tr("材料库"))
+        dlg.transient(self.root)
+        dlg.geometry("1000x540")
+
+        body = ttkb.Frame(dlg)
+        body.pack(fill=BOTH, expand=True, padx=10, pady=(8, 0))
+        cols = ("category", "code", "skey", "bore", "conn", "thk", "rad",
+                "spec", "desc")
+        tree = ttkb.Treeview(body, columns=cols, show="headings")
+        for cid, (text, w, anchor) in zip(cols, (
+                (tr("类别"), 66, W), (tr("料号"), 110, W), ("SKEY", 72, W),
+                (tr("口径"), 54, E), (tr("端面"), 44, CENTER),
+                (tr("面距"), 50, E), (tr("弯径"), 50, E),
+                (tr("规格"), 90, W), (tr("描述"), 420, W))):
+            tree.heading(cid, text=text)
+            tree.column(cid, width=w, anchor=anchor, stretch=False)
+        vsb = ttkb.Scrollbar(body, orient=VERTICAL, command=tree.yview)
+        tree.configure(yscrollcommand=vsb.set)
+        vsb.pack(side=RIGHT, fill=Y)
+        tree.pack(side=LEFT, fill=BOTH, expand=True)
+
+        def refresh():
+            tree.delete(*tree.get_children())
+            for i, mi in enumerate(lib.items):
+                tree.insert("", END, iid=str(i), values=(
+                    mi.category, mi.item_code, mi.skey,
+                    f"{mi.bore:g}" if mi.bore else "",
+                    mi.connection, f"{mi.thickness:g}" if mi.thickness else "",
+                    f"{mi.bend_radius:g}" if mi.bend_radius else "",
+                    mi.piping_spec, mi.description))
+
+        def sel_item():
+            sel = tree.selection()
+            return lib.items[int(sel[0])] if sel else None
+
+        def import_pcf():
+            paths = filedialog.askopenfilenames(
+                parent=dlg, title=tr("选择要导入材料的 PCF 文件"),
+                filetypes=[(tr("PCF 文件"), "*.pcf")])
+            if not paths:
+                return
+            from pcf import load as pcf_load
+            n = fail = 0
+            for p in paths:
+                try:
+                    for mi in MaterialLibrary.from_document(pcf_load(p)):
+                        lib.add(mi)
+                        n += 1
+                except Exception:
+                    fail += 1
+            refresh()
+            msg = tr("导入处理 {n} 条，库内共 {t} 条").format(
+                n=n, t=len(lib.items))
+            if fail:
+                msg += tr("（{fail} 个文件失败）").format(fail=fail)
+            self.status_var.set(tr("材料库：") + msg)
+
+        def edit_dialog(item):
+            from pcf.editor import CATEGORIES, DEFAULT_SKEYS, MaterialItem, \
+                default_thickness
+            w = ttkb.Toplevel(dlg)
+            w.title(tr("编辑材料") if item else tr("新增材料"))
+            w.transient(dlg)
+            w.grab_set()
+            w.resizable(False, False)
+            base = item or MaterialItem()
+            v = {k: tk.StringVar(value=str(getattr(base, k) or ""))
+                 for k in ("item_code", "description", "skey", "connection",
+                           "piping_spec")}
+            cat_var = tk.StringVar(value=base.category)
+            bore_v = tk.StringVar(value=f"{base.bore:g}" if base.bore else "")
+            thk_v = tk.StringVar(value=f"{base.thickness:g}" if base.thickness
+                                 else "")
+            rad_v = tk.StringVar(value=f"{base.bend_radius:g}"
+                                 if base.bend_radius else "")
+            wgt_v = tk.StringVar(value=f"{base.weight:g}" if base.weight
+                                 else "")
+            grid = ttkb.Frame(w)
+            grid.pack(fill=BOTH, expand=True, padx=14, pady=(12, 4))
+
+            def row(i, label, widget):
+                ttkb.Label(grid, text=label).grid(row=i, column=0,
+                                                  sticky=W, pady=3, padx=(0, 8))
+                widget.grid(row=i, column=1, sticky=EW, pady=3)
+            row(0, tr("类别"), ttkb.Combobox(
+                grid, textvariable=cat_var, state="readonly",
+                values=list(CATEGORIES)))
+            row(1, tr("料号"), ttkb.Entry(grid, textvariable=v["item_code"],
+                                          width=46))
+            row(2, tr("描述"), ttkb.Entry(grid, textvariable=v["description"],
+                                          width=46))
+            row(3, "SKEY", ttkb.Entry(grid, textvariable=v["skey"], width=16))
+            row(4, tr("口径 DN(mm)"), ttkb.Entry(grid, textvariable=bore_v,
+                                                 width=12))
+            row(5, tr("端面码"), ttkb.Entry(grid, textvariable=v["connection"],
+                                            width=10))
+            row(6, tr("法兰面距(mm)"), ttkb.Entry(grid, textvariable=thk_v,
+                                                  width=12))
+            row(7, tr("弯头半径(mm,0=1.5×DN)"), ttkb.Entry(
+                grid, textvariable=rad_v, width=12))
+            row(8, tr("管规格"), ttkb.Entry(grid, textvariable=v["piping_spec"],
+                                            width=20))
+            row(9, tr("重量(kg)"), ttkb.Entry(grid, textvariable=wgt_v,
+                                              width=10))
+            grid.columnconfigure(1, weight=1)
+
+            def on_ok():
+                try:
+                    bore = float(bore_v.get() or 0)
+                    if bore <= 0:
+                        raise ValueError
+                except ValueError:
+                    messagebox.showwarning(tr("材料库"),
+                                           tr("口径必须是大于 0 的数字"),
+                                           parent=w)
+                    return
+                def num(sv, default=0.0):
+                    try:
+                        return float(sv.get() or default)
+                    except ValueError:
+                        return default
+                cat = cat_var.get()
+                mi = MaterialItem(
+                    category=cat,
+                    item_code=v["item_code"].get().strip(),
+                    description=v["description"].get().strip(),
+                    skey=v["skey"].get().strip() or DEFAULT_SKEYS.get(cat, ""),
+                    bore=bore,
+                    connection=v["connection"].get().strip().upper(),
+                    piping_spec=v["piping_spec"].get().strip(),
+                    thickness=num(thk_v) or default_thickness(cat, bore),
+                    bend_radius=num(rad_v),
+                    weight=num(wgt_v),
+                )
+                lib.add(mi)
+                refresh()
+                w.destroy()
+
+            btns = ttkb.Frame(w)
+            btns.pack(fill=X, padx=14, pady=(2, 12))
+            ttkb.Button(btns, text=tr("确定"), command=on_ok,
+                        bootstyle=SUCCESS).pack(side=RIGHT, padx=4)
+            ttkb.Button(btns, text=tr("取消"), command=w.destroy,
+                        bootstyle=(SECONDARY, OUTLINE)).pack(side=RIGHT)
+
+        def edit_sel():
+            mi = sel_item()
+            if mi is None:
+                messagebox.showinfo(tr("材料库"), tr("请先选中一条材料"),
+                                    parent=dlg)
+                return
+            edit_dialog(mi)
+
+        def remove_sel():
+            mi = sel_item()
+            if mi is None:
+                return
+            if messagebox.askyesno(tr("材料库"),
+                                   tr("删除 {c} {code} DN{b:g}？").format(
+                                       c=mi.category, code=mi.item_code,
+                                       b=mi.bore), parent=dlg):
+                lib.remove(mi)
+                refresh()
+
+        btns = ttkb.Frame(dlg)
+        btns.pack(fill=X, padx=10, pady=8)
+        ttkb.Button(btns, text=tr("从 PCF 导入..."),
+                    command=import_pcf).pack(side=LEFT, padx=2)
+        ttkb.Button(btns, text=tr("新增..."),
+                    command=lambda: edit_dialog(None)).pack(side=LEFT, padx=2)
+        ttkb.Button(btns, text=tr("编辑..."),
+                    command=edit_sel).pack(side=LEFT, padx=2)
+        ttkb.Button(btns, text=tr("删除"),
+                    command=remove_sel,
+                    bootstyle=(DANGER, OUTLINE)).pack(side=LEFT, padx=2)
+        ttkb.Button(btns, text=tr("关闭"), command=dlg.destroy,
+                    bootstyle=(SECONDARY, OUTLINE)).pack(side=RIGHT, padx=2)
+        refresh()
+
+    def _spec_manager_dialog(self, parent, lib, on_change):
+        """等级管理弹窗：新建/删除等级（管道等级），从材料库选零件
+        加入等级或移出；关闭/操作后经 on_change 通知建模弹窗刷新选料"""
+        from pcf.editor import ALL_SPEC
+        w = ttkb.Toplevel(parent)
+        w.title(tr("等级管理"))
+        w.transient(parent)
+        w.grab_set()
+        w.geometry("860x500")
+
+        spec_var = tk.StringVar()
+        top = ttkb.Frame(w)
+        top.pack(fill=X, padx=10, pady=(10, 4))
+        ttkb.Label(top, text=tr("等级")).pack(side=LEFT)
+        spec_combo = ttkb.Combobox(top, textvariable=spec_var,
+                                   state="readonly", width=24)
+        spec_combo.pack(side=LEFT, padx=6)
+
+        def notify():
+            if on_change:
+                try:
+                    on_change()
+                except Exception:
+                    pass
+
+        def refresh_specs(keep=None):
+            names = lib.specs()
+            spec_combo.config(values=names)
+            spec_var.set(keep if keep in names else (names[0] if names
+                                                     else ""))
+            refresh_members()
+
+        def new_spec():
+            name = simpledialog.askstring(tr("新建等级"),
+                                          tr("等级名称（即 PCF 的 "
+                                             "PIPPING-SPEC）："), parent=w)
+            if name:
+                if not lib.add_spec(name):
+                    messagebox.showwarning(tr("等级管理"),
+                                           tr("等级已存在"), parent=w)
+                    return
+                notify()
+                refresh_specs(keep=name.strip())
+
+        def del_spec():
+            name = spec_var.get()
+            if name and messagebox.askyesno(
+                    tr("等级管理"),
+                    tr("删除等级 {n}？（材料库条目不受影响）").format(n=name),
+                    parent=w):
+                lib.delete_spec(name)
+                notify()
+                refresh_specs()
+
+        ttkb.Button(top, text=tr("新建等级..."),
+                    command=new_spec).pack(side=LEFT, padx=2)
+        ttkb.Button(top, text=tr("删除等级"), command=del_spec,
+                    bootstyle=(DANGER, OUTLINE)).pack(side=LEFT, padx=2)
+
+        mid = ttkb.Frame(w)
+        mid.pack(fill=BOTH, expand=True, padx=10, pady=4)
+        left_box = ttkb.Labelframe(mid, text=tr("材料库"), padding=4)
+        left_box.pack(side=LEFT, fill=BOTH, expand=True)
+        right_box = ttkb.Labelframe(mid, text=tr("等级成员"), padding=4)
+        right_box.pack(side=LEFT, fill=BOTH, expand=True, padx=(8, 0))
+        lib_list = tk.Listbox(left_box, exportselection=False, width=44)
+        lib_list.pack(fill=BOTH, expand=True)
+        mem_list = tk.Listbox(right_box, exportselection=False, width=44)
+        mem_list.pack(fill=BOTH, expand=True)
+        mem_cache: list = []
+
+        def refresh_lib_list():
+            lib_list.delete(0, END)
+            for mi in lib.items:
+                lib_list.insert(END, mi.display)
+
+        def refresh_members():
+            mem_list.delete(0, END)
+            mem_cache.clear()
+            name = spec_var.get()
+            if name:
+                mem_cache.extend(lib.spec_members(name))
+            for mi in mem_cache:
+                mem_list.insert(END, mi.display)
+
+        def add_to_spec():
+            name = spec_var.get()
+            if not name:
+                messagebox.showinfo(tr("等级管理"), tr("请先新建等级"),
+                                    parent=w)
+                return
+            sel = lib_list.curselection()
+            if sel:
+                lib.add_to_spec(name, lib.items[sel[0]])
+                notify()
+                refresh_members()
+
+        def remove_from():
+            name = spec_var.get()
+            sel = mem_list.curselection()
+            if name and sel:
+                lib.remove_from_spec(name, mem_cache[sel[0]])
+                notify()
+                refresh_members()
+
+        spec_combo.config(postcommand=refresh_members)
+        btns = ttkb.Frame(w)
+        btns.pack(fill=X, padx=10, pady=(2, 10))
+        ttkb.Button(btns, text=tr("加入等级 >"),
+                    command=add_to_spec).pack(anchor=W, pady=2)
+        ttkb.Button(btns, text=tr("< 移出等级"),
+                    command=remove_from,
+                    bootstyle=(SECONDARY, OUTLINE)).pack(anchor=W, pady=2)
+        refresh_lib_list()
+        refresh_specs()
+
+    def _open_pipeline_builder(self):
+        """管线建模弹窗（定稿交互）：等级→管径→零件三级选料；管件选放置
+        端点+方向（固定尺寸取材料库），直管输长度；右侧实时只读预览；
+        生成 PCF 前连通校验+写盘闭环对拍"""
+        from pcf.editor import (ALL_SPEC, ChainError, ChainItem, ChainModel,
+                                DIRS, MaterialLibrary, build_chain,
+                                elbow_radius, legal_turns, open_ends)
+        from pcf.writer import build_document, save_chain
+        from pcf import RenderOptions, render_scene
+
+        dlg = getattr(self, "_builder_dialog", None)
+        if dlg is not None and dlg.winfo_exists():
+            dlg.deiconify()
+            dlg.lift()
+            dlg.focus_set()
+            return
+        lib = MaterialLibrary()
+        try:
+            lib.load()
+        except Exception as exc:
+            messagebox.showerror(tr("管线建模"), str(exc), parent=self.root)
+            return
+        dlg = ttkb.Toplevel(self.root)
+        self._builder_dialog = dlg
+        dlg.title(tr("管线建模"))
+        dlg.transient(self.root)
+        dlg.geometry("1240x720")
+
+        DIR_LABELS = {"+X": "+X 东", "-X": "-X 西", "+Y": "+Y 北",
+                      "-Y": "-Y 南", "+Z": "+Z 上", "-Z": "-Z 下"}
+        DIR_KEY = {v: k for k, v in DIR_LABELS.items()}
+        st = {"items": [], "placed": None, "error": "", "doc": None,
+              "job": 0}
+
+        # --- 顶部：管线身份 + 等级 + 起点 ---
+        top = ttkb.Frame(dlg)
+        top.pack(fill=X, padx=8, pady=(8, 2))
+        ref_var = tk.StringVar(value="2105-NEW-00001")
+        spec_field_var = tk.StringVar()
+        sn_var = tk.StringVar(value="0")
+        se_var = tk.StringVar(value="0")
+        sz_var = tk.StringVar(value="0")
+        sd_var = tk.StringVar(value=DIR_LABELS["+X"])
+        spec_var = tk.StringVar(value=ALL_SPEC)
+        for i, (label, var, width) in enumerate((
+                (tr("管线号"), ref_var, 16),
+                (tr("PIPPING-SPEC"), spec_field_var, 12),
+                (tr("起点N"), sn_var, 9), (tr("E"), se_var, 9),
+                (tr("EL"), sz_var, 9))):
+            ttkb.Label(top, text=label).grid(row=0, column=i * 2,
+                                             padx=(10 if i else 0, 3))
+            ttkb.Entry(top, textvariable=var, width=width).grid(
+                row=0, column=i * 2 + 1)
+        ttkb.Label(top, text=tr("首段方向")).grid(row=0, column=10, padx=(10, 3))
+        ttkb.Combobox(top, textvariable=sd_var, state="readonly", width=7,
+                      values=list(DIR_LABELS.values())).grid(row=0, column=11)
+        ttkb.Label(top, text=tr("等级")).grid(row=1, column=0, padx=(0, 3),
+                                              pady=(4, 0))
+        spec_combo = ttkb.Combobox(top, textvariable=spec_var,
+                                   state="readonly", width=20)
+        spec_combo.grid(row=1, column=1, columnspan=3, sticky=W,
+                        pady=(4, 0))
+        ttkb.Button(top, text=tr("等级管理..."),
+                    command=lambda: self._spec_manager_dialog(
+                        dlg, lib, on_spec_changed)).grid(
+            row=1, column=3, columnspan=2, sticky=W, pady=(4, 0))
+        ttkb.Label(top, text=tr("（等级名自动填入 PIPING-SPEC，可改）"),
+                   bootstyle=SECONDARY).grid(row=1, column=5, columnspan=6,
+                                             sticky=W, pady=(4, 0))
+
+        body = ttkb.Frame(dlg)
+        body.pack(fill=BOTH, expand=True, padx=8, pady=4)
+        left = ttkb.Frame(body)
+        left.pack(side=LEFT, fill=Y, padx=(0, 6))
+        right = ttkb.Frame(body)
+        right.pack(side=LEFT, fill=BOTH, expand=True)
+
+        # --- 选料：等级 → 管径 → 零件 ---
+        matf = ttkb.Labelframe(left, text=tr("选料（等级 → 管径 → 零件）"),
+                               padding=6)
+        matf.pack(fill=X)
+        bore_var = tk.StringVar()
+        ttkb.Label(matf, text=tr("管径")).grid(row=0, column=0, sticky=W)
+        bore_combo = ttkb.Combobox(matf, textvariable=bore_var,
+                                   state="readonly", width=10)
+        bore_combo.grid(row=0, column=1, sticky=EW, padx=(4, 0))
+        parts_cache: list = []
+        parts_list = tk.Listbox(matf, height=7, exportselection=False)
+        parts_list.grid(row=1, column=0, columnspan=2, sticky=EW, pady=(4, 0))
+        desc_var = tk.StringVar()
+        ttkb.Label(matf, textvariable=desc_var, wraplength=340,
+                   bootstyle=SECONDARY).grid(row=2, column=0, columnspan=2,
+                                             sticky=EW, pady=(4, 0))
+        matf.columnconfigure(1, weight=1)
+
+        def members_now():
+            s = spec_var.get()
+            return list(lib.items) if s == ALL_SPEC else lib.spec_members(s)
+
+        def refresh_bores():
+            bores = sorted({m.bore for m in members_now()})
+            bore_combo.config(values=[f"DN{b:g}" for b in bores])
+            bore_var.set(f"DN{bores[0]:g}" if bores else "")
+            refresh_parts()
+
+        def refresh_parts(*_):
+            try:
+                b = float(bore_var.get().replace("DN", "").replace(" ", "")
+                          or 0)
+            except ValueError:
+                b = -1.0
+            parts_cache[:] = [m for m in members_now()
+                              if abs(m.bore - b) < 0.05]
+            parts_list.delete(0, END)
+            for mi in parts_cache:
+                parts_list.insert(END, f"[{mi.category}] {mi.item_code}")
+            if parts_cache:
+                parts_list.selection_set(0)
+                desc_var.set(parts_cache[0].description[:100])
+            else:
+                desc_var.set("")
+
+        def sel_part():
+            sel = parts_list.curselection()
+            return parts_cache[sel[0]] if sel else None
+
+        bore_combo.bind("<<ComboboxSelected>>", refresh_parts)
+        parts_list.bind("<<ListboxSelect>>", lambda _e: desc_var.set(
+            (sel_part().description[:100] if sel_part() else "")))
+
+        def on_spec_changed():
+            """等级库变化（管理弹窗操作后）：刷新等级下拉与选料列表"""
+            spec_combo.config(values=[ALL_SPEC] + lib.specs())
+            refresh_bores()
+
+        # --- 放置：端点 + 方向/长度 ---
+        placef = ttkb.Labelframe(left, text=tr("放置"), padding=6)
+        placef.pack(fill=X, pady=(6, 0))
+        end_var = tk.StringVar()
+        ttkb.Label(placef, text=tr("放置端点")).grid(row=0, column=0,
+                                                     sticky=W)
+        end_combo = ttkb.Combobox(placef, textvariable=end_var,
+                                  state="readonly", width=44)
+        end_combo.grid(row=0, column=1, columnspan=2, sticky=EW, padx=(4, 0))
+        ttkb.Label(placef, text=tr("直管长度(mm)")).grid(row=1, column=0,
+                                                        sticky=W,
+                                                        pady=(4, 0))
+        len_var = tk.StringVar(value="500")
+        ttkb.Entry(placef, textvariable=len_var, width=10).grid(
+            row=1, column=1, sticky=W, pady=(4, 0))
+        ttkb.Label(placef, text=tr("弯头转向")).grid(row=2, column=0,
+                                                     sticky=W, pady=(4, 0))
+        turn_var = tk.StringVar()
+        turn_combo = ttkb.Combobox(placef, textvariable=turn_var,
+                                   state="readonly", width=10)
+        turn_combo.grid(row=2, column=1, sticky=W, pady=(4, 0))
+        dir_hint_var = tk.StringVar()
+        ttkb.Label(placef, textvariable=dir_hint_var,
+                   bootstyle=INFO).grid(row=3, column=0, columnspan=3,
+                                        sticky=W, pady=(4, 0))
+        placef.columnconfigure(1, weight=1)
+        ends_cache: list = []
+
+        def make_chain():
+            try:
+                start = tuple(int(round(float(v.get() or 0)))
+                              for v in (sn_var, se_var, sz_var))
+            except ValueError:
+                raise ChainError(tr("起点 N/E/EL 必须是数字"))
+            return ChainModel(start=start,
+                              start_dir=DIR_KEY.get(sd_var.get(), "+X"),
+                              items=list(st["items"]))
+
+        def sel_end():
+            name = end_var.get()
+            for e in ends_cache:
+                if e.label == name:
+                    return e
+            return None
+
+        def refresh_ends():
+            ends_cache[:] = open_ends(make_chain(), st["placed"]) \
+                if st["placed"] is not None else []
+            end_combo.config(values=[e.label for e in ends_cache])
+            if ends_cache:
+                if end_var.get() not in [e.label for e in ends_cache]:
+                    end_var.set(ends_cache[-1].label)
+            else:
+                end_var.set("")
+
+        def refresh_turn():
+            e, mi = sel_end(), sel_part()
+            if e is None or mi is None:
+                turn_combo.config(values=[], state=DISABLED)
+                dir_hint_var.set("")
+                return
+            if mi.category == "ELBOW":
+                turns = legal_turns(e.dir)
+                labels = [DIR_LABELS[t] for t in turns]
+                turn_combo.config(values=labels, state="readonly")
+                if turn_var.get() not in labels:
+                    turn_var.set(labels[0] if labels else "")
+                dir_hint_var.set(
+                    tr("弯头 R={r:g}mm（材料库），进方向 {d}，选出腿方向")
+                    .format(r=elbow_radius(mi), d=DIR_LABELS.get(e.dir,
+                                                                e.dir)))
+            else:
+                turn_combo.config(values=[], state=DISABLED)
+                dir_hint_var.set(
+                    tr("方向 {d}（顺延放置端点）").format(
+                        d=DIR_LABELS.get(e.dir, e.dir)))
+
+        def place_part():
+            mi = sel_part()
+            if mi is None:
+                messagebox.showinfo(tr("管线建模"),
+                                    tr("请先在选料区选择零件"), parent=dlg)
+                return
+            if st["placed"] is None:
+                messagebox.showwarning(tr("管线建模"),
+                                       st["error"] or tr("请先修正链错误"),
+                                       parent=dlg)
+                return
+            e = sel_end()
+            if e is None:
+                messagebox.showinfo(tr("管线建模"),
+                                    tr("请选择放置端点"), parent=dlg)
+                return
+            turn = ""
+            length = 0.0
+            if mi.category == "ELBOW":
+                turn = DIR_KEY.get(turn_var.get(), "")
+                if not turn:
+                    messagebox.showinfo(tr("管线建模"),
+                                        tr("请选择弯头转向"), parent=dlg)
+                    return
+            elif mi.category == "PIPE":
+                try:
+                    length = float(len_var.get())
+                except ValueError:
+                    length = 0.0
+                if length <= 0:
+                    messagebox.showinfo(tr("管线建模"),
+                                        tr("直管长度必须是大于 0 的数字"),
+                                        parent=dlg)
+                    return
+            st["items"].append(ChainItem(mi, length=length, turn=turn,
+                                         parent=e.owner))
+            refresh()
+
+        # --- 已放置列表 + 操作 ---
+        tree = ttkb.Treeview(left, columns=("no", "cat", "code", "param",
+                                            "out", "from"),
+                             show="headings", height=9)
+        for cid, (text, w, anchor) in zip(
+                ("no", "cat", "code", "param", "out", "from"),
+                ((tr("#"), 34, E), (tr("类别"), 62, W), (tr("料号"), 104, W),
+                 (tr("参数"), 120, W), (tr("末端方向"), 66, CENTER),
+                 (tr("接自"), 50, E))):
+            tree.heading(cid, text=text)
+            tree.column(cid, width=w, anchor=anchor, stretch=False)
+        tree.pack(fill=BOTH, expand=True, pady=(6, 0))
+
+        def refresh_tree():
+            tree.delete(*tree.get_children())
+            for i, p in enumerate(st["placed"] or []):
+                mi = p.item.material
+                if mi.category == "PIPE":
+                    param = tr("长 {l:g}").format(l=p.item.length)
+                elif mi.category == "ELBOW":
+                    param = tr("R={r:g} →{t}").format(
+                        r=elbow_radius(mi), t=p.out_dir)
+                else:
+                    param = tr("面距 {t:g}").format(t=mi.thickness)
+                tree.insert("", END, iid=str(i), values=(
+                    i + 1, mi.category, mi.item_code, param,
+                    DIR_LABELS.get(p.out_dir, p.out_dir),
+                    p.item.parent + 1 if p.item.parent >= 0
+                    else tr("起点")))
+
+        def replace_sel():
+            sel = tree.selection()
+            if not sel:
+                messagebox.showinfo(tr("管线建模"), tr("请先选中要替换的行"),
+                                    parent=dlg)
+                return
+            i = int(sel[0])
+            it = st["items"][i]
+            cat = it.material.category
+            if cat == "FLANGE":
+                messagebox.showinfo(tr("管线建模"),
+                                    tr("法兰参数在材料库维护；替换请删除后"
+                                       "重放"), parent=dlg)
+                return
+            if cat == "PIPE":
+                try:
+                    ln = float(len_var.get())
+                except ValueError:
+                    ln = 0.0
+                if ln <= 0:
+                    messagebox.showinfo(tr("管线建模"),
+                                        tr("输入新长度后点替换"), parent=dlg)
+                    return
+                st["items"][i] = ChainItem(it.material, length=ln,
+                                           parent=it.parent)
+            else:  # ELBOW
+                turn = DIR_KEY.get(turn_var.get(), "")
+                if not turn:
+                    messagebox.showinfo(tr("管线建模"),
+                                        tr("选择新转向后点替换"), parent=dlg)
+                    return
+                st["items"][i] = ChainItem(it.material, turn=turn,
+                                           parent=it.parent)
+            refresh()
+
+        def drop_tail():
+            if st["items"]:
+                st["items"].pop()
+                refresh()
+
+        def clear_all():
+            if st["items"] and messagebox.askyesno(
+                    tr("管线建模"), tr("清空全部已放置元件？"), parent=dlg):
+                st["items"].clear()
+                refresh()
+
+        ops = ttkb.Frame(left)
+        ops.pack(fill=X, pady=(6, 0))
+        ttkb.Button(ops, text=tr("放置所选零件"), command=place_part,
+                    bootstyle=SUCCESS).pack(side=LEFT, padx=2)
+        ttkb.Button(ops, text=tr("替换选中"), command=replace_sel).pack(
+            side=LEFT, padx=2)
+        ttkb.Button(ops, text=tr("删除链尾"), command=drop_tail,
+                    bootstyle=(WARNING, OUTLINE)).pack(side=LEFT, padx=2)
+        ttkb.Button(ops, text=tr("清空"), command=clear_all,
+                    bootstyle=(DANGER, OUTLINE)).pack(side=LEFT, padx=2)
+
+        hint_var = tk.StringVar()
+        hint_lbl = ttkb.Label(left, textvariable=hint_var, wraplength=380)
+        hint_lbl.pack(fill=X, pady=(6, 0))
+        ttkb.Button(left, text=tr("生成 PCF..."), command=lambda: generate(),
+                    bootstyle=PRIMARY).pack(fill=X, pady=(6, 0))
+
+        # --- 预览画布（只读回放） ---
+        canvas = tk.Canvas(right, bg="white", highlightthickness=0)
+        canvas.pack(fill=BOTH, expand=True)
+
+        def paint(scene, err=""):
+            canvas.delete("all")
+            cw = max(canvas.winfo_width(), 200)
+            ch = max(canvas.winfo_height(), 150)
+            if err:
+                canvas.create_text(cw // 2, ch // 2, text=err,
+                                   fill="#c05050", width=cw - 40,
+                                   font=("TkDefaultFont", 10))
+                return
+            if scene is None:
+                return
+            x0, y0, x1, y1 = scene.ink_bbox_mm or (0.0, 0.0,
+                                                   scene.page_w_mm,
+                                                   scene.page_h_mm)
+            pad = 6.0
+            bx0, by0, bx1, by1 = x0 - pad, y0 - pad, x1 + pad, y1 + pad
+            bw, bh = max(bx1 - bx0, 1e-6), max(by1 - by0, 1e-6)
+            k = min(cw / bw, ch / bh)
+            ox = (cw - bw * k) / 2 - bx0 * k
+            oy = (ch - bh * k) / 2 - by0 * k
+            PX = lambda v: v * k + ox
+            PY = lambda v: v * k + oy
+            for i, item in enumerate(scene.items):
+                tag = ("elem", str(i), item.kind)
+                if item.kind == "text":
+                    self._draw_scene_text(canvas, item, PX, PY, k, tag)
+                    continue
+                col = self._scene_color(item.color)
+                fill = self._scene_color(item.fill) if item.fill else ""
+                wpx = max(1, round(item.width * k))
+                if item.kind == "line":
+                    canvas.create_line(PX(item.pts[0][0]),
+                                       PY(item.pts[0][1]),
+                                       PX(item.pts[1][0]),
+                                       PY(item.pts[1][1]),
+                                       fill=col, width=wpx, tags=tag,
+                                       dash=(max(1, round(item.dash * k)),) * 2
+                                       if item.dash else None)
+                elif item.kind == "rect":
+                    x, y, w, h = item.box
+                    canvas.create_rectangle(PX(x), PY(y), PX(x + w),
+                                            PY(y + h),
+                                            outline=col if item.stroke else "",
+                                            width=wpx, fill=fill, tags=tag)
+                elif item.kind == "ellipse":
+                    x, y, w, h = item.box
+                    canvas.create_oval(PX(x), PY(y), PX(x + w), PY(y + h),
+                                       outline=col if item.stroke else "",
+                                       width=wpx, fill=fill, tags=tag)
+                elif item.kind == "polygon":
+                    canvas.create_polygon(
+                        [v for p in item.pts for v in (PX(p[0]), PY(p[1]))],
+                        outline=col if item.stroke else "", width=wpx,
+                        fill=fill, tags=tag)
+
+        def schedule_render():
+            st["job"] += 1
+            job = st["job"]
+            if st["placed"] is None or st["doc"] is None:
+                paint(None, st["error"] or tr("（请先放置元件）"))
+                return
+            doc = st["doc"]
+            s = self.render_settings
+
+            def work():
+                scene = err = None
+                try:
+                    opts = RenderOptions(preview=True)
+                    opts.north_axis = s.get("north") or "Y"
+                    opts.quadrant = s.get("quadrant") or "NE"
+                    opts.paper = s.get("paper") or "tabloid"
+                    scene, _res = render_scene(doc, opts)
+                except Exception as exc:
+                    err = f"{type(exc).__name__}: {exc}"
+                self._post(lambda: (
+                    None if job != st["job"] or not dlg.winfo_exists()
+                    else paint(None, err) if err else paint(scene)))
+            threading.Thread(target=work, daemon=True).start()
+
+        def refresh_hint():
+            if st["placed"] is None:
+                hint_var.set("⚠ " + (st["error"] or ""))
+                hint_lbl.config(bootstyle=DANGER)
+            else:
+                ends = ends_cache
+                hint_var.set(
+                    tr("共 {n} 件｜开放端点 {m} 个｜弯头转向须与端点方向垂直")
+                    .format(n=len(st["items"]), m=len(ends)))
+                hint_lbl.config(bootstyle=SECONDARY)
+
+        def spec_out():
+            v = spec_field_var.get().strip()
+            return "" if v == ALL_SPEC else v
+
+        def refresh(rerender=True):
+            try:
+                chain = make_chain()
+                st["error"] = ""
+                st["placed"] = build_chain(chain)
+                st["doc"] = build_document(
+                    chain, ref_var.get().strip() or "2105-NEW-00001",
+                    spec_out())
+            except ChainError as exc:
+                st["placed"] = None
+                st["error"] = str(exc)
+                st["doc"] = None
+            refresh_tree()
+            refresh_ends()
+            refresh_turn()
+            refresh_hint()
+            if rerender:
+                schedule_render()
+
+        def generate():
+            if st["placed"] is None or st["doc"] is None:
+                messagebox.showwarning(tr("管线建模"),
+                                       st["error"] or tr("请先放置元件"),
+                                       parent=dlg)
+                return
+            ref = ref_var.get().strip() or "2105-NEW-00001"
+            path = filedialog.asksaveasfilename(
+                parent=dlg, defaultextension=".pcf",
+                initialfile=f"{ref}.pcf",
+                filetypes=[(tr("PCF 文件"), "*.pcf")])
+            if not path:
+                return
+            try:
+                save_chain(make_chain(), path, ref, spec_out())
+                # 闭环对拍：写出→parse→组件数一致才交付
+                from pcf import load as pcf_load
+                back = pcf_load(path)
+                if len(back.pipelines[0].components) != len(st["placed"]):
+                    raise ValueError(tr("闭环对拍失败：组件数不一致"))
+            except Exception as exc:
+                messagebox.showerror(tr("生成 PCF 失败"), str(exc),
+                                     parent=dlg)
+                return
+            if messagebox.askyesno(
+                    tr("管线建模"),
+                    tr("已生成：\n{p}\n\n立即在主窗口预览？").format(p=path),
+                    parent=dlg):
+                dlg.destroy()
+                self._start_live_preview(path, ref)
+
+        # 起点变化即重校验（400ms 防抖：entry 逐键输入不狂触发渲染）；
+        # 等级名联动 PIPING-SPEC（手动可改）
+        pending = {"id": None}
+
+        def debounced_refresh(*_a):
+            if pending["id"] is not None:
+                dlg.after_cancel(pending["id"])
+            pending["id"] = dlg.after(400, lambda: refresh())
+        for var in (sn_var, se_var, sz_var, sd_var):
+            var.trace_add("write", debounced_refresh)
+        spec_combo.config(postcommand=lambda: spec_combo.config(
+            values=[ALL_SPEC] + lib.specs()))
+        spec_var.trace_add("write", lambda *_a: (
+            spec_field_var.set("" if spec_var.get() == ALL_SPEC
+                               else spec_var.get()),
+            refresh_bores()))
+
+        on_spec_changed()
+        refresh()
 
     def _show_about(self):
         """关于弹窗：软件版本信息与 GitHub 项目地址（链接可点击）"""
