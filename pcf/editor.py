@@ -83,8 +83,10 @@ class MaterialItem:
 
 
 def default_thickness(category: str, bore: float) -> float:
-    """手工新建时的缺省面距：法兰取 0.6×DN（HG/T 近似），其余 0。"""
-    return round(0.6 * bore) if category == "FLANGE" else 0.0
+    """手工新建时的缺省面距：法兰按 WN 法兰总长估计（样本实测
+    DN100→77、DN80→70 ≈ 0.78×DN，压力等级不同有出入，建议录入真实值），
+    其余 0。"""
+    return round(0.78 * bore) if category == "FLANGE" else 0.0
 
 
 class MaterialLibrary:
@@ -396,8 +398,15 @@ def _q(v: tuple[float, float, float]) -> tuple[int, int, int]:
 
 
 def elbow_radius(mi) -> float:
-    """弯头腿长：材料库 bend_radius 优先，未录则按 1.5×bore 长半径。"""
-    return mi.bend_radius if mi.bend_radius > 0 else ELBOW_RATIO * mi.bore
+    """弯头腿长：材料库 bend_radius 优先，未录则按 1.5×NPS 长半径。
+
+    NPS 换算（真实长半径弯头 R=1.5×NPS英寸×25.4，样本实测 DN100→152.4、
+    DN80→114.3）：直接 1.5×bore 会把 DN 公称值当 NPS 用，DN80 兜底
+    120 vs 真实 114.3 差 5%。"""
+    if mi.bend_radius > 0:
+        return mi.bend_radius
+    from .units import bore_to_nps
+    return ELBOW_RATIO * bore_to_nps(mi.bore, "MM") * 25.4
 
 
 def ortho_examples(vec: tuple) -> list[tuple[float, str]]:
