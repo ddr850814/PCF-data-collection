@@ -4936,6 +4936,11 @@ class PcfApp:
             if st["placed"] is None:
                 hint_var.set("⚠ " + (st["error"] or ""))
                 hint_lbl.config(bootstyle=DANGER)
+            elif not st["items"]:
+                hint_var.set(
+                    tr("空管线：选料后点「放置所选零件」开始，"
+                       "放置端点即管线起点"))
+                hint_lbl.config(bootstyle=INFO)
             else:
                 ends = ends_cache
                 hint_var.set(
@@ -4951,10 +4956,15 @@ class PcfApp:
             try:
                 chain = make_chain()
                 st["error"] = ""
-                st["placed"] = build_chain(chain)
-                st["doc"] = build_document(
-                    chain, ref_var.get().strip() or "2105-NEW-00001",
-                    spec_out())
+                if not chain.items:
+                    # 空管线不是错误：起点端点保持可选，供放第一件
+                    st["placed"] = []
+                    st["doc"] = None
+                else:
+                    st["placed"] = build_chain(chain)
+                    st["doc"] = build_document(
+                        chain, ref_var.get().strip() or "2105-NEW-00001",
+                        spec_out())
             except ChainError as exc:
                 st["placed"] = None
                 st["error"] = str(exc)
