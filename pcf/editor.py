@@ -1,20 +1,17 @@
-"""链式/分支管线建模：类型化材料库（types+sizes 两级）+ 放置模型 + 几何重建。
+"""管线建模数据层：元件库（尺寸）+ 等级库（引用/范围/端面）+ 放置模型。
 
-设计定稿（2026-12-25 第二批修订）：
-- 材料库两级存储（对齐管件样本册结构）：types 表存元件型号档案
-  （类别/料号/描述/SKEY/端面/规格），sizes 表按管径分数据行存专属尺寸
-  （同型号 DN50/80/100 各一行）；等级=型号子集
-- 类别全集（对齐语料 2105-*）：PIPE / ELBOW / FLANGE / VALVE / GASKET /
-  REDUCER-CONCENTRIC / REDUCER-ECCENTRIC / FLANGE-BLIND / CAP / TEE / OLET
-- 每类专属尺寸字段（CATEGORY_FIELDS 映射，GUI 按类别动态渲染表单）：
-  ELBOW→bend_radius；FLANGE/VALVE/GASKET/FLANGE-BLIND/CAP→thickness
-  （轴向占距）；REDUCER→bore2(小径)+thickness(+ecc_drop 偏心落差)；
-  TEE→bore2(支径)+c_len(C距)+m_len(支距)；OLET→bore2+M
-- 几何语义：直通占距类 p2=p1+dir×span；CAP/FLANGE-BLIND 拓扑封死
-  （p2 端关闭不能再接）；TEE 主管占 2×C + 支管端开放；OLET 零占距
-  贴端点 + 支管端开放（贴主管中部的挂件模型属后续批次）
-- 弯头出腿与三通/支管台支管方向统一「角度绕进管轴旋转」（右手定则）
-- 焊点/编号/BOM 一概不预写：落盘的 PCF 由现有渲染端自动派生
+三库定稿（2026-12-25 第三批，用户逐条确认）：
+- **元件库** components.db 只存尺寸：bore_table 管径表（标准 DN 全系列，
+  尺寸行口径必须取自表内，可维护）+ sets（型号×尺寸套，同型号可挂多套
+  如 GB I系列/ASME/厂家）+ sizes（每套按管径分数据行）
+- **等级库** specs.db 只存引用与约束：specs（等级名+描述）+ spec_refs
+  （引用元件库某套尺寸 + 允许口径范围 + 端口类型）；等级选料=引用套的
+  实际尺寸行 ∩ 范围，等级里没有的管径不出现
+- **选料双管径下拉**：大端管径（所有元件）+ 小端管径（变径件过滤；
+  「全部」时非变径件照常列出）
+- 等级引用行的端口类型（FL/BW/SW…）覆盖元件库缺省端面
+- 几何语义（不变）：直通占距/弯头绕轴转角/TEE 支管端开放/OLET 零占距/
+  CAP·盲板拓扑封死/偏心变径 z 落差
 """
 
 from __future__ import annotations
@@ -31,13 +28,15 @@ DIRS: dict[str, tuple[int, int, int]] = {
     "+Z": (0, 0, 1), "-Z": (0, 0, -1),
 }
 
-# 类别全集（语料实测名）；REDUCER 按语料分同心/偏心两类
+# 类别全集（语料实测名）
 CATEGORIES = ("PIPE", "ELBOW", "FLANGE", "VALVE", "GASKET",
               "REDUCER-CONCENTRIC", "REDUCER-ECCENTRIC", "FLANGE-BLIND",
               "CAP", "TEE", "OLET")
 
-# 每类专属尺寸字段（GUI 编辑表单按类别动态渲染；sizes 表为宽列，
-# 映射之外的列不适用该类）
+# 变径类：选料需要双管径（大端+小端）
+REDUCING_CATEGORIES = ("REDUCER-CONCENTRIC", "REDUCER-ECCENTRIC")
+
+# 每类专属尺寸字段（GUI 编辑表单按类别动态渲染）
 CATEGORY_FIELDS: dict[str, tuple[str, ...]] = {
     "PIPE": ("weight",),
     "ELBOW": ("bend_radius", "weight"),
@@ -53,11 +52,10 @@ CATEGORY_FIELDS: dict[str, tuple[str, ...]] = {
     "OLET": ("bore2", "m_len", "weight"),
 }
 
-# 拓扑封死类别：放置后主管方向末端关闭（盲板盖死/管帽封口）
+# 拓扑封死类别：放置后主管方向末端关闭
 END_CLOSED_CATEGORIES = ("FLANGE-BLIND", "CAP")
 
-# 新建缺省 SKEY（语料实测：TE**/RC**/RE**/FLBL 通配权威；阀门/支管台
-# 型号差异大必填不设缺省）
+# 新建缺省 SKEY（语料实测通配权威；阀门/支管台必填不设缺省）
 DEFAULT_SKEYS = {
     "PIPE": "", "ELBOW": "ELBW", "FLANGE": "FLWN", "VALVE": "",
     "GASKET": "", "REDUCER-CONCENTRIC": "RC**",
@@ -65,105 +63,217 @@ DEFAULT_SKEYS = {
     "TEE": "TE**", "OLET": "",
 }
 
-# 90° 长半径弯头缺省腿长系数：R = 1.5 × NPS 英寸（语料实测 DN100→152.4、
-# DN80→114.3）；sizes 表带 bend_radius 时优先用库值
+# 预置管径表（GB/T 1047 DN 系列 mm；用户可在元件库弹窗维护）
+DEFAULT_BORE_TABLE = (6, 8, 10, 15, 20, 25, 32, 40, 50, 65, 80, 90, 100,
+                      125, 150, 200, 250, 300, 350, 400, 450, 500, 600,
+                      700, 800, 900, 1000, 1200, 1400, 1600, 1800, 2000)
+
+# 90° 长半径弯头缺省腿长系数：R = 1.5 × NPS 英寸
 ELBOW_RATIO = 1.5
 
-# 虚拟等级：不加入任何等级时按全库选料
-ALL_SPEC = "（全部材料）"
+# 虚拟等级：不加入任何等级时按全元件库选料
+ALL_SPEC = "（全部元件）"
 
 
-def materials_db_path() -> str:
-    """材料库位置：%APPDATA%\\PCF收集\\materials.db（不可写时退回用户目录）"""
+def data_dir() -> str:
+    """库文件目录：%APPDATA%\\PCF收集（不可写时退回用户目录）。"""
     base = os.environ.get("APPDATA") or os.path.expanduser("~")
-    return os.path.join(base, "PCF收集", "materials.db")
+    return os.path.join(base, "PCF收集")
+
+
+def components_db_path() -> str:
+    return os.path.join(data_dir(), "components.db")
+
+
+def specs_db_path() -> str:
+    return os.path.join(data_dir(), "specs.db")
+
+
+# 兼容旧引用（材料库=元件库）
+def materials_db_path() -> str:
+    return components_db_path()
 
 
 @dataclass
 class MaterialItem:
-    """选料视图（types+sizes JOIN 展平）：一条可放置的 型号×管径 组合。
+    """选料视图（元件库 sets+sizes JOIN 展平）：一条可放置的 套×管径 组合。
 
-    固定尺寸入库（放置时不重复输入）：占距类 thickness（法兰面距/阀长/
-    垫厚/盲厚/帽高/变径长）、ELBOW bend_radius（0=1.5×NPS）、TEE/OLET
-    c_len/m_len（0=1×NPS 兜底）、REDUCER bore2 小径+ecc_drop 偏心落差；
-    PIPE 长度现场输入。"""
+    set_name 区分同型号多套尺寸（GB I系列/ASME/厂家…）；等级展开时
+    connection 会被等级引用行的端口类型覆盖。"""
 
-    category: str = "PIPE"       # CATEGORIES 之一
-    item_code: str = ""          # 型号/料号（types 级）
+    category: str = "PIPE"
+    item_code: str = ""          # 型号/料号（套级）
+    set_name: str = ""           # 尺寸套名（同型号多套）
     description: str = ""
     skey: str = ""
-    bore: float = 0.0            # 主口径 DN mm（sizes 行）
-    bore2: float = 0.0           # 第二口径：变径小端/TEE·OLET 支径
+    bore: float = 0.0            # 主口径 DN mm（必须 ∈ 管径表）
+    bore2: float = 0.0           # 副口径：变径小端/TEE·OLET 支径
     connection: str = ""
     piping_spec: str = ""
     thickness: float = 0.0       # 轴向占距（语义随类别）
     bend_radius: float = 0.0     # ELBOW 弯径（0=1.5×NPS）
-    c_len: float = 0.0           # TEE 主管端→中心 C 距（0=1×NPS）
-    m_len: float = 0.0           # TEE/OLET 中心→支管端 M 距（0=1×NPS支）
-    ecc_drop: float = 0.0        # REDUCER-ECCENTRIC 偏心落差（|Δz| 实测）
-    flat_dir: str = ""           # FLAT-DIRECTION DOWN/UP
+    c_len: float = 0.0           # TEE C 距（0=1×NPS）
+    m_len: float = 0.0           # TEE/OLET 支距 M（0=1×NPS支）
+    ecc_drop: float = 0.0        # REDUCER-ECCENTRIC 偏心落差
+    flat_dir: str = ""
     weight: float = 0.0
-    type_id: int = 0             # types.id（入库定位；视图层只读）
+    set_id: int = 0              # 元件库 sets.id（入库定位）
 
     @property
     def display(self) -> str:
-        """下拉框/列表单行显示文本。"""
         code = self.item_code or "（无料号）"
         bore = f"DN{self.bore:g}"
         if self.bore2:
             bore += f"×DN{self.bore2:g}"
-        return f"[{self.category}] {bore}  {code}"
+        tail = f"（{self.set_name}）" if self.set_name else ""
+        return f"[{self.category}] {bore}{tail}  {code}"
 
     def to_size_row(self) -> tuple:
         return (self.bore, self.bore2, self.thickness, self.bend_radius,
                 self.c_len, self.m_len, self.ecc_drop, self.weight)
 
 
-def default_thickness(category: str, bore: float) -> float:
-    """手工新建时的缺省占距：法兰/盲板按 WN 法兰总长估计（样本实测
-    DN100→77、DN80→70 ≈ 0.78×DN），其余 0（阀门/垫片无可靠公式必须录入）。"""
-    if category in ("FLANGE", "FLANGE-BLIND"):
-        return round(0.78 * bore)
-    return 0.0
+@dataclass
+class SpecRef:
+    """等级引用行：元件库某套尺寸 + 允许口径范围 + 端口类型。"""
+
+    ref_id: int = 0
+    set_id: int = 0
+    category: str = ""
+    item_code: str = ""
+    set_name: str = ""
+    bore_min: float = 0.0        # 0=不限下限
+    bore_max: float = 0.0        # 0=不限上限
+    connection: str = ""         # 端口类型；""=沿用元件库缺省
+
+    @property
+    def range_label(self) -> str:
+        lo = f"DN{self.bore_min:g}" if self.bore_min else "—"
+        hi = f"DN{self.bore_max:g}" if self.bore_max else "—"
+        return f"{lo}~{hi}"
+
+    def covers(self, bore: float) -> bool:
+        if self.bore_min and bore < self.bore_min - 0.05:
+            return False
+        if self.bore_max and bore > self.bore_max + 0.05:
+            return False
+        return True
 
 
-def _category_fields(cat: str) -> tuple[str, ...]:
-    return CATEGORY_FIELDS.get(cat, ("weight",))
+@dataclass
+class ComponentSet:
+    """元件库型号档案（尺寸套级）。"""
+
+    set_id: int = 0
+    category: str = ""
+    item_code: str = ""
+    set_name: str = ""
+    description: str = ""
+    skey: str = ""
+    connection: str = ""
+    piping_spec: str = ""
+
+    @property
+    def display(self) -> str:
+        code = self.item_code or "（无料号）"
+        tail = f"（{self.set_name}）" if self.set_name else ""
+        return f"[{self.category}] {code}{tail}"
 
 
-class MaterialLibrary:
-    """SQLite 两级材料库：types（型号档案）+ sizes（管径数据行）+ 等级。
+@dataclass
+class ChainItem:
+    """一个放置动作：材料引用 + 现场参数 + 接驳位置。"""
 
-    连接短开短闭（GUI 单用户）；load 展平成 MaterialItem 列表供选料；
-    add 按 (category,item_code) 定位 type、(type_id,bore,bore2) 定位
-    size 行，即改即存。旧单表 materials 自动迁移（一次）。"""
+    material: MaterialItem
+    length: float = 0.0         # PIPE：直管长度 mm
+    angle: float = 90.0         # ELBOW：出腿绕进方向轴旋转角（右手定则）
+    branch_angle: float = 90.0  # TEE/OLET：支管方向绕主管轴旋转角
+    parent: int = -1
+    on_branch: bool = False     # True=接驳父件支管端
+
+
+@dataclass
+class PlacedItem:
+    """build_chain 的落位结果。"""
+
+    item: ChainItem
+    p1: tuple[int, int, int]
+    p2: tuple[int, int, int]
+    centre: tuple[int, int, int] | None = None
+    in_vec: tuple = ()
+    out_vec: tuple = ()
+    turn_angle: float = 0.0
+    branch_vec: tuple | None = None
+    branch_point: tuple | None = None
+    end_closed: bool = False
+
+
+@dataclass
+class ChainModel:
+    """拼装模型：起点 + 首段方向向量 + 放置序列（3D 事实源）。"""
+
+    start: tuple[int, int, int] = (0, 0, 0)
+    start_dir: str = "+X"
+    start_vec: tuple | None = None
+    items: list[ChainItem] = field(default_factory=list)
+
+
+@dataclass
+class OpenEnd:
+    """开放端点：可放置位置。"""
+
+    pos: tuple[int, int, int]
+    vec: tuple
+    owner: int
+    kind: str = "end"       # end=主末端 / branch=支管端
+    label: str = ""
+
+
+class ChainError(ValueError):
+    """放置/重建校验失败，GUI 直接显示消息。"""
+
+
+# ---------------------------------------------------------------------------
+# 元件库（components.db）：管径表 + 套 + 尺寸行
+
+
+class ComponentsLibrary:
+    """元件库：只存尺寸。bore_table 管径表约束全部口径值合法。"""
 
     def __init__(self, path: str | None = None):
-        self.path = path or materials_db_path()
+        self.path = path or components_db_path()
         self.items: list[MaterialItem] = []
-
-    # -- 连接、建表与旧库迁移 ------------------------------------------------
+        self.sets: list[ComponentSet] = []
 
     def _connect(self) -> sqlite3.Connection:
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         conn = sqlite3.connect(self.path)
         conn.execute("PRAGMA foreign_keys=ON")
-        self._migrate_legacy(conn)
         conn.execute("""
-            CREATE TABLE IF NOT EXISTS types (
+            CREATE TABLE IF NOT EXISTS bore_table (
+                bore REAL PRIMARY KEY
+            )""")
+        if not conn.execute("SELECT 1 FROM bore_table LIMIT 1").fetchone():
+            conn.executemany("INSERT OR IGNORE INTO bore_table(bore) "
+                             "VALUES(?)",
+                             [(float(b),) for b in DEFAULT_BORE_TABLE])
+            conn.commit()
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS sets (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 category TEXT NOT NULL,
                 item_code TEXT NOT NULL DEFAULT '',
+                set_name TEXT NOT NULL DEFAULT '',
                 description TEXT NOT NULL DEFAULT '',
                 skey TEXT NOT NULL DEFAULT '',
                 connection TEXT NOT NULL DEFAULT '',
                 piping_spec TEXT NOT NULL DEFAULT '',
-                UNIQUE(category, item_code)
+                UNIQUE(category, item_code, set_name)
             )""")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS sizes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                type_id INTEGER NOT NULL REFERENCES types(id)
+                set_id INTEGER NOT NULL REFERENCES sets(id)
                     ON DELETE CASCADE,
                 bore REAL NOT NULL,
                 bore2 REAL NOT NULL DEFAULT 0,
@@ -173,145 +283,144 @@ class MaterialLibrary:
                 m_len REAL NOT NULL DEFAULT 0,
                 ecc_drop REAL NOT NULL DEFAULT 0,
                 weight REAL NOT NULL DEFAULT 0,
-                UNIQUE(type_id, bore, bore2)
+                UNIQUE(set_id, bore, bore2)
             )""")
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS specs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL UNIQUE
-            )""")
-        conn.execute("""
-            CREATE TABLE IF NOT EXISTS spec_types (
-                spec_id INTEGER NOT NULL REFERENCES specs(id)
-                    ON DELETE CASCADE,
-                type_id INTEGER NOT NULL REFERENCES types(id)
-                    ON DELETE CASCADE,
-                UNIQUE(spec_id, type_id)
-            )""")
+        self._migrate_legacy(conn)
         return conn
 
     @staticmethod
     def _migrate_legacy(conn: sqlite3.Connection) -> None:
-        """旧单表 materials（阶段1）→ types+sizes+spec_types 一次迁移。"""
-        has_old = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' "
-            "AND name='materials'").fetchone()
-        has_new = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' "
-            "AND name='types'").fetchone()
-        if not has_old or has_new:
-            return
-        # 旧表列集合探测（最早版无 bend_radius；一律按缺省补齐）
-        old_cols = {r[1] for r in conn.execute(
-            "PRAGMA table_info(materials)").fetchall()}
-        sel = [c if c in old_cols else "0"
-               for c in ("category", "item_code", "description", "skey",
-                         "bore", "connection", "piping_spec", "thickness",
-                         "bend_radius", "weight")]
-        rows = conn.execute(
-            f"SELECT {', '.join(sel)} FROM materials").fetchall()
-        spec_links = []
-        if conn.execute("SELECT name FROM sqlite_master WHERE type='table' "
-                        "AND name='spec_items'").fetchone():
-            spec_links = conn.execute(
-                "SELECT si.spec_id, s.name, m.category, m.item_code, m.bore "
-                "FROM spec_items si JOIN specs s ON s.id=si.spec_id "
-                "JOIN materials m ON m.id=si.material_id").fetchall()
-        conn.execute("""
-            CREATE TABLE types (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                category TEXT NOT NULL,
-                item_code TEXT NOT NULL DEFAULT '',
-                description TEXT NOT NULL DEFAULT '',
-                skey TEXT NOT NULL DEFAULT '',
-                connection TEXT NOT NULL DEFAULT '',
-                piping_spec TEXT NOT NULL DEFAULT '',
-                UNIQUE(category, item_code)
-            )""")
-        conn.execute("""
-            CREATE TABLE sizes (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                type_id INTEGER NOT NULL REFERENCES types(id)
-                    ON DELETE CASCADE,
-                bore REAL NOT NULL,
-                bore2 REAL NOT NULL DEFAULT 0,
-                thickness REAL NOT NULL DEFAULT 0,
-                bend_radius REAL NOT NULL DEFAULT 0,
-                c_len REAL NOT NULL DEFAULT 0,
-                m_len REAL NOT NULL DEFAULT 0,
-                ecc_drop REAL NOT NULL DEFAULT 0,
-                weight REAL NOT NULL DEFAULT 0,
-                UNIQUE(type_id, bore, bore2)
-            )""")
-        conn.execute("""
-            CREATE TABLE spec_types (
-                spec_id INTEGER NOT NULL REFERENCES specs(id)
-                    ON DELETE CASCADE,
-                type_id INTEGER NOT NULL REFERENCES types(id)
-                    ON DELETE CASCADE,
-                UNIQUE(spec_id, type_id)
-            )""")
-        for cat, code, desc, skey, bore, conn_code, spec, thk, rad, w in rows:
-            cur = conn.execute(
-                "INSERT INTO types(category,item_code,description,skey,"
-                "connection,piping_spec) VALUES(?,?,?,?,?,?)",
-                (cat, code, desc, skey, conn_code, spec))
-            conn.execute(
-                "INSERT INTO sizes(type_id,bore,thickness,bend_radius,weight)"
-                " VALUES(?,?,?,?,?)", (cur.lastrowid, bore, thk, rad, w))
-        for spec_id, name, cat, code, bore in spec_links:
-            row = conn.execute(
-                "SELECT t.id FROM types t WHERE t.category=? AND t.item_code=?",
-                (cat, code)).fetchone()
-            if row:
-                conn.execute(
-                    "INSERT OR IGNORE INTO spec_types(spec_id,type_id) "
-                    "VALUES(?,?)", (spec_id, row[0]))
-        conn.execute("DROP TABLE materials")
-        conn.execute("DROP TABLE IF EXISTS spec_items")
-        conn.commit()
+        """旧 materials.db（types/sizes/spec_types）→ 元件库 sets/sizes。
 
-    # -- 材料条目（types+sizes）----------------------------------------------
+        旧库仍在（未改名）且元件库无数据时执行；迁移后旧库改名 .bak。
+        等级引用由 SpecsLibrary._migrate_legacy 处理。"""
+        base = os.path.dirname(conn.execute("PRAGMA database_list")
+                               .fetchone()[2])
+        legacy = os.path.join(base, "materials.db")
+        if not os.path.exists(legacy):
+            return
+        if conn.execute("SELECT 1 FROM sets LIMIT 1").fetchone():
+            return   # 元件库已有数据，不重复迁移
+        try:
+            old = sqlite3.connect(legacy)
+            old_cols = {r[1] for r in old.execute(
+                "PRAGMA table_info(types)").fetchall()}
+            if not old_cols:
+                old.close()
+                return
+            # sets ← types；sizes ← 旧 sizes
+            for row in old.execute(
+                    "SELECT id,category,item_code,description,skey,"
+                    "connection,piping_spec FROM types").fetchall():
+                cur = conn.execute(
+                    "INSERT INTO sets(id,category,item_code,set_name,"
+                    "description,skey,connection,piping_spec) "
+                    "VALUES(?,?,?,?,?,?,?,?)",
+                    (row[0], row[1], row[2], "", row[3], row[4], row[5],
+                     row[6]))
+            for row in old.execute(
+                    "SELECT type_id,bore,bore2,thickness,bend_radius,"
+                    "c_len,m_len,ecc_drop,weight FROM sizes").fetchall():
+                conn.execute(
+                    "INSERT OR IGNORE INTO sizes(set_id,bore,bore2,thickness,"
+                    "bend_radius,c_len,m_len,ecc_drop,weight) "
+                    "VALUES(?,?,?,?,?,?,?,?,?)", row)
+            conn.commit()
+            old.close()
+            os.replace(legacy, legacy + ".bak")
+        except sqlite3.Error as exc:
+            # 迁移失败不静默：写盘侧遗留半迁移状态比静默丢数据更危险
+            print(f"[元件库迁移失败] {exc}")
+
+    # -- 管径表 --------------------------------------------------------------
+
+    def bores(self) -> list[float]:
+        with self._connect() as conn:
+            return [float(r[0]) for r in conn.execute(
+                "SELECT bore FROM bore_table ORDER BY bore").fetchall()]
+
+    def add_bore(self, bore: float) -> bool:
+        try:
+            with self._connect() as conn:
+                conn.execute("INSERT OR IGNORE INTO bore_table(bore) "
+                             "VALUES(?)", (round(float(bore), 1),))
+            return True
+        except sqlite3.Error:
+            return False
+
+    def remove_bore(self, bore: float) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM bore_table WHERE ABS(bore-?)<0.05",
+                         (round(float(bore), 1),))
+
+    def _check_bore(self, conn, bore: float, bore2: float) -> None:
+        """口径必须 ∈ 管径表（容差 0.05），否则拒绝入库。"""
+        legal = {float(r[0]) for r in conn.execute(
+            "SELECT bore FROM bore_table").fetchall()}
+        for v in (bore, bore2):
+            if v and not any(abs(v - t) < 0.05 for t in legal):
+                raise ValueError(
+                    f"DN{v:g} 不在管径表中：请先在管径表添加该口径")
+
+    # -- 套与尺寸行 -----------------------------------------------------------
 
     def load(self) -> None:
-        """JOIN 两表展平成选料列表（按类别+料号+口径排序）。"""
         with self._connect() as conn:
+            set_rows = conn.execute(
+                "SELECT id,category,item_code,set_name,description,skey,"
+                "connection,piping_spec FROM sets "
+                "ORDER BY category,item_code,set_name").fetchall()
             rows = conn.execute(
-                "SELECT t.id,t.category,t.item_code,t.description,t.skey,"
-                "t.connection,t.piping_spec,s.bore,s.bore2,s.thickness,"
-                "s.bend_radius,s.c_len,s.m_len,s.ecc_drop,s.weight "
-                "FROM types t JOIN sizes s ON s.type_id=t.id "
-                "ORDER BY t.category,t.item_code,s.bore,s.bore2").fetchall()
+                "SELECT s.set_id,t.category,t.item_code,t.set_name,"
+                "t.description,t.skey,t.connection,t.piping_spec,"
+                "s.bore,s.bore2,s.thickness,s.bend_radius,s.c_len,s.m_len,"
+                "s.ecc_drop,s.weight FROM sizes s "
+                "JOIN sets t ON t.id=s.set_id "
+                "ORDER BY t.category,t.item_code,t.set_name,s.bore,s.bore2"
+            ).fetchall()
+        self.sets = [ComponentSet(
+            set_id=r[0], category=r[1], item_code=r[2], set_name=r[3],
+            description=r[4], skey=r[5], connection=r[6],
+            piping_spec=r[7]) for r in set_rows]
         self.items = [MaterialItem(
-            type_id=r[0], category=r[1], item_code=r[2], description=r[3],
-            skey=r[4], connection=r[5], piping_spec=r[6], bore=float(r[7]),
-            bore2=float(r[8]), thickness=float(r[9]),
-            bend_radius=float(r[10]), c_len=float(r[11]), m_len=float(r[12]),
-            ecc_drop=float(r[13]), weight=float(r[14])) for r in rows]
+            set_id=r[0], category=r[1], item_code=r[2], set_name=r[3],
+            description=r[4], skey=r[5], connection=r[6],
+            piping_spec=r[7], bore=float(r[8]), bore2=float(r[9]),
+            thickness=float(r[10]), bend_radius=float(r[11]),
+            c_len=float(r[12]), m_len=float(r[13]), ecc_drop=float(r[14]),
+            weight=float(r[15])) for r in rows]
 
-    def _type_id(self, conn, item: MaterialItem, create: bool) -> int | None:
-        """定位/创建型号行。"""
-        row = conn.execute(
-            "SELECT id FROM types WHERE category=? AND item_code=?",
-            (item.category, item.item_code)).fetchone()
-        if row:
-            return row[0]
-        if not create:
-            return None
-        cur = conn.execute(
-            "INSERT INTO types(category,item_code,description,skey,"
-            "connection,piping_spec) VALUES(?,?,?,?,?,?)",
-            (item.category, item.item_code, item.description,
-             item.skey or DEFAULT_SKEYS.get(item.category, ""),
-             item.connection, item.piping_spec))
-        return cur.lastrowid
+    def items_of_set(self, set_id: int) -> list[MaterialItem]:
+        return [it for it in self.items if it.set_id == set_id]
 
     def add(self, item: MaterialItem) -> None:
-        """新增/覆盖一条管径行（同 型号+主径+副径 键即更新），即改即存。"""
+        """新增/覆盖尺寸行；口径必须在管径表中（否则抛 ValueError）。"""
         with self._connect() as conn:
-            tid = self._type_id(conn, item, create=True)
+            self._check_bore(conn, item.bore, item.bore2)
+            row = conn.execute(
+                "SELECT id FROM sets WHERE category=? AND item_code=? "
+                "AND set_name=?",
+                (item.category, item.item_code, item.set_name)).fetchone()
+            if row:
+                tid = row[0]
+                conn.execute(
+                    "UPDATE sets SET description=?,skey=?,connection=?,"
+                    "piping_spec=? WHERE id=?",
+                    (item.description,
+                     item.skey or DEFAULT_SKEYS.get(item.category, ""),
+                     item.connection, item.piping_spec, tid))
+            else:
+                cur = conn.execute(
+                    "INSERT INTO sets(category,item_code,set_name,"
+                    "description,skey,connection,piping_spec) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    (item.category, item.item_code, item.set_name,
+                     item.description,
+                     item.skey or DEFAULT_SKEYS.get(item.category, ""),
+                     item.connection, item.piping_spec))
+                tid = cur.lastrowid
             conn.execute(
-                "INSERT OR REPLACE INTO sizes(type_id,bore,bore2,thickness,"
+                "INSERT OR REPLACE INTO sizes(set_id,bore,bore2,thickness,"
                 "bend_radius,c_len,m_len,ecc_drop,weight) "
                 "VALUES(?,?,?,?,?,?,?,?,?)",
                 (tid, item.bore, item.bore2, item.thickness,
@@ -321,95 +430,22 @@ class MaterialLibrary:
 
     def remove(self, item: MaterialItem) -> None:
         with self._connect() as conn:
-            tid = self._type_id(conn, item, create=False)
-            if tid is None:
-                return
             conn.execute(
-                "DELETE FROM sizes WHERE type_id=? AND ABS(bore-?)<0.05 "
+                "DELETE FROM sizes WHERE set_id=? AND ABS(bore-?)<0.05 "
                 "AND ABS(bore2-?)<0.05",
-                (tid, round(item.bore, 1), round(item.bore2, 1)))
+                (item.set_id, round(item.bore, 1), round(item.bore2, 1)))
         self.load()
 
-    def delete_type(self, item: MaterialItem) -> None:
-        """删除整个型号（含全部管径行与等级关联）。"""
+    def delete_set(self, item: MaterialItem) -> None:
         with self._connect() as conn:
-            tid = self._type_id(conn, item, create=False)
-            if tid is not None:
-                conn.execute("DELETE FROM types WHERE id=?", (tid,))
+            conn.execute("DELETE FROM sets WHERE id=?", (item.set_id,))
         self.load()
-
-    # -- 等级（等级 = 型号子集）----------------------------------------------
-
-    def specs(self) -> list[str]:
-        with self._connect() as conn:
-            return [r[0] for r in conn.execute(
-                "SELECT name FROM specs ORDER BY name").fetchall()]
-
-    def add_spec(self, name: str) -> bool:
-        name = name.strip()
-        if not name:
-            return False
-        with self._connect() as conn:
-            try:
-                conn.execute("INSERT INTO specs(name) VALUES(?)", (name,))
-            except sqlite3.IntegrityError:
-                return False
-        return True
-
-    def delete_spec(self, name: str) -> None:
-        with self._connect() as conn:
-            conn.execute("DELETE FROM specs WHERE name=?", (name,))
-
-    def spec_members(self, name: str) -> list[MaterialItem]:
-        """等级成员：该等级全部型号的全部管径行（展平视图）。"""
-        with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT t.id,t.category,t.item_code,t.description,t.skey,"
-                "t.connection,t.piping_spec,s.bore,s.bore2,s.thickness,"
-                "s.bend_radius,s.c_len,s.m_len,s.ecc_drop,s.weight "
-                "FROM spec_types st JOIN specs sp ON sp.id=st.spec_id "
-                "JOIN types t ON t.id=st.type_id "
-                "JOIN sizes s ON s.type_id=t.id WHERE sp.name=? "
-                "ORDER BY t.category,t.item_code,s.bore,s.bore2",
-                (name,)).fetchall()
-        return [MaterialItem(
-            type_id=r[0], category=r[1], item_code=r[2], description=r[3],
-            skey=r[4], connection=r[5], piping_spec=r[6], bore=float(r[7]),
-            bore2=float(r[8]), thickness=float(r[9]),
-            bend_radius=float(r[10]), c_len=float(r[11]), m_len=float(r[12]),
-            ecc_drop=float(r[13]), weight=float(r[14])) for r in rows]
-
-    def add_to_spec(self, name: str, item: MaterialItem) -> None:
-        """等级关联按型号（同型号全部管径一并入级）。"""
-        with self._connect() as conn:
-            tid = self._type_id(conn, item, create=False)
-            sid = conn.execute(
-                "SELECT id FROM specs WHERE name=?", (name,)).fetchone()
-            if tid and sid:
-                conn.execute(
-                    "INSERT OR IGNORE INTO spec_types(spec_id,type_id) "
-                    "VALUES(?,?)", (sid[0], tid))
-
-    def remove_from_spec(self, name: str, item: MaterialItem) -> None:
-        with self._connect() as conn:
-            tid = self._type_id(conn, item, create=False)
-            sid = conn.execute(
-                "SELECT id FROM specs WHERE name=?", (name,)).fetchone()
-            if tid and sid:
-                conn.execute(
-                    "DELETE FROM spec_types WHERE spec_id=? AND type_id=?",
-                    (sid[0], tid))
 
     # -- 导入 ---------------------------------------------------------------
 
     @staticmethod
     def from_document(doc) -> list[MaterialItem]:
-        """从已解析 PCF 聚合出 型号档案+管径尺寸行（展平视图）。
-
-        虚件不入库：Non-Reportable / MATERIAL-LIST EXCLUDE / 无料号；
-        尺寸全部实测：占距=|P2-P1|、弯径=|P1-C|、三通 C/M=|P1-C|/|C-B1|、
-        偏心落差=|Δz|；同 (类别,料号,主径,副径) 重复件自然去重。
-        """
+        """从已解析 PCF 聚合（套名缺省""；实测口径自动补进管径表）。"""
         out: dict[tuple, MaterialItem] = {}
         for pl in doc.pipelines:
             for c in pl.components:
@@ -432,8 +468,8 @@ class MaterialLibrary:
                 if bore <= 0:
                     continue
                 bore2 = 0.0
-                if cat in ("REDUCER-CONCENTRIC", "REDUCER-ECCENTRIC") \
-                        and len(eps) >= 2 and eps[1].bore:
+                if cat in REDUCING_CATEGORIES and len(eps) >= 2 \
+                        and eps[1].bore:
                     bore2 = float(eps[1].bore)
                 elif cat in ("TEE", "OLET") and branches:
                     bore2 = float(branches[0].bore or 0)
@@ -457,86 +493,226 @@ class MaterialLibrary:
                 key = (cat, code, round(bore, 1), round(bore2, 1))
                 if key not in out:
                     out[key] = MaterialItem(
-                        category=cat, item_code=code,
+                        category=cat, item_code=code, set_name="",
                         description=c.get("ITEM-DESCRIPTION") or "",
                         skey=c.get("SKEY") or "", bore=bore, bore2=bore2,
                         connection=(eps[0].connection_type if eps else
                                     (branches[0].connection_type
                                      if branches else "")) or "",
                         piping_spec=c.get("PIPPING-SPEC") or "",
-                        thickness=thk, bend_radius=(c_len if cat == "ELBOW"
-                                                    else 0.0),
+                        thickness=thk,
+                        bend_radius=(c_len if cat == "ELBOW" else 0.0),
                         c_len=(c_len if cat == "TEE" else 0.0),
                         m_len=m_len, ecc_drop=ecc,
                         flat_dir=(c.get("FLAT-DIRECTION") or ""),
                         weight=weight)
         return list(out.values())
 
+    def import_document(self, doc) -> int:
+        """导入并落库（实测口径自动补进管径表），返回条数。"""
+        n = 0
+        for mi in self.from_document(doc):
+            with self._connect() as conn:
+                for v in (mi.bore, mi.bore2):
+                    if v:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO bore_table(bore) "
+                            "VALUES(?)", (round(v, 1),))
+            self.add(mi)
+            n += 1
+        return n
+
 
 # ---------------------------------------------------------------------------
-# 放置模型（分支式生长：每件接在已有开放端点/支管端上）
+# 等级库（specs.db）：等级 + 引用行（套×范围×端面）
 
 
-@dataclass
-class ChainItem:
-    """一个放置动作：材料引用 + 现场参数 + 接驳位置。
+class SpecsLibrary:
+    """等级库：引用元件库尺寸套并配置口径范围与端口类型。"""
 
-    parent=-1 表示顺序接在前一件末端（首件接起点）——纯链式拼装；
-    parent>=0 表示显式接驳：接在指定序号元件的开放主末端（on_branch=
-    False）或支管端（on_branch=True，TEE/OLET）。
-    """
+    def __init__(self, comps: ComponentsLibrary, path: str | None = None):
+        self.comps = comps
+        self.path = path or specs_db_path()
 
-    material: MaterialItem
-    length: float = 0.0         # PIPE：直管长度 mm（其余类固定尺寸入库）
-    angle: float = 90.0         # ELBOW：出腿绕进方向轴旋转角（度，右手
-                                # 定则；0° 基准=出腿朝上，立管 0°=朝东）
-    branch_angle: float = 90.0  # TEE/OLET：支管方向绕主管轴旋转角
-    parent: int = -1
-    on_branch: bool = False     # True=接驳父件支管端
+    def _connect(self) -> sqlite3.Connection:
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        conn = sqlite3.connect(self.path)
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS specs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                description TEXT NOT NULL DEFAULT ''
+            )""")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS spec_refs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                spec_id INTEGER NOT NULL REFERENCES specs(id)
+                    ON DELETE CASCADE,
+                set_id INTEGER NOT NULL,
+                bore_min REAL NOT NULL DEFAULT 0,
+                bore_max REAL NOT NULL DEFAULT 0,
+                connection TEXT NOT NULL DEFAULT ''
+            )""")
+        self._migrate_legacy(conn)
+        return conn
+
+    def _migrate_legacy(self, conn: sqlite3.Connection) -> None:
+        """旧等级（materials.db 的 specs/spec_types）→ 引用行。
+
+        元件库迁移可能已把旧库改名 .bak：先找原名再找备份。"""
+        base = os.path.dirname(conn.execute("PRAGMA database_list")
+                               .fetchone()[2])
+        legacy = os.path.join(base, "materials.db")
+        if not os.path.exists(legacy):
+            legacy = legacy + ".bak"
+        if not os.path.exists(legacy):
+            return
+        if conn.execute("SELECT 1 FROM spec_refs LIMIT 1").fetchone():
+            return
+        try:
+            old = sqlite3.connect(legacy)
+            if not {r[1] for r in old.execute(
+                    "PRAGMA table_info(spec_types)").fetchall()}:
+                old.close()
+                return
+            for row in old.execute(
+                    "SELECT id,name FROM specs").fetchall():
+                conn.execute(
+                    "INSERT OR IGNORE INTO specs(id,name,description) "
+                    "VALUES(?,?,?)", (row[0], row[1], ""))
+            # 旧 spec_types(spec_id, type_id)：type_id 即旧 types.id =
+            # 元件库 sets.id（迁移保持 id 不变）
+            for row in old.execute(
+                    "SELECT spec_id,type_id FROM spec_types").fetchall():
+                conn.execute(
+                    "INSERT OR IGNORE INTO spec_refs(spec_id,set_id,"
+                    "bore_min,bore_max,connection) VALUES(?,?,0,0,'')",
+                    (row[0], row[1]))
+            conn.commit()
+            old.close()
+        except sqlite3.Error:
+            pass
+
+    # -- 等级 ----------------------------------------------------------------
+
+    def specs(self) -> list[tuple[str, str]]:
+        with self._connect() as conn:
+            return [(r[0], r[1]) for r in conn.execute(
+                "SELECT name,description FROM specs ORDER BY name"
+            ).fetchall()]
+
+    def add_spec(self, name: str, description: str = "") -> bool:
+        name = name.strip()
+        if not name:
+            return False
+        with self._connect() as conn:
+            try:
+                conn.execute(
+                    "INSERT INTO specs(name,description) VALUES(?,?)",
+                    (name, description.strip()))
+            except sqlite3.IntegrityError:
+                return False
+        return True
+
+    def set_description(self, name: str, description: str) -> None:
+        with self._connect() as conn:
+            conn.execute("UPDATE specs SET description=? WHERE name=?",
+                         (description.strip(), name))
+
+    def delete_spec(self, name: str) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM specs WHERE name=?", (name,))
+
+    # -- 引用行 ---------------------------------------------------------------
+
+    def spec_refs(self, name: str) -> list[SpecRef]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT r.id,r.set_id,r.bore_min,r.bore_max,r.connection "
+                "FROM spec_refs r JOIN specs s ON s.id=r.spec_id "
+                "WHERE s.name=? ORDER BY r.id", (name,)).fetchall()
+        refs = []
+        for r in rows:
+            meta = next((s for s in self.comps.sets if s.set_id == r[1]),
+                        None)
+            refs.append(SpecRef(
+                ref_id=r[0], set_id=r[1],
+                category=meta.category if meta else "?",
+                item_code=meta.item_code if meta else "（套已删除）",
+                set_name=meta.set_name if meta else "",
+                bore_min=float(r[2]), bore_max=float(r[3]),
+                connection=r[4]))
+        return refs
+
+    def add_ref(self, name: str, set_id: int, bore_min: float = 0.0,
+                bore_max: float = 0.0, connection: str = "") -> bool:
+        with self._connect() as conn:
+            sid = conn.execute("SELECT id FROM specs WHERE name=?",
+                               (name,)).fetchone()
+            if not sid:
+                return False
+            dup = conn.execute(
+                "SELECT 1 FROM spec_refs WHERE spec_id=? AND set_id=?",
+                (sid[0], set_id)).fetchone()
+            if dup:
+                return False
+            conn.execute(
+                "INSERT INTO spec_refs(spec_id,set_id,bore_min,bore_max,"
+                "connection) VALUES(?,?,?,?,?)",
+                (sid[0], set_id, bore_min, bore_max, connection))
+        return True
+
+    def update_ref(self, ref_id: int, bore_min: float, bore_max: float,
+                   connection: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE spec_refs SET bore_min=?,bore_max=?,connection=? "
+                "WHERE id=?", (bore_min, bore_max, connection, ref_id))
+
+    def remove_ref(self, ref_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM spec_refs WHERE id=?", (ref_id,))
+
+    # -- 选料展开 -------------------------------------------------------------
+
+    def members_for_spec(self, name: str) -> list[MaterialItem]:
+        """等级展开：引用套的尺寸行 ∩ 口径范围；端口类型等级覆盖。"""
+        out: list[MaterialItem] = []
+        seen: set[tuple] = set()
+        for ref in self.spec_refs(name):
+            for src in self.comps.items_of_set(ref.set_id):
+                if not ref.covers(src.bore):
+                    continue
+                mi = MaterialItem(
+                    category=src.category, item_code=src.item_code,
+                    set_name=src.set_name, description=src.description,
+                    skey=src.skey, bore=src.bore, bore2=src.bore2,
+                    connection=ref.connection or src.connection,
+                    piping_spec=src.piping_spec, thickness=src.thickness,
+                    bend_radius=src.bend_radius, c_len=src.c_len,
+                    m_len=src.m_len, ecc_drop=src.ecc_drop,
+                    flat_dir=src.flat_dir, weight=src.weight,
+                    set_id=src.set_id)
+                key = (mi.category, mi.item_code, mi.set_name, mi.bore,
+                       mi.bore2)
+                if key not in seen:
+                    seen.add(key)
+                    out.append(mi)
+        return out
+
+    def allowed_bores(self, name: str) -> list[float]:
+        """等级可选大端管径：引用套实际尺寸行的 bore ∩ 范围（去重升序）。"""
+        out: set[float] = set()
+        for ref in self.spec_refs(name):
+            for src in self.comps.items_of_set(ref.set_id):
+                if ref.covers(src.bore):
+                    out.add(round(src.bore, 1))
+        return sorted(out)
 
 
-@dataclass
-class PlacedItem:
-    """build_chain 的落位结果：量化后的世界坐标与方向状态（向量）。"""
-
-    item: ChainItem
-    p1: tuple[int, int, int]
-    p2: tuple[int, int, int]
-    centre: tuple[int, int, int] | None = None
-    in_vec: tuple = ()
-    out_vec: tuple = ()
-    turn_angle: float = 0.0
-    branch_vec: tuple | None = None          # TEE/OLET 支管方向
-    branch_point: tuple | None = None        # 支管开放端（接续点）
-    end_closed: bool = False                 # 主管末端封死（盲板/管帽）
-
-
-@dataclass
-class ChainModel:
-    """拼装模型：起点 + 首段方向向量 + 放置序列（3D 事实源）。
-
-    start_vec 优先于 start_dir（向后兼容）：三分量方向向量（任意斜向）。
-    """
-
-    start: tuple[int, int, int] = (0, 0, 0)
-    start_dir: str = "+X"
-    start_vec: tuple | None = None
-    items: list[ChainItem] = field(default_factory=list)
-
-
-@dataclass
-class OpenEnd:
-    """开放端点：可放置位置（放置下拉框的一项）。"""
-
-    pos: tuple[int, int, int]
-    vec: tuple              # 向外生长的方向单位向量
-    owner: int              # 所属 PlacedItem 序号（-1=管线起点）
-    kind: str = "end"       # end=主末端 / branch=支管端
-    label: str = ""
-
-
-class ChainError(ValueError):
-    """放置/重建校验失败，GUI 直接显示消息。"""
+# ---------------------------------------------------------------------------
+# 放置模型几何（与库结构无关）
 
 
 def _norm(v) -> tuple[float, float, float]:
@@ -569,7 +745,6 @@ def rotate_about(v: tuple[float, float, float],
 
 
 def vec_label(v: tuple[float, float, float]) -> str:
-    """方向向量 → 人类可读标签（近齐轴给轴向名，否则给分量文本）。"""
     for name, dv in DIRS.items():
         if all(abs(a - b) < 1e-6 for a, b in zip(v, dv)):
             zh = {"+X": "东", "-X": "西", "+Y": "北", "-Y": "南",
@@ -579,7 +754,6 @@ def vec_label(v: tuple[float, float, float]) -> str:
 
 
 def _q(v) -> tuple[int, int, int]:
-    """世界坐标 int mm 量化（3D 模型为唯一事实源）。"""
     return (int(round(v[0])), int(round(v[1])), int(round(v[2])))
 
 
@@ -592,25 +766,22 @@ def elbow_radius(mi) -> float:
 
 
 def _nps_mm(bore: float) -> float:
-    """DN → NPS 英寸毫米数（三通 C/M 兜底用）。"""
     from .units import bore_to_nps
     return bore_to_nps(bore, "MM") * 25.4
 
 
 def tee_c(mi) -> float:
-    """三通主管端→中心 C 距：库值优先，0=1×NPS 兜底。"""
     return mi.c_len if mi.c_len > 0 else _nps_mm(mi.bore)
 
 
 def tee_m(mi) -> float:
-    """三通/支管台中心→支管端 M 距：库值优先，0=1×NPS(支径) 兜底。"""
     if mi.m_len > 0:
         return mi.m_len
     return _nps_mm(mi.bore2 if mi.bore2 > 0 else mi.bore)
 
 
 def span_of(mi, length: float) -> float:
-    """元件沿主管方向的占距（build_chain 每类一档）。"""
+    """元件沿主管方向的占距。"""
     cat = mi.category
     if cat == "PIPE":
         return length
@@ -618,11 +789,17 @@ def span_of(mi, length: float) -> float:
         return elbow_radius(mi)
     if cat == "TEE":
         return 2.0 * tee_c(mi)
-    return mi.thickness     # FLANGE/VALVE/GASKET/BLIND/CAP/REDUCER
+    return mi.thickness
+
+
+def default_thickness(category: str, bore: float) -> float:
+    """手工新建缺省占距：法兰/盲板 ≈0.78×DN（样本 WN 实测），其余 0。"""
+    if category in ("FLANGE", "FLANGE-BLIND"):
+        return round(0.78 * bore)
+    return 0.0
 
 
 def ortho_examples(vec: tuple) -> list[tuple[float, str]]:
-    """GUI 提示用：进方向向量下 0/90/180/270° 对应的出腿方向标签。"""
     if not vec or not any(vec):
         return []
     v = _norm(tuple(float(a) for a in vec))
@@ -632,14 +809,7 @@ def ortho_examples(vec: tuple) -> list[tuple[float, str]]:
 
 
 def build_chain(chain: ChainModel) -> list[PlacedItem]:
-    """按放置序重建几何并逐件校验（每件必须接在开放主端/支管端上）。
-
-    几何口径（对齐语料 2105-*）：直通占距类 p2=p1+dir×span；弯头
-    C=p1+dir×R、p2=C+out×R；TEE 主管 2×C、支管端=centre+branch_vec×M；
-    OLET 零占距（p2=p1）、支管端=centre+branch_vec×M；REDUCER-ECCENTRIC
-    小端 z 加 ecc_drop 落差（FLAT-DIRECTION DOWN=负）；CAP/FLANGE-BLIND
-    双端点数据但主管末端拓扑封死。
-    """
+    """按放置序重建几何并逐件校验（每件必须接在开放主端/支管端上）。"""
     if not chain.items:
         raise ChainError("管线为空：请先放置元件")
     if chain.start_vec is not None:
@@ -652,7 +822,7 @@ def build_chain(chain: ChainModel) -> list[PlacedItem]:
             raise ChainError(f"非法首段方向：{chain.start_dir}")
     d: tuple = d0
     placed: list[PlacedItem] = []
-    used_ends: set[tuple[int, bool]] = set()   # (父序号, 是否支端) 已接
+    used_ends: set[tuple[int, bool]] = set()
     for i, it in enumerate(chain.items):
         mi = it.material
         cat = mi.category
@@ -666,8 +836,8 @@ def build_chain(chain: ChainModel) -> list[PlacedItem]:
             if (it.parent, True) in used_ends:
                 raise ChainError(f"#{it.parent + 1} 的支管端已被占用")
             parent = placed[it.parent]
-            base, d, owner_kind = parent.branch_point, parent.branch_vec, \
-                (it.parent, True)
+            base, d = parent.branch_point, parent.branch_vec
+            owner_kind = (it.parent, True)
         elif it.parent >= 0:
             if it.parent >= len(placed):
                 raise ChainError(
@@ -695,7 +865,7 @@ def build_chain(chain: ChainModel) -> list[PlacedItem]:
                 and mi.thickness <= 0:
             raise ChainError(
                 f"第 {i + 1} 件（{mi.item_code}）占距无效："
-                "请在材料库录入该管径行的尺寸")
+                "请在元件库录入该管径行的尺寸")
         span = span_of(mi, it.length)
         if cat == "ELBOW":
             out = rotate_about(d, basis_for(d), it.angle)
@@ -738,21 +908,17 @@ def build_chain(chain: ChainModel) -> list[PlacedItem]:
         else:
             p2 = (base[0] + d[0] * span, base[1] + d[1] * span,
                   base[2] + d[2] * span)
-            placed.append(PlacedItem(
-                it, _q(base), _q(p2), in_vec=tuple(d), out_vec=tuple(d),
-                end_closed=cat in END_CLOSED_CATEGORIES))
+            placed.append(PlacedItem(it, _q(base), _q(p2),
+                                     in_vec=tuple(d), out_vec=tuple(d),
+                                     end_closed=cat in END_CLOSED_CATEGORIES))
         used_ends.add(owner_kind)
         if cat in END_CLOSED_CATEGORIES:
-            used_ends.add((i, False))     # 盲板/管帽：主管末端封死
+            used_ends.add((i, False))
     return placed
 
 
 def open_ends(chain: ChainModel, placed: list[PlacedItem]) -> list[OpenEnd]:
-    """当前全部开放端点（主末端 + 支管端）+ 起点端点。
-
-    每件实际接驳父 = parent>=0 ? parent : i-1（i=0 即起点）；被接过的
-    端点关闭；CAP/FLANGE-BLIND 主管末端封死不列出。
-    """
+    """当前全部开放端点（主末端 + 支管端）+ 起点端点。"""
     taken = {(it.parent if (it.parent >= 0 and not it.on_branch) else i - 1,
               False) for i, it in enumerate(chain.items)}
     taken |= {(it.parent, True) for i, it in enumerate(chain.items)
