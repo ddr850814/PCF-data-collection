@@ -30,6 +30,8 @@ from .editor import (
     build_chain,
     default_thickness,
     elbow_radius,
+    tee_c,
+    tee_m,
     materials_db_path,
     open_ends as chain_open_ends,
     ortho_examples,

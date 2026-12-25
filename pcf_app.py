@@ -4213,18 +4213,19 @@ class PcfApp:
         self._material_dialog = dlg
         dlg.title(tr("材料库"))
         dlg.transient(self.root)
-        dlg.geometry("1000x540")
+        dlg.geometry("1240x540")
 
         body = ttkb.Frame(dlg)
         body.pack(fill=BOTH, expand=True, padx=10, pady=(8, 0))
-        cols = ("category", "code", "skey", "bore", "conn", "thk", "rad",
-                "spec", "desc")
+        cols = ("category", "code", "skey", "bore", "bore2", "conn", "thk",
+                "rad", "m", "ecc", "spec", "desc")
         tree = ttkb.Treeview(body, columns=cols, show="headings")
         for cid, (text, w, anchor) in zip(cols, (
-                (tr("类别"), 66, W), (tr("料号"), 110, W), ("SKEY", 72, W),
-                (tr("口径"), 54, E), (tr("端面"), 44, CENTER),
-                (tr("面距"), 50, E), (tr("弯径"), 50, E),
-                (tr("规格"), 90, W), (tr("描述"), 420, W))):
+                (tr("类别"), 110, W), (tr("料号"), 100, W), ("SKEY", 60, W),
+                (tr("主径"), 44, E), (tr("副径"), 44, E),
+                (tr("端面"), 40, CENTER), (tr("占距"), 44, E),
+                (tr("弯径"), 44, E), (tr("支距M"), 44, E),
+                (tr("落差"), 40, E), (tr("规格"), 80, W), (tr("描述"), 320, W))):
             tree.heading(cid, text=text)
             tree.column(cid, width=w, anchor=anchor, stretch=False)
         vsb = ttkb.Scrollbar(body, orient=VERTICAL, command=tree.yview)
@@ -4238,8 +4239,11 @@ class PcfApp:
                 tree.insert("", END, iid=str(i), values=(
                     mi.category, mi.item_code, mi.skey,
                     f"{mi.bore:g}" if mi.bore else "",
+                    f"{mi.bore2:g}" if mi.bore2 else "",
                     mi.connection, f"{mi.thickness:g}" if mi.thickness else "",
                     f"{mi.bend_radius:g}" if mi.bend_radius else "",
+                    f"{mi.m_len:g}" if mi.m_len else "",
+                    f"{mi.ecc_drop:g}" if mi.ecc_drop else "",
                     mi.piping_spec, mi.description))
 
         def sel_item():
@@ -4269,8 +4273,20 @@ class PcfApp:
             self.status_var.set(tr("材料库：") + msg)
 
         def edit_dialog(item):
-            from pcf.editor import CATEGORIES, DEFAULT_SKEYS, MaterialItem, \
-                default_thickness
+            from pcf.editor import (CATEGORIES, CATEGORY_FIELDS,
+                                    DEFAULT_SKEYS, MaterialItem,
+                                    default_thickness)
+            FIELD_LABELS = {
+                "bore": tr("主口径 DN(mm)"),
+                "bore2": tr("副口径 DN(mm)"),
+                "thickness": tr("占距(mm)"),
+                "bend_radius": tr("弯径(mm,0=1.5×NPS)"),
+                "c_len": tr("三通C距(mm,0=1×NPS)"),
+                "m_len": tr("支管距M(mm,0=1×NPS支)"),
+                "ecc_drop": tr("偏心落差(mm)"),
+                "flat_dir": tr("平直方向(DOWN/UP)"),
+                "weight": tr("重量(kg)"),
+            }
             w = ttkb.Toplevel(dlg)
             w.title(tr("编辑材料") if item else tr("新增材料"))
             w.transient(dlg)
@@ -4281,13 +4297,13 @@ class PcfApp:
                  for k in ("item_code", "description", "skey", "connection",
                            "piping_spec")}
             cat_var = tk.StringVar(value=base.category)
-            bore_v = tk.StringVar(value=f"{base.bore:g}" if base.bore else "")
-            thk_v = tk.StringVar(value=f"{base.thickness:g}" if base.thickness
-                                 else "")
-            rad_v = tk.StringVar(value=f"{base.bend_radius:g}"
-                                 if base.bend_radius else "")
-            wgt_v = tk.StringVar(value=f"{base.weight:g}" if base.weight
-                                 else "")
+            size_vars: dict[str, tk.StringVar] = {}
+            for f in ("bore", "bore2", "thickness", "bend_radius", "c_len",
+                      "m_len", "ecc_drop", "flat_dir", "weight"):
+                val = getattr(base, f, "")
+                size_vars[f] = tk.StringVar(
+                    value=(f"{val:g}" if isinstance(val, (int, float))
+                           and val else str(val or "")))
             grid = ttkb.Frame(w)
             grid.pack(fill=BOTH, expand=True, padx=14, pady=(12, 4))
 
@@ -4303,23 +4319,39 @@ class PcfApp:
             row(2, tr("描述"), ttkb.Entry(grid, textvariable=v["description"],
                                           width=46))
             row(3, "SKEY", ttkb.Entry(grid, textvariable=v["skey"], width=16))
-            row(4, tr("口径 DN(mm)"), ttkb.Entry(grid, textvariable=bore_v,
-                                                 width=12))
-            row(5, tr("端面码"), ttkb.Entry(grid, textvariable=v["connection"],
+            row(4, tr("端面码"), ttkb.Entry(grid, textvariable=v["connection"],
                                             width=10))
-            row(6, tr("法兰面距(mm)"), ttkb.Entry(grid, textvariable=thk_v,
-                                                  width=12))
-            row(7, tr("弯头半径(mm,0=1.5×DN)"), ttkb.Entry(
-                grid, textvariable=rad_v, width=12))
-            row(8, tr("管规格"), ttkb.Entry(grid, textvariable=v["piping_spec"],
+            row(5, tr("管规格"), ttkb.Entry(grid, textvariable=v["piping_spec"],
                                             width=20))
-            row(9, tr("重量(kg)"), ttkb.Entry(grid, textvariable=wgt_v,
-                                              width=10))
+            # 尺寸字段区：按类别动态渲染（类别切换即刷新字段集）
+            fields_frame = ttkb.Labelframe(w, text=tr("尺寸（该类别专属）"),
+                                           padding=6)
+            fields_frame.pack(fill=X, padx=14, pady=(2, 4))
+
+            def rebuild_size_fields(*_a):
+                for child in fields_frame.grid_slaves():
+                    child.destroy()
+                cat = cat_var.get()
+                fields = ("bore",) + CATEGORY_FIELDS.get(cat, ("weight",))
+                if cat.startswith("REDUCER"):
+                    fields += ("flat_dir",)
+                for i, f in enumerate(fields):
+                    ttkb.Label(fields_frame,
+                               text=FIELD_LABELS.get(f, f)).grid(
+                        row=i, column=0, sticky=W, pady=2, padx=(0, 8))
+                    ent = ttkb.Entry(fields_frame,
+                                     textvariable=size_vars[f], width=14)
+                    if f in ("bend_radius", "c_len", "m_len", "ecc_drop"):
+                        pass   # 留空=兜底公式，不预填估计值
+                    ent.grid(row=i, column=1, sticky=EW, pady=2)
+                fields_frame.columnconfigure(1, weight=1)
+            cat_var.trace_add("write", rebuild_size_fields)
+            rebuild_size_fields()
             grid.columnconfigure(1, weight=1)
 
             def on_ok():
                 try:
-                    bore = float(bore_v.get() or 0)
+                    bore = float(size_vars["bore"].get() or 0)
                     if bore <= 0:
                         raise ValueError
                 except ValueError:
@@ -4327,9 +4359,9 @@ class PcfApp:
                                            tr("口径必须是大于 0 的数字"),
                                            parent=w)
                     return
-                def num(sv, default=0.0):
+                def num(f, default=0.0):
                     try:
-                        return float(sv.get() or default)
+                        return float(size_vars[f].get() or default)
                     except ValueError:
                         return default
                 cat = cat_var.get()
@@ -4339,11 +4371,18 @@ class PcfApp:
                     description=v["description"].get().strip(),
                     skey=v["skey"].get().strip() or DEFAULT_SKEYS.get(cat, ""),
                     bore=bore,
+                    bore2=num("bore2"),
                     connection=v["connection"].get().strip().upper(),
                     piping_spec=v["piping_spec"].get().strip(),
-                    thickness=num(thk_v) or default_thickness(cat, bore),
-                    bend_radius=num(rad_v),
-                    weight=num(wgt_v),
+                    thickness=(num("thickness")
+                               or default_thickness(cat, bore)),
+                    bend_radius=num("bend_radius"),
+                    c_len=num("c_len"),
+                    m_len=num("m_len"),
+                    ecc_drop=num("ecc_drop"),
+                    flat_dir=size_vars["flat_dir"].get().strip().upper(),
+                    weight=num("weight"),
+                    type_id=base.type_id,
                 )
                 lib.add(mi)
                 refresh()
@@ -4375,6 +4414,17 @@ class PcfApp:
                 lib.remove(mi)
                 refresh()
 
+        def remove_type():
+            mi = sel_item()
+            if mi is None:
+                return
+            if messagebox.askyesno(
+                    tr("材料库"),
+                    tr("删除整个型号 {c} {code}（含全部管径行与等级关联）？")
+                    .format(c=mi.category, code=mi.item_code), parent=dlg):
+                lib.delete_type(mi)
+                refresh()
+
         btns = ttkb.Frame(dlg)
         btns.pack(fill=X, padx=10, pady=8)
         ttkb.Button(btns, text=tr("从 PCF 导入..."),
@@ -4383,8 +4433,11 @@ class PcfApp:
                     command=lambda: edit_dialog(None)).pack(side=LEFT, padx=2)
         ttkb.Button(btns, text=tr("编辑..."),
                     command=edit_sel).pack(side=LEFT, padx=2)
-        ttkb.Button(btns, text=tr("删除"),
+        ttkb.Button(btns, text=tr("删除管径行"),
                     command=remove_sel,
+                    bootstyle=(DANGER, OUTLINE)).pack(side=LEFT, padx=2)
+        ttkb.Button(btns, text=tr("删除型号"),
+                    command=remove_type,
                     bootstyle=(DANGER, OUTLINE)).pack(side=LEFT, padx=2)
         ttkb.Button(btns, text=tr("关闭"), command=dlg.destroy,
                     bootstyle=(SECONDARY, OUTLINE)).pack(side=RIGHT, padx=2)
@@ -4513,7 +4566,7 @@ class PcfApp:
         from pcf.editor import (ALL_SPEC, ChainError, ChainItem, ChainModel,
                                 MaterialLibrary, build_chain,
                                 elbow_radius, open_ends, ortho_examples,
-                                vec_label)
+                                tee_c, tee_m, vec_label)
         from pcf.writer import build_document, save_chain
         from pcf import RenderOptions, render_scene
 
@@ -4676,9 +4729,14 @@ class PcfApp:
         turn_var = tk.StringVar(value="90")
         turn_entry = ttkb.Entry(placef, textvariable=turn_var, width=10)
         turn_entry.grid(row=2, column=1, sticky=W, pady=(4, 0))
+        ttkb.Label(placef, text=tr("支管转角(°)")).grid(row=3, column=0,
+                                                       sticky=W, pady=(4, 0))
+        branch_var = tk.StringVar(value="0")
+        branch_entry = ttkb.Entry(placef, textvariable=branch_var, width=10)
+        branch_entry.grid(row=3, column=1, sticky=W, pady=(4, 0))
         dir_hint_var = tk.StringVar()
         ttkb.Label(placef, textvariable=dir_hint_var,
-                   bootstyle=INFO).grid(row=3, column=0, columnspan=3,
+                   bootstyle=INFO).grid(row=4, column=0, columnspan=3,
                                         sticky=W, pady=(4, 0))
         placef.columnconfigure(1, weight=1)
         ends_cache: list = []
@@ -4727,10 +4785,13 @@ class PcfApp:
             e, mi = sel_end(), sel_part()
             if e is None or mi is None:
                 turn_entry.config(state=DISABLED)
+                branch_entry.config(state=DISABLED)
                 dir_hint_var.set("")
                 return
-            if mi.category == "ELBOW":
+            cat = mi.category
+            if cat == "ELBOW":
                 turn_entry.config(state=NORMAL)
+                branch_entry.config(state=DISABLED)
                 if not turn_var.get().strip():
                     turn_var.set("90")
                 ex = "  ".join(f"{deg}°={lab}" for deg, lab
@@ -4739,8 +4800,22 @@ class PcfApp:
                     tr("弯头 R={r:g}mm（材料库）；出腿=绕进方向轴旋转，"
                        "右手定则").format(r=elbow_radius(mi))
                     + (tr("｜") + ex if ex else ""))
+            elif cat in ("TEE", "OLET"):
+                turn_entry.config(state=DISABLED)
+                branch_entry.config(state=NORMAL)
+                if not branch_var.get().strip():
+                    branch_var.set("0")
+                ex = "  ".join(f"{deg}°={lab}" for deg, lab
+                               in ortho_examples(e.vec))
+                tip = tr("三通支管=绕主管轴旋转") if cat == "TEE" else \
+                    tr("支管台支管=绕管轴旋转（零占距贴端点）")
+                m = tee_m(mi)
+                dir_hint_var.set(
+                    tr("支距 M={m:g}mm；") .format(m=m) + tip
+                    + (tr("｜") + ex if ex else ""))
             else:
                 turn_entry.config(state=DISABLED)
+                branch_entry.config(state=DISABLED)
                 dir_hint_var.set(
                     tr("方向 {d}（顺延放置端点）").format(d=vec_label(e.vec)))
 
@@ -4761,6 +4836,7 @@ class PcfApp:
                                     tr("请选择放置端点"), parent=dlg)
                 return
             angle = 90.0
+            branch_angle = 90.0
             length = 0.0
             if mi.category == "ELBOW":
                 try:
@@ -4770,6 +4846,16 @@ class PcfApp:
                 if not (-360.0 <= angle <= 360.0):
                     messagebox.showinfo(tr("管线建模"),
                                         tr("弯头转角必须是 -360~360 的度数"),
+                                        parent=dlg)
+                    return
+            elif mi.category in ("TEE", "OLET"):
+                try:
+                    branch_angle = float(branch_var.get())
+                except ValueError:
+                    branch_angle = float("nan")
+                if not (-360.0 <= branch_angle <= 360.0):
+                    messagebox.showinfo(tr("管线建模"),
+                                        tr("支管转角必须是 -360~360 的度数"),
                                         parent=dlg)
                     return
             elif mi.category == "PIPE":
@@ -4783,7 +4869,9 @@ class PcfApp:
                                         parent=dlg)
                     return
             st["items"].append(ChainItem(mi, length=length, angle=angle,
-                                         parent=e.owner))
+                                         branch_angle=branch_angle,
+                                         parent=e.owner,
+                                         on_branch=e.kind == "branch"))
             refresh()
 
         # --- 已放置列表 + 操作 ---
@@ -4808,8 +4896,17 @@ class PcfApp:
                 elif mi.category == "ELBOW":
                     param = tr("R={r:g}  {a:g}°").format(
                         r=elbow_radius(mi), a=p.turn_angle)
+                elif mi.category == "TEE":
+                    param = tr("C={c:g} M={m:g} 支{a:g}°").format(
+                        c=tee_c(mi), m=tee_m(mi), a=p.item.branch_angle)
+                elif mi.category == "OLET":
+                    param = tr("M={m:g} 支{a:g}°").format(
+                        m=tee_m(mi), a=p.item.branch_angle)
+                elif mi.category.startswith("REDUCER"):
+                    param = tr("DN{a:g}×DN{b:g} 长{l:g}").format(
+                        a=mi.bore, b=mi.bore2, l=mi.thickness)
                 else:
-                    param = tr("面距 {t:g}").format(t=mi.thickness)
+                    param = tr("占距 {t:g}").format(t=mi.thickness)
                 tree.insert("", END, iid=str(i), values=(
                     i + 1, mi.category, mi.item_code, param,
                     vec_label(p.out_vec),
@@ -4825,9 +4922,10 @@ class PcfApp:
             i = int(sel[0])
             it = st["items"][i]
             cat = it.material.category
-            if cat == "FLANGE":
+            if cat in ("FLANGE", "FLANGE-BLIND", "VALVE", "GASKET",
+                       "REDUCER-CONCENTRIC", "REDUCER-ECCENTRIC"):
                 messagebox.showinfo(tr("管线建模"),
-                                    tr("法兰参数在材料库维护；替换请删除后"
+                                    tr("该类别参数在材料库维护；替换请删除后"
                                        "重放"), parent=dlg)
                 return
             if cat == "PIPE":
@@ -4840,8 +4938,9 @@ class PcfApp:
                                         tr("输入新长度后点替换"), parent=dlg)
                     return
                 st["items"][i] = ChainItem(it.material, length=ln,
-                                           parent=it.parent)
-            else:  # ELBOW
+                                           parent=it.parent,
+                                           on_branch=it.on_branch)
+            elif cat == "ELBOW":
                 try:
                     ang = float(turn_var.get())
                 except ValueError:
@@ -4852,7 +4951,21 @@ class PcfApp:
                                         parent=dlg)
                     return
                 st["items"][i] = ChainItem(it.material, angle=ang,
-                                           parent=it.parent)
+                                           parent=it.parent,
+                                           on_branch=it.on_branch)
+            else:  # TEE / OLET
+                try:
+                    ang = float(branch_var.get())
+                except ValueError:
+                    ang = float("nan")
+                if not (-360.0 <= ang <= 360.0):
+                    messagebox.showinfo(tr("管线建模"),
+                                        tr("输入新支管转角（-360~360 度数）后"
+                                           "点替换"), parent=dlg)
+                    return
+                st["items"][i] = ChainItem(it.material, branch_angle=ang,
+                                           parent=it.parent,
+                                           on_branch=it.on_branch)
             refresh()
 
         def drop_tail():

@@ -5,9 +5,13 @@
 
 - 头段次序：ISOGEN-FILES → UNITS 五件套（BORE/CO-ORDS/BOLT-LENGTH/BOLT-DIA/
   WEIGHT 全 MM/KGS）→ PIPELINE-REFERENCE → 缩进管线属性
-- END-POINT 行：坐标 3 位小数 + bore + 尾连接码（无码留空，样本风格多空格）
-- 弯头双 END-POINT + CENTRE-POINT（角点）；法兰双 END-POINT（面距为厚度）
-- 焊点/UCI/编号/BOM 一概不预写：现有管线由渲染端自动派生（「编号不落库」定稿）
+- 组件结构对齐语料（2105-* 实测）：
+  PIPE 双 EP+CUT-PIECE-LENGTH；ELBOW 双 EP+CENTRE-POINT；FLANGE/VALVE/
+  GASKET/FLANGE-BLIND/CAP 双 EP（VALVE 加 CENTRE-POINT 中点）；REDUCER
+  双 EP 两端异径 bore（偏心加 FLAT-DIRECTION，落差已含在 P2 坐标）；
+  TEE 双 EP+CENTRE-POINT+BRANCH1-POINT；OLET 无 EP，CENTRE-POINT
+  （宿主径）+BRANCH1-POINT（支径）
+- 焊点/UCI/编号/BOM 一概不预写：现有管线由渲染端自动派生（「编号不落库」）
 """
 
 from __future__ import annotations
@@ -35,10 +39,19 @@ def _end_point_line(p, bore, conn: str = "") -> str:
             f"{_fmt_coord(p[1])}    {_fmt_coord(p[2])}{tail}")
 
 
-def _centre_point_line(p) -> str:
-    """角点行不带 bore（样本：尾随空格占位）。"""
+def _centre_point_line(p, bore=None) -> str:
+    """中心点行：OLET 带宿主 bore，其余不带（样本：尾随空格占位）。"""
+    tail = f"     {_fmt_bore(bore)}" if bore is not None else "        "
     return (f"{_INDENT}CENTRE-POINT    {_fmt_coord(p[0])}    "
-            f"{_fmt_coord(p[1])}    {_fmt_coord(p[2])}        ")
+            f"{_fmt_coord(p[1])}    {_fmt_coord(p[2])}{tail}")
+
+
+def _branch1_point_line(p, bore, conn: str = "") -> str:
+    tail = f"     {_fmt_bore(bore)}    "
+    if conn:
+        tail += conn
+    return (f"{_INDENT}BRANCH1-POINT    {_fmt_coord(p[0])}    "
+            f"{_fmt_coord(p[1])}    {_fmt_coord(p[2])}{tail}")
 
 
 def _attr(key: str, value: str) -> AttrLine:
@@ -67,14 +80,37 @@ def build_document(chain: ChainModel, reference: str,
 
     for idx, pi in enumerate(placed, 1):
         mi = pi.item.material
-        comp = Component(type=mi.category)
+        cat = mi.category
+        comp = Component(type=cat)
         comp.attributes.append(_attr("COMPONENT-IDENTIFIER", str(idx)))
-        comp.attributes.append(
-            AttrLine(_end_point_line(pi.p1, mi.bore, mi.connection)))
-        comp.attributes.append(
-            AttrLine(_end_point_line(pi.p2, mi.bore, mi.connection)))
-        if pi.centre is not None:
-            comp.attributes.append(AttrLine(_centre_point_line(pi.centre)))
+        if cat == "OLET":
+            # 语料：OLET 无 END-POINT，CENTRE-POINT 带宿主径 + BRANCH1
+            comp.attributes.append(AttrLine(
+                _centre_point_line(pi.centre, bore=mi.bore)))
+            comp.attributes.append(AttrLine(_branch1_point_line(
+                pi.branch_point, mi.bore2 or mi.bore, mi.connection)))
+        else:
+            # 两端 bore：变径小端用 bore2，其余同径
+            b1 = mi.bore
+            b2 = mi.bore2 if cat.startswith("REDUCER") and mi.bore2 \
+                else mi.bore
+            comp.attributes.append(
+                AttrLine(_end_point_line(pi.p1, b1, mi.connection)))
+            comp.attributes.append(
+                AttrLine(_end_point_line(pi.p2, b2, mi.connection)))
+            if cat == "ELBOW" and pi.centre is not None:
+                comp.attributes.append(AttrLine(_centre_point_line(pi.centre)))
+            if cat == "VALVE":
+                mid = tuple((a + b) / 2 for a, b in zip(pi.p1, pi.p2))
+                comp.attributes.append(AttrLine(_centre_point_line(mid)))
+            if cat == "TEE" and pi.centre is not None:
+                comp.attributes.append(AttrLine(_centre_point_line(pi.centre)))
+                comp.attributes.append(AttrLine(_branch1_point_line(
+                    pi.branch_point, mi.bore2 or mi.bore, mi.connection)))
+            if cat == "REDUCER-ECCENTRIC":
+                flat = (mi.flat_dir or "DOWN").upper()
+                if flat in ("DOWN", "UP"):
+                    comp.attributes.append(_attr("FLAT-DIRECTION", flat))
         if mi.skey:
             comp.attributes.append(_attr("SKEY", mi.skey))
         if mi.item_code:
@@ -84,7 +120,9 @@ def build_document(chain: ChainModel, reference: str,
         if piping_spec:
             comp.attributes.append(_attr("PIPPING-SPEC", piping_spec))
         comp.attributes.append(AttrLine(f"{_INDENT}FABRICATION-ITEM"))
-        if mi.category == "PIPE":
+        if mi.weight:
+            comp.attributes.append(_attr("WEIGHT", f"{mi.weight:g}"))
+        if cat == "PIPE":
             comp.attributes.append(
                 _attr("CUT-PIECE-LENGTH", f"{pi.item.length:.2f}"))
         pl.components.append(comp)
