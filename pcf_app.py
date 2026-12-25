@@ -4512,7 +4512,8 @@ class PcfApp:
         生成 PCF 前连通校验+写盘闭环对拍"""
         from pcf.editor import (ALL_SPEC, ChainError, ChainItem, ChainModel,
                                 DIRS, MaterialLibrary, build_chain,
-                                elbow_radius, legal_turns, open_ends)
+                                elbow_radius, open_ends, ortho_examples,
+                                vec_label)
         from pcf.writer import build_document, save_chain
         from pcf import RenderOptions, render_scene
 
@@ -4659,12 +4660,11 @@ class PcfApp:
         len_var = tk.StringVar(value="500")
         ttkb.Entry(placef, textvariable=len_var, width=10).grid(
             row=1, column=1, sticky=W, pady=(4, 0))
-        ttkb.Label(placef, text=tr("弯头转向")).grid(row=2, column=0,
-                                                     sticky=W, pady=(4, 0))
-        turn_var = tk.StringVar()
-        turn_combo = ttkb.Combobox(placef, textvariable=turn_var,
-                                   state="readonly", width=10)
-        turn_combo.grid(row=2, column=1, sticky=W, pady=(4, 0))
+        ttkb.Label(placef, text=tr("弯头转角(°)")).grid(row=2, column=0,
+                                                       sticky=W, pady=(4, 0))
+        turn_var = tk.StringVar(value="90")
+        turn_entry = ttkb.Entry(placef, textvariable=turn_var, width=10)
+        turn_entry.grid(row=2, column=1, sticky=W, pady=(4, 0))
         dir_hint_var = tk.StringVar()
         ttkb.Label(placef, textvariable=dir_hint_var,
                    bootstyle=INFO).grid(row=3, column=0, columnspan=3,
@@ -4702,24 +4702,23 @@ class PcfApp:
         def refresh_turn():
             e, mi = sel_end(), sel_part()
             if e is None or mi is None:
-                turn_combo.config(values=[], state=DISABLED)
+                turn_entry.config(state=DISABLED)
                 dir_hint_var.set("")
                 return
             if mi.category == "ELBOW":
-                turns = legal_turns(e.dir)
-                labels = [DIR_LABELS[t] for t in turns]
-                turn_combo.config(values=labels, state="readonly")
-                if turn_var.get() not in labels:
-                    turn_var.set(labels[0] if labels else "")
+                turn_entry.config(state=NORMAL)
+                if not turn_var.get().strip():
+                    turn_var.set("90")
+                ex = "  ".join(f"{deg}°={lab}" for deg, lab
+                               in ortho_examples(e.vec))
                 dir_hint_var.set(
-                    tr("弯头 R={r:g}mm（材料库），进方向 {d}，选出腿方向")
-                    .format(r=elbow_radius(mi), d=DIR_LABELS.get(e.dir,
-                                                                e.dir)))
+                    tr("弯头 R={r:g}mm（材料库）；出腿=绕进方向轴旋转，"
+                       "右手定则").format(r=elbow_radius(mi))
+                    + (tr("｜") + ex if ex else ""))
             else:
-                turn_combo.config(values=[], state=DISABLED)
+                turn_entry.config(state=DISABLED)
                 dir_hint_var.set(
-                    tr("方向 {d}（顺延放置端点）").format(
-                        d=DIR_LABELS.get(e.dir, e.dir)))
+                    tr("方向 {d}（顺延放置端点）").format(d=vec_label(e.vec)))
 
         def place_part():
             mi = sel_part()
@@ -4737,13 +4736,17 @@ class PcfApp:
                 messagebox.showinfo(tr("管线建模"),
                                     tr("请选择放置端点"), parent=dlg)
                 return
-            turn = ""
+            angle = 90.0
             length = 0.0
             if mi.category == "ELBOW":
-                turn = DIR_KEY.get(turn_var.get(), "")
-                if not turn:
+                try:
+                    angle = float(turn_var.get())
+                except ValueError:
+                    angle = float("nan")
+                if not (-360.0 <= angle <= 360.0):
                     messagebox.showinfo(tr("管线建模"),
-                                        tr("请选择弯头转向"), parent=dlg)
+                                        tr("弯头转角必须是 -360~360 的度数"),
+                                        parent=dlg)
                     return
             elif mi.category == "PIPE":
                 try:
@@ -4755,7 +4758,7 @@ class PcfApp:
                                         tr("直管长度必须是大于 0 的数字"),
                                         parent=dlg)
                     return
-            st["items"].append(ChainItem(mi, length=length, turn=turn,
+            st["items"].append(ChainItem(mi, length=length, angle=angle,
                                          parent=e.owner))
             refresh()
 
@@ -4766,7 +4769,7 @@ class PcfApp:
         for cid, (text, w, anchor) in zip(
                 ("no", "cat", "code", "param", "out", "from"),
                 ((tr("#"), 34, E), (tr("类别"), 62, W), (tr("料号"), 104, W),
-                 (tr("参数"), 120, W), (tr("末端方向"), 66, CENTER),
+                 (tr("参数"), 110, W), (tr("末端方向"), 128, W),
                  (tr("接自"), 50, E))):
             tree.heading(cid, text=text)
             tree.column(cid, width=w, anchor=anchor, stretch=False)
@@ -4779,13 +4782,13 @@ class PcfApp:
                 if mi.category == "PIPE":
                     param = tr("长 {l:g}").format(l=p.item.length)
                 elif mi.category == "ELBOW":
-                    param = tr("R={r:g} →{t}").format(
-                        r=elbow_radius(mi), t=p.out_dir)
+                    param = tr("R={r:g}  {a:g}°").format(
+                        r=elbow_radius(mi), a=p.turn_angle)
                 else:
                     param = tr("面距 {t:g}").format(t=mi.thickness)
                 tree.insert("", END, iid=str(i), values=(
                     i + 1, mi.category, mi.item_code, param,
-                    DIR_LABELS.get(p.out_dir, p.out_dir),
+                    vec_label(p.out_vec),
                     p.item.parent + 1 if p.item.parent >= 0
                     else tr("起点")))
 
@@ -4815,12 +4818,16 @@ class PcfApp:
                 st["items"][i] = ChainItem(it.material, length=ln,
                                            parent=it.parent)
             else:  # ELBOW
-                turn = DIR_KEY.get(turn_var.get(), "")
-                if not turn:
+                try:
+                    ang = float(turn_var.get())
+                except ValueError:
+                    ang = float("nan")
+                if not (-360.0 <= ang <= 360.0):
                     messagebox.showinfo(tr("管线建模"),
-                                        tr("选择新转向后点替换"), parent=dlg)
+                                        tr("输入新转角（-360~360 度数）后点替换"),
+                                        parent=dlg)
                     return
-                st["items"][i] = ChainItem(it.material, turn=turn,
+                st["items"][i] = ChainItem(it.material, angle=ang,
                                            parent=it.parent)
             refresh()
 

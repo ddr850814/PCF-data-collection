@@ -4,6 +4,8 @@
 - 3D 管段模型为唯一事实源，世界坐标 int mm 量化；画布只是投影视图
 - 放置交互：管件（弯头/法兰）选放置端点+输入方向，直管再输长度；元件的
   固定尺寸（法兰面距、弯头半径）在材料库里维护，放置时不重复输入
+- 弯头方向 = 填角度绕进方向管轴旋转（右手定则）：0° 基准 = 出腿朝上
+  （水平进管）或朝东（竖直进管），任意角度合法——任意平面内的弯都可表达
 - 等级管理：新建等级（管道等级）并从材料库选零件加入；放置时先选等级、
   再选管径，列出符合条件的零件；图面表现由零件 SKEY 驱动（渲染端符号库）
 - 不允许管道中断：新件必须接在已有开放端点上（支持分支生长）；链式=全部
@@ -20,7 +22,7 @@ import os
 import sqlite3
 from dataclasses import dataclass, field
 
-# 世界轴向（PCF 惯例：x 东、y 北、z 上），单位 mm
+# 世界轴向（PCF 惯例：x 东、y 北、z 上），单位 mm；首段方向仍从六轴选
 DIRS: dict[str, tuple[int, int, int]] = {
     "+X": (1, 0, 0), "-X": (-1, 0, 0),
     "+Y": (0, 1, 0), "-Y": (0, -1, 0),
@@ -296,8 +298,22 @@ class ChainItem:
 
     material: MaterialItem
     length: float = 0.0         # PIPE：直管长度 mm（弯头腿长为固定尺寸）
-    turn: str = ""              # ELBOW：出方向名（须 ⊥ 进方向）
+    angle: float = 90.0         # ELBOW：出腿绕进方向轴的旋转角（度，右手
+                                # 定则；0° 基准=出腿朝上，竖直进管 0°=朝东）
     parent: int = -1            # 接驳父件序号（-1=前一件；首件=起点）
+
+
+@dataclass
+class PlacedItem:
+    """build_chain 的落位结果：量化后的世界坐标与方向状态（向量）。"""
+
+    item: ChainItem
+    p1: tuple[int, int, int]                     # 接入端
+    p2: tuple[int, int, int]                     # 甩出端
+    centre: tuple[int, int, int] | None = None   # ELBOW 角点（两腿轴线交点）
+    in_vec: tuple = ()                           # 进方向单位向量
+    out_vec: tuple = ()                          # 甩出方向单位向量
+    turn_angle: float = 0.0                      # ELBOW 记录的旋转角
 
 
 @dataclass
@@ -310,23 +326,11 @@ class ChainModel:
 
 
 @dataclass
-class PlacedItem:
-    """build_chain 的落位结果：量化后的世界坐标与方向状态。"""
-
-    item: ChainItem
-    p1: tuple[int, int, int]                     # 接入端
-    p2: tuple[int, int, int]                     # 甩出端
-    centre: tuple[int, int, int] | None = None   # ELBOW 角点（两腿轴线交点）
-    in_dir: str = ""                             # 进方向名
-    out_dir: str = ""                            # 甩出方向名（弯头=转向）
-
-
-@dataclass
 class OpenEnd:
     """开放端点：可放置位置（放置下拉框的一项）。"""
 
     pos: tuple[int, int, int]
-    dir: str            # 该端点向外生长的方向名
+    vec: tuple          # 该端点向外生长的方向单位向量
     owner: int          # 所属 PlacedItem 序号（-1=管线起点）
     label: str = ""     # 显示文本（GUI 组装）
 
@@ -335,13 +339,46 @@ class ChainError(ValueError):
     """放置/重建校验失败，GUI 直接显示消息。"""
 
 
-def dir_name(v: tuple[float, float, float]) -> str:
-    """方向向量 → "+X" 等名称（未匹配返回空串）。"""
+def _norm(v: tuple[float, float, float]) -> tuple[float, float, float]:
+    n = math.sqrt(sum(a * a for a in v))
+    return (v[0] / n, v[1] / n, v[2] / n) if n else (0.0, 0.0, 0.0)
+
+
+def _cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0])
+
+
+def basis_for(v: tuple[float, float, float]) -> tuple[float, float, float]:
+    """绕管轴旋转角的 0° 基准出腿方向。
+
+    水平进管（含任意水平斜向）0°=朝上（+Z 在垂直面内投影）；
+    竖直进管 0°=朝东（+X）。"""
+    if abs(v[2]) > 0.999:
+        return (1.0, 0.0, 0.0)
+    d = v[2]
+    return _norm((-d * v[0], -d * v[1], 1.0 - d * v[2]))
+
+
+def rotate_about(v: tuple[float, float, float],
+                 base: tuple[float, float, float],
+                 deg: float) -> tuple[float, float, float]:
+    """把基准方向 base 绕轴 v（单位向量）右手旋转 deg 度。"""
+    t = math.radians(deg)
+    k = _cross(v, base)
+    c, s = math.cos(t), math.sin(t)
+    return _norm(tuple(b * c + kk * s for b, kk in zip(base, k)))
+
+
+def vec_label(v: tuple[float, float, float]) -> str:
+    """方向向量 → 人类可读标签（近齐轴给轴向名，否则给角度文本）。"""
     for name, dv in DIRS.items():
-        if tuple(dv) == (int(round(v[0])), int(round(v[1])),
-                         int(round(v[2]))):
-            return name
-    return ""
+        if all(abs(a - b) < 1e-6 for a, b in zip(v, dv)):
+            zh = {"+X": "东", "-X": "西", "+Y": "北", "-Y": "南",
+                  "+Z": "上", "-Z": "下"}[name]
+            return f"{name} {zh}"
+    return f"({v[0]:.2f}, {v[1]:.2f}, {v[2]:.2f})"
 
 
 def _q(v: tuple[float, float, float]) -> tuple[int, int, int]:
@@ -349,33 +386,36 @@ def _q(v: tuple[float, float, float]) -> tuple[int, int, int]:
     return (int(round(v[0])), int(round(v[1])), int(round(v[2])))
 
 
-def legal_turns(in_dir: str) -> list[str]:
-    """弯头合法转向集：与进方向垂直的 4 个轴向（直通/回头不合法）。"""
-    base = DIRS.get(in_dir)
-    if base is None:
-        return list(DIRS)
-    return [name for name, dv in DIRS.items()
-            if sum(a * b for a, b in zip(base, dv)) == 0]
-
-
 def elbow_radius(mi) -> float:
     """弯头腿长：材料库 bend_radius 优先，未录则按 1.5×bore 长半径。"""
     return mi.bend_radius if mi.bend_radius > 0 else ELBOW_RATIO * mi.bore
+
+
+def ortho_examples(vec: tuple) -> list[tuple[float, str]]:
+    """GUI 提示用：进方向向量下 0/90/180/270° 对应的出腿方向标签。"""
+    if not vec or not any(vec):
+        return []
+    v = _norm(tuple(float(a) for a in vec))
+    base = basis_for(v)
+    return [(deg, vec_label(rotate_about(v, base, deg)))
+            for deg in (0, 90, 180, 270)]
 
 
 def build_chain(chain: ChainModel) -> list[PlacedItem]:
     """按放置序重建几何并逐件校验（保连通：每件必须接在开放端点上）。
 
     弯头几何（对齐 S3D 样本方言）：进腿端 P1，角点 C = P1 + 进方向×R，
-    出腿端 P2 = C + 转向×R，R = 库值或 1.5×bore；法兰顺延端点方向占
-    面距厚度；直管顺延端点方向占输入长度。同一端点被接两次即报错。
+    出腿端 P2 = C + 出方向×R，R = 库值或 1.5×bore；出方向 = 基准出腿
+    方向绕进方向轴旋转 angle 度（右手定则）；法兰顺延端点方向占面距
+    厚度；直管顺延端点方向占输入长度。同一端点被接两次即报错。
     """
     if not chain.items:
         raise ChainError("管线为空：请先放置元件")
-    d = DIRS.get(chain.start_dir)
-    if d is None:
+    d0 = DIRS.get(chain.start_dir)
+    if d0 is None:
         raise ChainError(f"非法首段方向：{chain.start_dir}")
     pos = (float(chain.start[0]), float(chain.start[1]), float(chain.start[2]))
+    d: tuple = d0                                   # 当前延伸方向（单位向量）
     placed: list[PlacedItem] = []
     used_ends: set[int] = set()     # 已被接驳的父件序号（p2 端关闭）
     for i, it in enumerate(chain.items):
@@ -393,15 +433,15 @@ def build_chain(chain: ChainModel) -> list[PlacedItem]:
                     f"#{it.parent + 1} 的末端已被占用：一个端点只能接一个元件"
                     "（支管分支需三通类元件，阶段2 开放）")
             parent = placed[it.parent]
-            base, d, owner = parent.p2, parent.out_dir, it.parent
+            base, d, owner = parent.p2, parent.out_vec, it.parent
         elif i == 0:
-            base, d, owner = chain.start, chain.start_dir, -1
+            base, owner = chain.start, -1
         else:
             if i - 1 in used_ends:
                 raise ChainError(
                     f"#{i} 的末端已被占用：一个端点只能接一个元件")
             parent = placed[i - 1]
-            base, d, owner = parent.p2, parent.out_dir, i - 1
+            base, d, owner = parent.p2, parent.out_vec, i - 1
         if cat == "FLANGE":
             if mi.thickness <= 0:
                 raise ChainError(
@@ -419,25 +459,20 @@ def build_chain(chain: ChainModel) -> list[PlacedItem]:
                     f"第 {i + 1} 件（{mi.item_code}）弯头口径无效：{mi.bore}")
             span = elbow_radius(mi)
         if cat == "ELBOW":
-            turn = DIRS.get(it.turn)
-            if turn is None:
-                raise ChainError(f"第 {i + 1} 件弯头未选转向")
-            dv = DIRS[d]
-            if sum(a * b for a, b in zip(dv, turn)) != 0:
-                raise ChainError(
-                    f"第 {i + 1} 件弯头转向 {it.turn} 与进方向 {d} 不垂直")
-            centre = (base[0] + dv[0] * span, base[1] + dv[1] * span,
-                      base[2] + dv[2] * span)
-            p2 = (centre[0] + turn[0] * span, centre[1] + turn[1] * span,
-                  centre[2] + turn[2] * span)
+            out = rotate_about(d, basis_for(d), it.angle)
+            centre = (base[0] + d[0] * span, base[1] + d[1] * span,
+                      base[2] + d[2] * span)
+            p2 = (centre[0] + out[0] * span, centre[1] + out[1] * span,
+                  centre[2] + out[2] * span)
             placed.append(PlacedItem(it, _q(base), _q(p2), centre=_q(centre),
-                                     in_dir=d, out_dir=it.turn))
+                                     in_vec=tuple(d), out_vec=out,
+                                     turn_angle=it.angle))
+            d = out
         else:
-            dv = DIRS[d]
-            p2 = (base[0] + dv[0] * span, base[1] + dv[1] * span,
-                  base[2] + dv[2] * span)
+            p2 = (base[0] + d[0] * span, base[1] + d[1] * span,
+                  base[2] + d[2] * span)
             placed.append(PlacedItem(it, _q(base), _q(p2),
-                                     in_dir=d, out_dir=d))
+                                     in_vec=tuple(d), out_vec=tuple(d)))
         used_ends.add(owner)
     return placed
 
@@ -452,11 +487,11 @@ def open_ends(chain: ChainModel, placed: list[PlacedItem]) -> list[OpenEnd]:
              for i, it in enumerate(chain.items)}
     out: list[OpenEnd] = []
     if -1 not in taken:
-        out.append(OpenEnd(pos=chain.start, dir=chain.start_dir, owner=-1,
-                           label="管线起点"))
+        out.append(OpenEnd(pos=chain.start, vec=DIRS[chain.start_dir],
+                           owner=-1, label="管线起点"))
     for i, p in enumerate(placed or []):
         if i in taken:
             continue
-        out.append(OpenEnd(pos=p.p2, dir=p.out_dir, owner=i,
+        out.append(OpenEnd(pos=p.p2, vec=p.out_vec, owner=i,
                            label=f"#{i + 1} {p.item.material.item_code} 末端"))
     return out

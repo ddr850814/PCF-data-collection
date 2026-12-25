@@ -30,9 +30,10 @@ from .editor import (
     build_chain,
     default_thickness,
     elbow_radius,
-    legal_turns,
     materials_db_path,
-    open_ends,
+    open_ends as chain_open_ends,
+    ortho_examples,
+    vec_label,
 )
 from .geometry import (
     ConnectivityGraph,
@@ -167,10 +168,11 @@ __all__ = [
     "format_nps", "infer_dimensions", "init_project", "is_archive",
     "is_metric_units", "is_sheet_pcf",
     "joint_from_skey",
-    "legal_turns", "load", "load_config", "load_sidecar", "log_to_wiki",
+    "load", "load_config", "load_sidecar", "log_to_wiki",
     "match_map_items", "materials_db_path", "merge_documents",
     "merge_with_sidecar",
-    "model_tolerance", "open_ends", "options_are_trivial",
+    "model_tolerance", "chain_open_ends", "options_are_trivial",
+    "ortho_examples",
     "parse_document", "parse_point",
     "recommend_option", "reconcile_welds", "render_pdf", "render_scene",
     "resolve_src_dir",
@@ -180,4 +182,5 @@ __all__ = [
     "stray_archive_problem",
     "survey_report", "survey_split_keys", "valve_subtype",
     "working_dir_for", "write_document", "write_sidecar",
+    "vec_label",
 ]
