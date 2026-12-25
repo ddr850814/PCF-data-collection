@@ -274,11 +274,11 @@ def _draw_frame_divider(canvas: _Canvas, page_w: float, page_h: float,
     pdf.line(x, border + 2.0, x, page_h - border - title_h - 2.0)
 
 
-_N_SHAFT_MM = 6.0        # 箭杆长
-_N_HEAD_MM = 2.0         # 实心三角箭头长（tip 往杆内回撤）
-_N_HEAD_HALF_MM = 0.75   # 实心三角底边半宽
-_N_TEXT_OFF_MM = 3.0     # N 基线锚点距尖端
-_N_FONT_PT = 8.0
+_N_SHAFT_MM = 10.0       # 箭杆长
+_N_HEAD_MM = 3.0         # 实心三角箭头长（tip 往杆内回撤）
+_N_HEAD_HALF_MM = 1.2    # 实心三角底边半宽
+_N_TEXT_OFF_MM = 4.5     # N 基线锚点距尖端
+_N_FONT_PT = 10.0
 
 
 def _draw_north_arrow(canvas: _Canvas, proj: Projector,
@@ -320,7 +320,7 @@ def _draw_north_arrow(canvas: _Canvas, proj: Projector,
     # 被杆覆盖出白缝、先画后杆横穿三角腹地，两种序都难看）。Tk 的
     # arrow=LAST 也是杆端即底边中心，视觉一致。
     shaft_end = (tip[0] - d[0] * _N_HEAD_MM, tip[1] - d[1] * _N_HEAD_MM)
-    canvas.line(at, shaft_end, width=0.4)
+    canvas.line(at, shaft_end, width=0.6)
     tri = [tip,
            (at[0] + corners[0][0], at[1] + corners[0][1]),
            (at[0] + corners[1][0], at[1] + corners[1][1])]
