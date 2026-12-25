@@ -54,6 +54,50 @@ def _north_n_metrics(root) -> tuple[int, int]:
         _N_METRIC_CACHE["N"] = (f.measure("N"), f.metrics("linespace"))
     return _N_METRIC_CACHE["N"]
 
+
+def _north_arrow_photo(root, north: float):
+    """预览北向标箭头（杆+实心三角）的 2× 超采样位图，按角缓存在 root 上。
+
+    Tk canvas 线条无抗锯齿（GDI 硬边）：10px 级的实心三角尖端被像素
+    网格截成 ~5px 平顶（1× 实测），Windows 显示缩放救不了（exe 是
+    DPI-unaware，只被位图拉伸）。改按 _SS 机制画 2× 再 LANCZOS 降采样
+    （同场景矢量层抗锯齿），尖端得到亚像素平滑。N 字母仍走 Tk 文字
+    （GDI 字体自带 ClearType，无需超采样）。视觉形状与 Tk arrow=LAST
+    同构：杆 28px/宽 2，三角尖端在杆端、底边回撤 8px、底半宽 3px。
+
+    返回 (photo, w2, h2)：photo 为 48×32 RGBA 图（透明底，杆中心起点
+    在图中心），调用方 create_image(cx - w2, cy - h2, anchor="nw")。
+    """
+    cache = getattr(root, "_north_arrow_imgs", None)
+    if cache is None:
+        cache = root._north_arrow_imgs = {}
+    key = round(north, 2)
+    hit = cache.get(key)
+    if hit is not None:
+        return hit
+    from PIL import Image, ImageDraw, ImageTk
+    ss = _SS
+    bw, bh = 48, 32
+    img = Image.new("RGBA", (bw * ss, bh * ss), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    col = (51, 51, 51, 255)                       # #333333
+    dx, dy = math.cos(north), math.sin(north)
+    perp = (-dy, dx)
+    ox, oy = bw / 2, bh / 2                       # 杆中心起点 = _north_arrow_pt
+    tip = (ox + dx * 22, oy + dy * 22)
+    draw.line([((ox - dx * 6) * ss, (oy - dy * 6) * ss),
+               (tip[0] * ss, tip[1] * ss)], fill=col, width=2 * ss)
+    draw.polygon([(tip[0] * ss, tip[1] * ss),
+                  (((tip[0] - dx * 8) + perp[0] * 3) * ss,
+                   ((tip[1] - dy * 8) + perp[1] * 3) * ss),
+                  (((tip[0] - dx * 8) - perp[0] * 3) * ss,
+                   ((tip[1] - dy * 8) - perp[1] * 3) * ss)], fill=col)
+    img = img.resize((bw, bh), Image.LANCZOS)
+    photo = ImageTk.PhotoImage(img, master=root)
+    out = (photo, bw / 2, bh / 2)
+    cache[key] = out
+    return out
+
 # 预览矢量层抗锯齿：有 Pillow 时走超采样位图（方案同管架册 dxf_canvas.py），
 # 缺 Pillow 自动回退 Tk 原生画法（边缘硬但功能不受影响）
 try:
@@ -1411,8 +1455,15 @@ class PcfApp:
             cx, cy = 12.0 - min(xs), 12.0 - min(ys)
             self._north_arrow_pt = (cx, cy)
             tipx, tipy = cx + dx * 22, cy + dy * 22
-            c.create_line(cx - dx * 6, cy - dy * 6, tipx, tipy,
-                          width=2, arrow=tk.LAST, fill="#333333")
+            if HAS_AA:
+                # 箭头走 2× 超采样位图：Tk canvas 线条无 AA，10px 级三角
+                # 尖端被像素网格截成平顶（系统显示缩放对 DPI-unaware 的
+                # exe 只做位图拉伸，救不了）；N 字母仍用 Tk 文字（ClearType）
+                photo, w2, h2 = _north_arrow_photo(self.root, north)
+                c.create_image(cx - w2, cy - h2, image=photo, anchor="nw")
+            else:
+                c.create_line(cx - dx * 6, cy - dy * 6, tipx, tipy,
+                              width=2, arrow=tk.LAST, fill="#333333")
             c.create_text(tipx + dx * 11, tipy + dy * 11, text="N",
                           font=_N_FONT, fill="#333333")
         if nts:
