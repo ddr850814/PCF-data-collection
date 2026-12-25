@@ -3047,13 +3047,9 @@ def _render_document(
     # 预览模式仍画北向标/注释/NTS 戳（图面内容），只跳过图框/BOM/切割表/标题栏
     # 等图纸家具。
     with canvas.tagged("furniture"):
-        # at 的 x 偏移须 ≥ 箭头+N 沿朝北方向的左向伸展（SE/SW 象限
-        # -7.79mm，8pt 的 N 再向右占 2.04）：偏移 8 时 N 左缘距绘图区
-        # 边线仅 0.21mm、视觉压线（图面设置预览整页回放时实锤）；取
-        # 12 留 4mm 呼吸。y 偏移 10 对朝上伸展（-5.54mm）与朝下象限
-        # （箭头+N 至 +15.5mm，notes 块 y=22 起）均安全。
-        _draw_north_arrow(canvas, projector,
-                          (draw_region[0] + 12, draw_region[1] + 10))
+        # _draw_north_arrow 内部按象限把整体包围盒平移贴角（四象限
+        # 统一距绘图区左/上边线 4mm），朝左不压线、朝右不悬空
+        _draw_north_arrow(canvas, projector, draw_region)
     # 合并总图管线图例：预览画在图例栏（无框，不进 furniture——GUI 回放
     # 只重画指北针/NTS，图例要作为普通图元随缩放走）；PDF 走下方带框面板
     if options.pipeline_colors and options.preview and bom_rect:
