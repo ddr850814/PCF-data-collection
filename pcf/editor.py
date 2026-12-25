@@ -259,6 +259,11 @@ class MaterialLibrary:
                 eps = c.end_points
                 if not eps:
                     continue
+                bore = float(eps[0].bore or 0)
+                if bore <= 0:
+                    # 缺径假料（DN0）：放置时口径校验必报错，入库只会
+                    # 制造难懂的坏条目，导入端直接跳过
+                    continue
                 try:
                     weight = float(c.get("WEIGHT") or 0)
                 except ValueError:
@@ -272,7 +277,7 @@ class MaterialLibrary:
                     item_code=code,
                     description=c.get("ITEM-DESCRIPTION") or "",
                     skey=c.get("SKEY") or "",
-                    bore=float(eps[0].bore or 0),
+                    bore=bore,
                     connection=eps[0].connection_type or "",
                     piping_spec=c.get("PIPPING-SPEC") or "",
                     thickness=(round(math.dist(eps[0].xyz, eps[1].xyz))

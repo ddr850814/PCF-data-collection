@@ -4603,6 +4603,12 @@ class PcfApp:
         matf.columnconfigure(1, weight=1)
 
         def members_now():
+            # 材料库弹窗是独立实例直接写 DB：每次选料实时重载，
+            # 「全部材料」视图与等级成员才不会陈旧
+            try:
+                lib.load()
+            except Exception:
+                pass
             s = spec_var.get()
             return list(lib.items) if s == ALL_SPEC else lib.spec_members(s)
 
@@ -4690,8 +4696,14 @@ class PcfApp:
             return None
 
         def refresh_ends():
-            ends_cache[:] = open_ends(make_chain(), st["placed"]) \
-                if st["placed"] is not None else []
+            # 起点非法（非数字）时 make_chain 抛 ChainError：这里必须容错——
+            # refresh() 的 try 已捕获过一次，二次调用不再受保护
+            try:
+                chain = make_chain()
+                ends_cache[:] = open_ends(chain, st["placed"]) \
+                    if st["placed"] is not None else []
+            except ChainError:
+                ends_cache[:] = []
             end_combo.config(values=[e.label for e in ends_cache])
             if ends_cache:
                 if end_var.get() not in [e.label for e in ends_cache]:
@@ -4954,7 +4966,8 @@ class PcfApp:
             else:
                 ends = ends_cache
                 hint_var.set(
-                    tr("共 {n} 件｜开放端点 {m} 个｜弯头转向须与端点方向垂直")
+                    tr("共 {n} 件｜开放端点 {m} 个｜弯头转角=绕进方向轴旋转"
+                       "（右手定则，任意角度）")
                     .format(n=len(st["items"]), m=len(ends)))
                 hint_lbl.config(bootstyle=SECONDARY)
 
