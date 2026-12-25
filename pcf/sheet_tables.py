@@ -316,7 +316,11 @@ def _draw_north_arrow(canvas: _Canvas, proj: Projector,
           corners[0][1], corners[1][1]]
     at = (region[0] + margin - min(xs), region[1] + margin - min(ys))
     tip = (at[0] + tip[0], at[1] + tip[1])
-    canvas.line(at, tip, width=0.4)
+    # 箭杆只画到三角底边中心：杆画到 tip 会穿过填充三角（三角先画后
+    # 被杆覆盖出白缝、先画后杆横穿三角腹地，两种序都难看）。Tk 的
+    # arrow=LAST 也是杆端即底边中心，视觉一致。
+    shaft_end = (tip[0] - d[0] * _N_HEAD_MM, tip[1] - d[1] * _N_HEAD_MM)
+    canvas.line(at, shaft_end, width=0.4)
     tri = [tip,
            (at[0] + corners[0][0], at[1] + corners[0][1]),
            (at[0] + corners[1][0], at[1] + corners[1][1])]
