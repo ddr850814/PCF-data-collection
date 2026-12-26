@@ -265,25 +265,9 @@ class ComponentsLibrary:
                 set_name TEXT NOT NULL DEFAULT '',
                 UNIQUE(category, item_code, set_name)
             )""")
-        # 旧 sets 表含 skey/description/connection/piping_spec 列
-        # （等级侧接管前遗留）：重建为纯身份表
-        set_cols = {r[1] for r in conn.execute(
-            "PRAGMA table_info(sets)").fetchall()}
-        if "skey" in set_cols:
-            conn.execute("ALTER TABLE sets RENAME TO sets_old")
-            conn.execute("""
-                CREATE TABLE sets (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    category TEXT NOT NULL,
-                    item_code TEXT NOT NULL DEFAULT '',
-                    set_name TEXT NOT NULL DEFAULT '',
-                    UNIQUE(category, item_code, set_name)
-                )""")
-            conn.execute(
-                "INSERT INTO sets(id,category,item_code,set_name) "
-                "SELECT id,category,item_code,set_name FROM sets_old")
-            conn.execute("DROP TABLE sets_old")
-            conn.commit()
+        # 旧 sets 表可能含 skey/description/connection/piping_spec 列
+        # （等级侧接管前遗留）：不重建表（RENAME 会级联改写 sizes 外键
+        # 指向 sets_old 致悬空），全部 SQL 显式列清单忽略旧列即可
         conn.execute("""
             CREATE TABLE IF NOT EXISTS sizes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
