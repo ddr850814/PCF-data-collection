@@ -175,9 +175,10 @@ class RenderOptions:
     # 预览点击改号的编号覆盖表：{weld_key: 编号}，允许重复号，只动覆盖点；
     # 编号不落库（无 sidecar），GUI 经 render_preview_scene 传入。
     weld_number_overrides: dict[str, int] | None = None
-    # 建模预览开放端口标记：[(世界坐标 mm, 标签)]。渲染末尾画橙圈+心点
-    # （scene tags "openend"），GUI 预览点选弹动作菜单（继续画管/挂管口/
-    # 挂接图线）。仅 builder 预览路径传入，出图不受影响。
+    # 建模预览开放端口标记：[(世界坐标 mm, 标签, 是否活动点)]。活动点=
+    # 当前放置目标（橙圈+心点，下一零件落位指示）；其余开放端灰细圈
+    # （低调可点）。scene tags "openend"，GUI 预览点选弹动作菜单（继续
+    # 画管/挂管口/挂接图线）。仅 builder 预览路径传入，出图不受影响。
     open_marks: list | None = None
     # ---- 图框布局设置（GUI「图幅设置」）：固定 mm 定位，None/默认 = 现行默认布局 ----
     # 材料表+切管表共框面板 (x, y, w, h)，页 mm；None=默认右侧栏。换纸型
@@ -2488,14 +2489,19 @@ def _render_document(
                                     draw_centre, doc, options)
 
     if options.open_marks:
-        # 建模预览开放端口标记：橙圈+心点，tags ("openend", 标签, 序号)
-        # 供 GUI 点选弹动作菜单。标记画在全部管件之后（不被遮挡）；
-        # 标记不进 segments（纯拾取点，不参与标注避让）
-        for _oi, (_pt, _label) in enumerate(options.open_marks):
+        # 建模预览开放端口标记：活动点橙圈+心点（下一零件落位指示），
+        # 其余开放端灰细圈；tags ("openend", 标签, 序号) 供 GUI 点选。
+        # 标记画在全部管件之后（不被遮挡）；不进 segments（纯拾取点）
+        for _oi, _mk in enumerate(options.open_marks):
+            _pt, _label = _mk[0], _mk[1]
+            _active = bool(_mk[2]) if len(_mk) > 2 else False
             pg = projector.page(tuple(_pt))
             with canvas.tagged("openend", str(_label), str(_oi)):
-                canvas.circle(pg, 1.8, width=0.55, color=(230, 126, 34))
-                canvas.dot(pg, 0.5)
+                if _active:
+                    canvas.circle(pg, 2.2, width=0.7, color=(230, 126, 34))
+                    canvas.dot(pg, 0.6)
+                else:
+                    canvas.circle(pg, 1.5, width=0.4, color=(150, 150, 150))
 
     # 缓坡管注释：图面按不斜画，管旁注坡度三角 + 实测比例（检测窗口
     # 1:1000~1:100，见 symbols_draw._draw_slope_tags 顶部注释）

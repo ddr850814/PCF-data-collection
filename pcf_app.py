@@ -5659,11 +5659,14 @@ class PcfApp:
                 self.status_var.set(
                     tr("建模预览失败：{err}").format(err=str(exc)[:120]))
                 return
-            # 开放端口标记（起点+全部开放端口）：预览点选弹动作菜单
+            # 开放端口标记：活动点=当前放置目标（橙圈，下一零件落位指
+            # 示），其余开放端灰圈仍可点（切换目标/挂装饰）
+            act = sel_end()
             marks = []
             if st["items"]:
-                marks.append((tuple(chain.start), tr("管线起点")))
-            marks += [(tuple(e.pos), e.label) for e in ends_cache]
+                marks.append((tuple(chain.start), tr("管线起点"), False))
+            marks += [(tuple(e.pos), e.label, e is act)
+                      for e in ends_cache]
             self._start_live_preview(preview_tmp, ref_var.get().strip(),
                                      open_marks=marks)
 
