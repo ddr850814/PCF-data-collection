@@ -5454,6 +5454,7 @@ class PcfApp:
             其余类别参数在元件库维护。"""
             it = st["items"][i]
             cat = it.material.category
+            from dataclasses import replace as _dc_replace
             try:
                 v = float(value_text)
             except ValueError:
@@ -5467,37 +5468,28 @@ class PcfApp:
                                            tr("弯管转角范围 -360~360 非零"),
                                            parent=dlg)
                     return False
-                st["items"][i] = ChainItem(it.material, length=it.length,
-                                           angle=v, bend_radius=it.bend_radius,
-                                           parent=it.parent,
-                                           on_branch=it.on_branch)
+                st["items"][i] = _dc_replace(it, angle=v)
             elif cat == "PIPE":
                 if v <= 0:
                     messagebox.showwarning(tr("管线建模"),
                                            tr("直管长度必须大于 0"),
                                            parent=dlg)
                     return False
-                st["items"][i] = ChainItem(it.material, length=v,
-                                           parent=it.parent,
-                                           on_branch=it.on_branch)
+                st["items"][i] = _dc_replace(it, length=v)
             elif cat == "ELBOW":
                 if not (-360.0 <= v <= 360.0):
                     messagebox.showwarning(tr("管线建模"),
                                            tr("转角范围 -360~360"),
                                            parent=dlg)
                     return False
-                st["items"][i] = ChainItem(it.material, angle=v,
-                                           parent=it.parent,
-                                           on_branch=it.on_branch)
+                st["items"][i] = _dc_replace(it, angle=v)
             elif cat in ("TEE", "OLET"):
                 if not (-360.0 <= v <= 360.0):
                     messagebox.showwarning(tr("管线建模"),
                                            tr("支管转角范围 -360~360"),
                                            parent=dlg)
                     return False
-                st["items"][i] = ChainItem(it.material, branch_angle=v,
-                                           parent=it.parent,
-                                           on_branch=it.on_branch)
+                st["items"][i] = _dc_replace(it, branch_angle=v)
             else:
                 messagebox.showinfo(tr("管线建模"),
                                     tr("该类别参数在元件库维护；删除后重放"),
