@@ -546,7 +546,31 @@ def _flange_face_index(comp: Component, comps: list[Component],
     welded = _welded_end_index(eps, comps, graph, idx, tol)
     if welded is not None:
         return 1 - welded
+    # 两法兰直接对接（无垫片）：贴邻接法兰的那端就是螺栓配合面。法兰
+    # 邻接在 _welded_end_index 里被跳过（法兰互不焊接），链尾/无焊端
+    # 法兰会落到默认 return 1 而把面判到外侧（符号翻转）——用贴合法兰
+    # 作最后一条证据。
+    bolted = _bolted_face_index(eps, comps, graph, idx, tol)
+    if bolted is not None:
+        return bolted
     return 1
+
+
+def _bolted_face_index(eps, comps: list[Component],
+                       graph: geometry.ConnectivityGraph, idx: int,
+                       tol: float) -> int | None:
+    """与邻接法兰端点贴合的一端（法兰直连无垫片=螺栓配合面）。"""
+    best: tuple[float, int] | None = None
+    for other_idx in graph.neighbours(idx):
+        other = comps[other_idx]
+        if not looks_like_flange(other.type, other.description, other.skey):
+            continue
+        for pt in other.connection_points():
+            for n, ep in enumerate(eps[:2]):
+                d = ep.distance_to(pt)
+                if d <= tol and (best is None or d < best[0]):
+                    best = (d, n)
+    return None if best is None else best[1]
 
 
 @dataclass
