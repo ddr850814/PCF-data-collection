@@ -69,6 +69,25 @@ DEFAULT_BORE_TABLE = (6, 8, 10, 15, 20, 25, 32, 40, 50, 65, 80, 90, 100,
                       125, 150, 200, 250, 300, 350, 400, 450, 500, 600,
                       700, 800, 900, 1000, 1200, 1400, 1600, 1800, 2000)
 
+# 端口对接表缺省白名单（放置校验：两端端面声明齐全时必须在表内才可
+# 直接对接）。任一端空=未声明放行。承口(SW)只能插平端(PE)，故无 SW-SW。
+DEFAULT_PORT_MATES = (
+    ("FL", "FL"),    # 法兰面对法兰面：螺栓对接（垫片可选）
+    ("BW", "BW"),    # 对焊端对对焊端
+    ("THD", "THD"),  # 螺纹端（内外螺纹按料号，同码视为可旋合）
+    ("PE", "PE"),    # 平端对平端
+    ("SW", "PE"),    # 承插焊承口 × 平端管
+    ("THD", "PE"),   # 螺纹端 × 平端
+)
+
+
+def port_mates_ok(a: str, b: str, port_mates) -> bool:
+    """端口对接白名单判定。任一端空=未声明放行；对称查询。"""
+    a, b = (a or "").strip().upper(), (b or "").strip().upper()
+    if not a or not b:
+        return True
+    return frozenset((a, b)) in port_mates
+
 # 90° 长半径弯头缺省腿长系数：R = 1.5 × NPS 英寸
 ELBOW_RATIO = 1.5
 
@@ -341,6 +360,17 @@ class ComponentsLibrary:
                 conn.commit()
             except sqlite3.OperationalError:
                 pass
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS port_mates (
+                port_a TEXT NOT NULL,
+                port_b TEXT NOT NULL,
+                PRIMARY KEY(port_a, port_b)
+            )""")
+        if not conn.execute("SELECT 1 FROM port_mates LIMIT 1").fetchone():
+            conn.executemany(
+                "INSERT OR IGNORE INTO port_mates(port_a,port_b) VALUES(?,?)",
+                [(min(a, b), max(a, b)) for a, b in DEFAULT_PORT_MATES])
+            conn.commit()
         self._migrate_legacy(conn)
         return conn
 
@@ -421,6 +451,31 @@ class ComponentsLibrary:
             if v and not any(abs(v - t) < 0.05 for t in legal):
                 raise ValueError(
                     f"DN{v:g} 不在管径表中：请先在管径表添加该口径")
+
+    # -- 端口对接表 -----------------------------------------------------------
+
+    def port_pairs(self) -> list[tuple[str, str]]:
+        """全部对接白名单（有序对，存储即归一化字典序）。"""
+        with self._connect() as conn:
+            return [(r[0], r[1]) for r in conn.execute(
+                "SELECT port_a,port_b FROM port_mates "
+                "ORDER BY port_a,port_b").fetchall()]
+
+    def add_port_pair(self, a: str, b: str) -> None:
+        a, b = (a or "").strip().upper(), (b or "").strip().upper()
+        if not a or not b:
+            raise ValueError("端口类型不能为空")
+        lo, hi = sorted((a, b))
+        with self._connect() as conn:
+            conn.execute("INSERT OR IGNORE INTO port_mates(port_a,port_b) "
+                         "VALUES(?,?)", (lo, hi))
+
+    def remove_port_pair(self, a: str, b: str) -> None:
+        lo, hi = sorted(((a or "").strip().upper(),
+                         (b or "").strip().upper()))
+        with self._connect() as conn:
+            conn.execute("DELETE FROM port_mates WHERE port_a=? AND "
+                         "port_b=?", (lo, hi))
 
     # -- 套与尺寸行 -----------------------------------------------------------
 
@@ -985,8 +1040,13 @@ def ortho_examples(vec: tuple) -> list[tuple[float, str]]:
             for deg in (0, 90, 180, 270)]
 
 
-def build_chain(chain: ChainModel) -> list[PlacedItem]:
-    """按放置序重建几何并逐件校验（每件必须接在开放主端/支管端上）。"""
+def build_chain(chain: ChainModel,
+                port_mates: frozenset | None = None) -> list[PlacedItem]:
+    """按放置序重建几何并逐件校验（每件必须接在开放主端/支管端上）。
+
+    ``port_mates``：元件库端口对接白名单（frozenset[frozenset]，由
+    port_pairs() 构造）；两端端面声明齐全时不在此表即拒绝接驳，None
+    跳过校验。"""
     if not chain.items:
         raise ChainError("管线为空：请先放置元件")
     if chain.start_vec is not None:
@@ -1068,6 +1128,15 @@ def build_chain(chain: ChainModel) -> list[PlacedItem]:
             parent = placed[last_chain]
             base, d = parent.p2, parent.out_vec
             owner_kind = (last_chain, False)
+        # 端口对接校验：目标端件与新件的端面声明齐全时必须在白名单内
+        #（起点无类型不查；挂件贴主管中部在上方已 continue 不经过这里）
+        if port_mates and owner_kind[0] >= 0:
+            tconn = chain.items[owner_kind[0]].material.connection
+            if not port_mates_ok(tconn, mi.connection, port_mates):
+                raise ChainError(
+                    f"第 {i + 1} 件（{mi.item_code or cat}）端面 "
+                    f"{mi.connection} 不能与 #{owner_kind[0] + 1} 的端面 "
+                    f"{tconn} 直接对接：请在元件库「端口对接表」添加该组合")
         if cat == "PIPE" and it.length <= 0:
             raise ChainError(
                 f"第 {i + 1} 件（{mi.item_code}）直管长度必须大于 0")

@@ -4678,6 +4678,64 @@ class PcfApp:
                         bootstyle=(SECONDARY, OUTLINE)).pack(side=RIGHT)
             refresh_bores()
 
+        def port_table_dialog():
+            """端口对接表：指定哪些端口类型可以直接对接（放置校验白名单）"""
+            w = ttkb.Toplevel(dlg)
+            w.title(tr("端口对接表"))
+            w.transient(dlg)
+            w.grab_set()
+            w.geometry("400x440")
+            cols = ("a", "b")
+            tree = ttkb.Treeview(w, columns=cols, show="headings", height=12)
+            for cid, (text, wd) in zip(cols, ((tr("端口 A"), 150),
+                                              (tr("端口 B"), 150))):
+                tree.heading(cid, text=text)
+                tree.column(cid, width=wd, anchor=CENTER)
+            tree.pack(fill=BOTH, expand=True, padx=10, pady=(10, 4))
+
+            def refresh_mates():
+                tree.delete(*tree.get_children())
+                for a, b in lib.port_pairs():
+                    tree.insert("", END, values=(a, b))
+
+            def add_pair():
+                try:
+                    lib.add_port_pair(va_var.get(), vb_var.get())
+                except ValueError as exc:
+                    messagebox.showwarning(tr("端口对接表"), str(exc),
+                                           parent=w)
+                    return
+                va_var.set("")
+                vb_var.set("")
+                refresh_mates()
+
+            def del_pair():
+                sel = tree.selection()
+                if sel:
+                    a, b = tree.item(sel[0], "values")
+                    lib.remove_port_pair(a, b)
+                    refresh_mates()
+
+            form = ttkb.Frame(w)
+            form.pack(fill=X, padx=10)
+            known = ["FL", "BW", "SW", "THD", "PE", "RF"]
+            va_var, vb_var = tk.StringVar(), tk.StringVar()
+            ttkb.Label(form, text=tr("端口")).pack(side=LEFT)
+            ttkb.Combobox(form, textvariable=va_var, width=8,
+                          values=known).pack(side=LEFT, padx=(4, 2))
+            ttkb.Label(form, text=tr("对接")).pack(side=LEFT)
+            ttkb.Combobox(form, textvariable=vb_var, width=8,
+                          values=known).pack(side=LEFT, padx=4)
+            ttkb.Button(form, text=tr("添加"),
+                        command=add_pair).pack(side=LEFT, padx=(8, 2))
+            btns3 = ttkb.Frame(w)
+            btns3.pack(fill=X, padx=10, pady=(8, 10))
+            ttkb.Button(btns3, text=tr("删除选中"), command=del_pair,
+                        bootstyle=(DANGER, OUTLINE)).pack(side=LEFT, padx=2)
+            ttkb.Button(btns3, text=tr("关闭"), command=w.destroy,
+                        bootstyle=(SECONDARY, OUTLINE)).pack(side=RIGHT)
+            refresh_mates()
+
         btns = ttkb.Frame(dlg)
         btns.pack(fill=X, padx=10, pady=8)
         ttkb.Button(btns, text=tr("从 PCF 导入..."),
@@ -4694,6 +4752,8 @@ class PcfApp:
                     bootstyle=(DANGER, OUTLINE)).pack(side=LEFT, padx=2)
         ttkb.Button(btns, text=tr("管径表..."),
                     command=bore_table_dialog).pack(side=LEFT, padx=2)
+        ttkb.Button(btns, text=tr("端口对接表..."),
+                    command=port_table_dialog).pack(side=LEFT, padx=2)
         ttkb.Button(btns, text=tr("关闭"), command=dlg.destroy,
                     bootstyle=(SECONDARY, OUTLINE)).pack(side=RIGHT, padx=2)
         refresh()
@@ -5712,7 +5772,8 @@ class PcfApp:
                     st["placed"] = []
                     st["doc"] = None
                 else:
-                    st["placed"] = build_chain(chain)
+                    st["placed"] = build_chain(
+                        chain, {frozenset(p) for p in comps.port_pairs()})
                     st["doc"] = build_document(
                         chain, ref_var.get().strip() or "2105-NEW-00001",
                         spec_out())
