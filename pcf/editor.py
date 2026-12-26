@@ -96,20 +96,18 @@ def materials_db_path() -> str:
 
 @dataclass
 class MaterialItem:
-    """选料视图（元件库 sets+sizes JOIN 展平）：一条可放置的 套×管径 组合。
-
-    set_name 区分同型号多套尺寸（GB I系列/ASME/厂家…）；等级展开时
-    connection 会被等级引用行的端口类型覆盖。"""
+    """选料视图（等级展开产物）：尺寸来自元件库，SKEY/描述/端面/规格
+    来自等级引用行（等级上下文决定表现）。"""
 
     category: str = "PIPE"
-    item_code: str = ""          # 型号/料号（套级）
+    item_code: str = ""          # 型号/料号（元件库套级）
     set_name: str = ""           # 尺寸套名（同型号多套）
-    description: str = ""
-    skey: str = ""
+    description: str = ""        # 零件描述（等级引用行配）
+    skey: str = ""               # 等级引用行配（空=类别缺省兜底）
     bore: float = 0.0            # 主口径 DN mm（必须 ∈ 管径表）
     bore2: float = 0.0           # 副口径：变径小端/TEE·OLET 支径
-    connection: str = ""
-    piping_spec: str = ""
+    connection: str = ""         # 端口类型（等级引用行配）
+    piping_spec: str = ""        # 等级名（PIPPING-SPEC 语义）
     thickness: float = 0.0       # 轴向占距（语义随类别）
     bend_radius: float = 0.0     # ELBOW 弯径（0=1.5×NPS）
     c_len: float = 0.0           # TEE C 距（0=1×NPS）
@@ -135,7 +133,10 @@ class MaterialItem:
 
 @dataclass
 class SpecRef:
-    """等级引用行：元件库某套尺寸 + 允许口径范围 + 端口类型。"""
+    """等级引用行：元件库某套尺寸 + 口径范围 + 端口类型 + SKEY + 零件描述。
+
+    SKEY/描述/端面都属等级上下文：同套尺寸在不同等级可配不同符号、
+    描述、端口（空 SKEY=类别缺省兜底，空描述=空，空端面=无连接码）。"""
 
     ref_id: int = 0
     set_id: int = 0
@@ -144,7 +145,9 @@ class SpecRef:
     set_name: str = ""
     bore_min: float = 0.0        # 0=不限下限
     bore_max: float = 0.0        # 0=不限上限
-    connection: str = ""         # 端口类型；""=沿用元件库缺省
+    connection: str = ""         # 端口类型（BW/FL/SW…）
+    skey: str = ""               # 等级级 SKEY（空=DEFAULT_SKEYS 类别兜底）
+    description: str = ""        # 等级级零件描述（空=无）
 
     @property
     def range_label(self) -> str:
@@ -162,16 +165,12 @@ class SpecRef:
 
 @dataclass
 class ComponentSet:
-    """元件库型号档案（尺寸套级）。"""
+    """元件库型号档案（纯身份：料号+套名，尺寸全在管径行）。"""
 
     set_id: int = 0
     category: str = ""
     item_code: str = ""
     set_name: str = ""
-    description: str = ""
-    skey: str = ""
-    connection: str = ""
-    piping_spec: str = ""
 
     @property
     def display(self) -> str:
@@ -264,12 +263,27 @@ class ComponentsLibrary:
                 category TEXT NOT NULL,
                 item_code TEXT NOT NULL DEFAULT '',
                 set_name TEXT NOT NULL DEFAULT '',
-                description TEXT NOT NULL DEFAULT '',
-                skey TEXT NOT NULL DEFAULT '',
-                connection TEXT NOT NULL DEFAULT '',
-                piping_spec TEXT NOT NULL DEFAULT '',
                 UNIQUE(category, item_code, set_name)
             )""")
+        # 旧 sets 表含 skey/description/connection/piping_spec 列
+        # （等级侧接管前遗留）：重建为纯身份表
+        set_cols = {r[1] for r in conn.execute(
+            "PRAGMA table_info(sets)").fetchall()}
+        if "skey" in set_cols:
+            conn.execute("ALTER TABLE sets RENAME TO sets_old")
+            conn.execute("""
+                CREATE TABLE sets (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    category TEXT NOT NULL,
+                    item_code TEXT NOT NULL DEFAULT '',
+                    set_name TEXT NOT NULL DEFAULT '',
+                    UNIQUE(category, item_code, set_name)
+                )""")
+            conn.execute(
+                "INSERT INTO sets(id,category,item_code,set_name) "
+                "SELECT id,category,item_code,set_name FROM sets_old")
+            conn.execute("DROP TABLE sets_old")
+            conn.commit()
         conn.execute("""
             CREATE TABLE IF NOT EXISTS sizes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -308,16 +322,12 @@ class ComponentsLibrary:
             if not old_cols:
                 old.close()
                 return
-            # sets ← types；sizes ← 旧 sizes
+            # sets ← types（纯身份：SKEY/描述/端面/规格已移交等级库）
             for row in old.execute(
-                    "SELECT id,category,item_code,description,skey,"
-                    "connection,piping_spec FROM types").fetchall():
-                cur = conn.execute(
-                    "INSERT INTO sets(id,category,item_code,set_name,"
-                    "description,skey,connection,piping_spec) "
-                    "VALUES(?,?,?,?,?,?,?,?)",
-                    (row[0], row[1], row[2], "", row[3], row[4], row[5],
-                     row[6]))
+                    "SELECT id,category,item_code FROM types").fetchall():
+                conn.execute(
+                    "INSERT INTO sets(id,category,item_code,set_name) "
+                    "VALUES(?,?,?,'')", row)
             for row in old.execute(
                     "SELECT type_id,bore,bore2,thickness,bend_radius,"
                     "c_len,m_len,ecc_drop,weight FROM sizes").fetchall():
@@ -366,29 +376,23 @@ class ComponentsLibrary:
 
     def load(self) -> None:
         with self._connect() as conn:
-            set_rows = conn.execute(
-                "SELECT id,category,item_code,set_name,description,skey,"
-                "connection,piping_spec FROM sets "
-                "ORDER BY category,item_code,set_name").fetchall()
-            rows = conn.execute(
+            self.sets = [ComponentSet(
+                set_id=r[0], category=r[1], item_code=r[2], set_name=r[3])
+                for r in conn.execute(
+                "SELECT id,category,item_code,set_name FROM sets "
+                "ORDER BY category,item_code,set_name").fetchall()]
+            self.items = [MaterialItem(
+                set_id=r[0], category=r[1], item_code=r[2], set_name=r[3],
+                bore=float(r[4]), bore2=float(r[5]), thickness=float(r[6]),
+                bend_radius=float(r[7]), c_len=float(r[8]),
+                m_len=float(r[9]), ecc_drop=float(r[10]),
+                weight=float(r[11])) for r in conn.execute(
                 "SELECT s.set_id,t.category,t.item_code,t.set_name,"
-                "t.description,t.skey,t.connection,t.piping_spec,"
                 "s.bore,s.bore2,s.thickness,s.bend_radius,s.c_len,s.m_len,"
                 "s.ecc_drop,s.weight FROM sizes s "
                 "JOIN sets t ON t.id=s.set_id "
                 "ORDER BY t.category,t.item_code,t.set_name,s.bore,s.bore2"
-            ).fetchall()
-        self.sets = [ComponentSet(
-            set_id=r[0], category=r[1], item_code=r[2], set_name=r[3],
-            description=r[4], skey=r[5], connection=r[6],
-            piping_spec=r[7]) for r in set_rows]
-        self.items = [MaterialItem(
-            set_id=r[0], category=r[1], item_code=r[2], set_name=r[3],
-            description=r[4], skey=r[5], connection=r[6],
-            piping_spec=r[7], bore=float(r[8]), bore2=float(r[9]),
-            thickness=float(r[10]), bend_radius=float(r[11]),
-            c_len=float(r[12]), m_len=float(r[13]), ecc_drop=float(r[14]),
-            weight=float(r[15])) for r in rows]
+            ).fetchall()]
 
     def items_of_set(self, set_id: int) -> list[MaterialItem]:
         return [it for it in self.items if it.set_id == set_id]
@@ -403,21 +407,11 @@ class ComponentsLibrary:
                 (item.category, item.item_code, item.set_name)).fetchone()
             if row:
                 tid = row[0]
-                conn.execute(
-                    "UPDATE sets SET description=?,skey=?,connection=?,"
-                    "piping_spec=? WHERE id=?",
-                    (item.description,
-                     item.skey or DEFAULT_SKEYS.get(item.category, ""),
-                     item.connection, item.piping_spec, tid))
             else:
                 cur = conn.execute(
-                    "INSERT INTO sets(category,item_code,set_name,"
-                    "description,skey,connection,piping_spec) "
-                    "VALUES(?,?,?,?,?,?,?)",
-                    (item.category, item.item_code, item.set_name,
-                     item.description,
-                     item.skey or DEFAULT_SKEYS.get(item.category, ""),
-                     item.connection, item.piping_spec))
+                    "INSERT INTO sets(category,item_code,set_name) "
+                    "VALUES(?,?,?)",
+                    (item.category, item.item_code, item.set_name))
                 tid = cur.lastrowid
             conn.execute(
                 "INSERT OR REPLACE INTO sizes(set_id,bore,bore2,thickness,"
@@ -492,14 +486,10 @@ class ComponentsLibrary:
                     ecc = round(abs(eps[1].z - eps[0].z))
                 key = (cat, code, round(bore, 1), round(bore2, 1))
                 if key not in out:
+                    # 元件库只存尺寸：SKEY/描述/端面/规格由等级库配置
                     out[key] = MaterialItem(
                         category=cat, item_code=code, set_name="",
-                        description=c.get("ITEM-DESCRIPTION") or "",
-                        skey=c.get("SKEY") or "", bore=bore, bore2=bore2,
-                        connection=(eps[0].connection_type if eps else
-                                    (branches[0].connection_type
-                                     if branches else "")) or "",
-                        piping_spec=c.get("PIPPING-SPEC") or "",
+                        bore=bore, bore2=bore2,
                         thickness=thk,
                         bend_radius=(c_len if cat == "ELBOW" else 0.0),
                         c_len=(c_len if cat == "TEE" else 0.0),
@@ -552,8 +542,21 @@ class SpecsLibrary:
                 set_id INTEGER NOT NULL,
                 bore_min REAL NOT NULL DEFAULT 0,
                 bore_max REAL NOT NULL DEFAULT 0,
-                connection TEXT NOT NULL DEFAULT ''
+                connection TEXT NOT NULL DEFAULT '',
+                skey TEXT NOT NULL DEFAULT '',
+                description TEXT NOT NULL DEFAULT ''
             )""")
+        # 旧引用行缺 skey/description 列：补齐
+        ref_cols = {r[1] for r in conn.execute(
+            "PRAGMA table_info(spec_refs)").fetchall()}
+        for col in ("skey", "description"):
+            if col not in ref_cols:
+                try:
+                    conn.execute(
+                        f"ALTER TABLE spec_refs ADD COLUMN {col} "
+                        "TEXT NOT NULL DEFAULT ''")
+                except sqlite3.OperationalError:
+                    pass
         self._migrate_legacy(conn)
         return conn
 
@@ -629,8 +632,9 @@ class SpecsLibrary:
     def spec_refs(self, name: str) -> list[SpecRef]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT r.id,r.set_id,r.bore_min,r.bore_max,r.connection "
-                "FROM spec_refs r JOIN specs s ON s.id=r.spec_id "
+                "SELECT r.id,r.set_id,r.bore_min,r.bore_max,r.connection,"
+                "r.skey,r.description FROM spec_refs r "
+                "JOIN specs s ON s.id=r.spec_id "
                 "WHERE s.name=? ORDER BY r.id", (name,)).fetchall()
         refs = []
         for r in rows:
@@ -642,11 +646,12 @@ class SpecsLibrary:
                 item_code=meta.item_code if meta else "（套已删除）",
                 set_name=meta.set_name if meta else "",
                 bore_min=float(r[2]), bore_max=float(r[3]),
-                connection=r[4]))
+                connection=r[4], skey=r[5], description=r[6]))
         return refs
 
     def add_ref(self, name: str, set_id: int, bore_min: float = 0.0,
-                bore_max: float = 0.0, connection: str = "") -> bool:
+                bore_max: float = 0.0, connection: str = "",
+                skey: str = "", description: str = "") -> bool:
         with self._connect() as conn:
             sid = conn.execute("SELECT id FROM specs WHERE name=?",
                                (name,)).fetchone()
@@ -659,16 +664,20 @@ class SpecsLibrary:
                 return False
             conn.execute(
                 "INSERT INTO spec_refs(spec_id,set_id,bore_min,bore_max,"
-                "connection) VALUES(?,?,?,?,?)",
-                (sid[0], set_id, bore_min, bore_max, connection))
+                "connection,skey,description) VALUES(?,?,?,?,?,?,?)",
+                (sid[0], set_id, bore_min, bore_max, connection,
+                 skey.strip(), description.strip()))
         return True
 
     def update_ref(self, ref_id: int, bore_min: float, bore_max: float,
-                   connection: str) -> None:
+                   connection: str, skey: str = "",
+                   description: str = "") -> None:
         with self._connect() as conn:
             conn.execute(
-                "UPDATE spec_refs SET bore_min=?,bore_max=?,connection=? "
-                "WHERE id=?", (bore_min, bore_max, connection, ref_id))
+                "UPDATE spec_refs SET bore_min=?,bore_max=?,connection=?,"
+                "skey=?,description=? WHERE id=?",
+                (bore_min, bore_max, connection, skey.strip(),
+                 description.strip(), ref_id))
 
     def remove_ref(self, ref_id: int) -> None:
         with self._connect() as conn:
@@ -677,7 +686,8 @@ class SpecsLibrary:
     # -- 选料展开 -------------------------------------------------------------
 
     def members_for_spec(self, name: str) -> list[MaterialItem]:
-        """等级展开：引用套的尺寸行 ∩ 口径范围；端口类型等级覆盖。"""
+        """等级展开：引用套的尺寸行 ∩ 口径范围；SKEY/描述/端面/规格全部
+        取自等级引用行（SKEY 空=类别缺省兜底），元件库不携带表现属性。"""
         out: list[MaterialItem] = []
         seen: set[tuple] = set()
         for ref in self.spec_refs(name):
@@ -686,14 +696,16 @@ class SpecsLibrary:
                     continue
                 mi = MaterialItem(
                     category=src.category, item_code=src.item_code,
-                    set_name=src.set_name, description=src.description,
-                    skey=src.skey, bore=src.bore, bore2=src.bore2,
-                    connection=ref.connection or src.connection,
-                    piping_spec=src.piping_spec, thickness=src.thickness,
-                    bend_radius=src.bend_radius, c_len=src.c_len,
-                    m_len=src.m_len, ecc_drop=src.ecc_drop,
-                    flat_dir=src.flat_dir, weight=src.weight,
-                    set_id=src.set_id)
+                    set_name=src.set_name,
+                    description=ref.description,
+                    skey=ref.skey or DEFAULT_SKEYS.get(src.category, ""),
+                    bore=src.bore, bore2=src.bore2,
+                    connection=ref.connection,
+                    piping_spec=name,
+                    thickness=src.thickness, bend_radius=src.bend_radius,
+                    c_len=src.c_len, m_len=src.m_len,
+                    ecc_drop=src.ecc_drop, flat_dir=src.flat_dir,
+                    weight=src.weight, set_id=src.set_id)
                 key = (mi.category, mi.item_code, mi.set_name, mi.bore,
                        mi.bore2)
                 if key not in seen:

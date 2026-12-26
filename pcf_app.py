@@ -4217,15 +4217,15 @@ class PcfApp:
 
         body = ttkb.Frame(dlg)
         body.pack(fill=BOTH, expand=True, padx=10, pady=(8, 0))
-        cols = ("category", "code", "set", "skey", "bore", "bore2", "conn",
-                "thk", "rad", "m", "ecc", "spec", "desc")
+        cols = ("category", "code", "set", "bore", "bore2", "thk", "rad",
+                "m", "ecc", "weight")
         tree = ttkb.Treeview(body, columns=cols, show="headings")
         for cid, (text, w, anchor) in zip(cols, (
-                (tr("类别"), 110, W), (tr("料号"), 100, W), (tr("尺寸套"), 80, W),
-                ("SKEY", 60, W), (tr("主径"), 44, E), (tr("副径"), 44, E),
-                (tr("端面"), 40, CENTER), (tr("占距"), 44, E),
-                (tr("弯径"), 44, E), (tr("支距M"), 44, E),
-                (tr("落差"), 40, E), (tr("规格"), 80, W), (tr("描述"), 260, W))):
+                (tr("类别"), 120, W), (tr("料号"), 120, W),
+                (tr("尺寸套"), 90, W), (tr("主径"), 50, E),
+                (tr("副径"), 50, E), (tr("占距"), 50, E),
+                (tr("弯径"), 50, E), (tr("支距M"), 50, E),
+                (tr("落差"), 46, E), (tr("重量kg"), 60, E))):
             tree.heading(cid, text=text)
             tree.column(cid, width=w, anchor=anchor, stretch=False)
         vsb = ttkb.Scrollbar(body, orient=VERTICAL, command=tree.yview)
@@ -4237,14 +4237,14 @@ class PcfApp:
             tree.delete(*tree.get_children())
             for i, mi in enumerate(lib.items):
                 tree.insert("", END, iid=str(i), values=(
-                    mi.category, mi.item_code, mi.set_name, mi.skey,
+                    mi.category, mi.item_code, mi.set_name,
                     f"{mi.bore:g}" if mi.bore else "",
                     f"{mi.bore2:g}" if mi.bore2 else "",
-                    mi.connection, f"{mi.thickness:g}" if mi.thickness else "",
+                    f"{mi.thickness:g}" if mi.thickness else "",
                     f"{mi.bend_radius:g}" if mi.bend_radius else "",
                     f"{mi.m_len:g}" if mi.m_len else "",
                     f"{mi.ecc_drop:g}" if mi.ecc_drop else "",
-                    mi.piping_spec, mi.description))
+                    f"{mi.weight:g}" if mi.weight else ""))
 
         def sel_item():
             sel = tree.selection()
@@ -4272,8 +4272,7 @@ class PcfApp:
 
         def edit_dialog(item):
             from pcf.editor import (CATEGORIES, CATEGORY_FIELDS,
-                                    DEFAULT_SKEYS, MaterialItem,
-                                    default_thickness)
+                                    MaterialItem, default_thickness)
             FIELD_LABELS = {
                 "bore": tr("主口径 DN(mm)"),
                 "bore2": tr("副口径 DN(mm)"),
@@ -4286,14 +4285,13 @@ class PcfApp:
                 "weight": tr("重量(kg)"),
             }
             w = ttkb.Toplevel(dlg)
-            w.title(tr("编辑元件") if item else tr("新增元件"))
+            w.title(tr("编辑元件尺寸") if item else tr("新增元件尺寸"))
             w.transient(dlg)
             w.grab_set()
             w.resizable(False, False)
             base = item or MaterialItem()
             v = {k: tk.StringVar(value=str(getattr(base, k) or ""))
-                 for k in ("item_code", "set_name", "description", "skey",
-                           "connection", "piping_spec")}
+                 for k in ("item_code", "set_name")}
             cat_var = tk.StringVar(value=base.category)
             size_vars: dict[str, tk.StringVar] = {}
             for f in ("bore", "bore2", "thickness", "bend_radius", "c_len",
@@ -4316,13 +4314,10 @@ class PcfApp:
                                           width=46))
             row(2, tr("尺寸套"), ttkb.Entry(grid, textvariable=v["set_name"],
                                             width=20))
-            row(3, tr("描述"), ttkb.Entry(grid, textvariable=v["description"],
-                                          width=46))
-            row(4, "SKEY", ttkb.Entry(grid, textvariable=v["skey"], width=16))
-            row(5, tr("端面码"), ttkb.Entry(grid, textvariable=v["connection"],
-                                            width=10))
-            row(6, tr("管规格"), ttkb.Entry(grid, textvariable=v["piping_spec"],
-                                            width=20))
+            ttkb.Label(grid, text=tr("SKEY/描述/端面在等级库的引用行配置"),
+                       bootstyle=SECONDARY).grid(row=3, column=0,
+                                                 columnspan=2, sticky=W,
+                                                 pady=(6, 0))
             # 尺寸字段区：按类别动态渲染（类别切换即刷新字段集）；
             # 口径字段用管径表下拉（可编辑，值必须 ∈ 管径表）
             fields_frame = ttkb.Labelframe(w, text=tr("尺寸（该类别专属，"
@@ -4376,12 +4371,8 @@ class PcfApp:
                     category=cat,
                     item_code=v["item_code"].get().strip(),
                     set_name=v["set_name"].get().strip(),
-                    description=v["description"].get().strip(),
-                    skey=v["skey"].get().strip() or DEFAULT_SKEYS.get(cat, ""),
                     bore=bore,
                     bore2=num("bore2"),
-                    connection=v["connection"].get().strip().upper(),
-                    piping_spec=v["piping_spec"].get().strip(),
                     thickness=(num("thickness")
                                or default_thickness(cat, bore)),
                     bend_radius=num("bend_radius"),
@@ -4507,7 +4498,7 @@ class PcfApp:
         w.title(tr("等级管理"))
         w.transient(parent)
         w.grab_set()
-        w.geometry("900x520")
+        w.geometry("1060x520")
 
         spec_var = tk.StringVar()
         desc_var = tk.StringVar()
@@ -4528,13 +4519,14 @@ class PcfApp:
                 except Exception:
                     pass
 
-        # 引用行表：类别/料号/尺寸套/范围/端面
-        cols = ("category", "code", "set", "range", "conn")
+        # 引用行表：类别/料号/尺寸套/范围/端面/SKEY/描述
+        cols = ("category", "code", "set", "range", "conn", "skey", "desc")
         ref_tree = ttkb.Treeview(w, columns=cols, show="headings", height=10)
         for cid, (text, wd, anchor) in zip(cols, (
-                (tr("类别"), 130, W), (tr("料号"), 150, W),
-                (tr("尺寸套"), 110, W), (tr("口径范围"), 130, CENTER),
-                (tr("端面"), 70, CENTER))):
+                (tr("类别"), 100, W), (tr("料号"), 110, W),
+                (tr("尺寸套"), 90, W), (tr("口径范围"), 110, CENTER),
+                (tr("端面"), 56, CENTER), ("SKEY", 70, W),
+                (tr("零件描述"), 200, W))):
             ref_tree.heading(cid, text=text)
             ref_tree.column(cid, width=wd, anchor=anchor, stretch=False)
         ref_tree.pack(fill=BOTH, expand=True, padx=10, pady=4)
@@ -4546,7 +4538,8 @@ class PcfApp:
             for i, ref in enumerate(refs_cache):
                 ref_tree.insert("", END, iid=str(i), values=(
                     ref.category, ref.item_code, ref.set_name or "（默认套）",
-                    ref.range_label, ref.connection or tr("沿用元件")))
+                    ref.range_label, ref.connection, ref.skey,
+                    ref.description))
 
         def save_desc(*_a):
             name = spec_var.get()
@@ -4594,7 +4587,8 @@ class PcfApp:
         desc_var.trace_add("write", save_desc)
 
         def ref_dialog(ref=None):
-            """添加/编辑引用行：选元件库尺寸套 + 口径范围 + 端口类型"""
+            """添加/编辑引用行：选元件库尺寸套 + 口径范围 + 端口类型 +
+            SKEY + 零件描述（SKEY 空=类别缺省）"""
             ww = ttkb.Toplevel(w)
             ww.title(tr("编辑引用") if ref else tr("添加引用"))
             ww.transient(w)
@@ -4610,6 +4604,8 @@ class PcfApp:
                 value=f"{ref.bore_max:g}" if ref and ref.bore_max else "")
             conn_var = tk.StringVar(
                 value=ref.connection if ref else "")
+            skey_var = tk.StringVar(value=ref.skey if ref else "")
+            desc_var2 = tk.StringVar(value=ref.description if ref else "")
             f = ttkb.Frame(ww)
             f.pack(fill=BOTH, expand=True, padx=14, pady=(12, 4))
 
@@ -4624,8 +4620,12 @@ class PcfApp:
                                                      width=10))
             row(2, tr("口径范围上限 DN"), ttkb.Entry(f, textvariable=max_var,
                                                      width=10))
-            row(3, tr("端口类型（空=沿用元件）"), ttkb.Entry(
+            row(3, tr("端口类型（BW/FL/SW…）"), ttkb.Entry(
                 f, textvariable=conn_var, width=10))
+            row(4, tr("SKEY（空=类别缺省）"), ttkb.Entry(
+                f, textvariable=skey_var, width=16))
+            row(5, tr("零件描述"), ttkb.Entry(
+                f, textvariable=desc_var2, width=46))
             f.columnconfigure(1, weight=1)
 
             def on_ok():
@@ -4645,9 +4645,13 @@ class PcfApp:
                     return
                 if ref:
                     specs.update_ref(ref.ref_id, lo, hi,
-                                     conn_var.get().strip().upper())
+                                     conn_var.get().strip().upper(),
+                                     skey_var.get().strip(),
+                                     desc_var2.get().strip())
                 elif not specs.add_ref(spec_var.get(), target.set_id, lo, hi,
-                                       conn_var.get().strip().upper()):
+                                       conn_var.get().strip().upper(),
+                                       skey_var.get().strip(),
+                                       desc_var2.get().strip()):
                     messagebox.showwarning(tr("等级管理"),
                                            tr("该尺寸套已在本等级中"),
                                            parent=ww)
