@@ -175,6 +175,10 @@ class RenderOptions:
     # 预览点击改号的编号覆盖表：{weld_key: 编号}，允许重复号，只动覆盖点；
     # 编号不落库（无 sidecar），GUI 经 render_preview_scene 传入。
     weld_number_overrides: dict[str, int] | None = None
+    # 建模预览开放端口标记：[(世界坐标 mm, 标签)]。渲染末尾画橙圈+心点
+    # （scene tags "openend"），GUI 预览点选弹动作菜单（继续画管/挂管口/
+    # 挂接图线）。仅 builder 预览路径传入，出图不受影响。
+    open_marks: list | None = None
     # ---- 图框布局设置（GUI「图幅设置」）：固定 mm 定位，None/默认 = 现行默认布局 ----
     # 材料表+切管表共框面板 (x, y, w, h)，页 mm；None=默认右侧栏。换纸型
     # 时 _sheet_layout 按页宽高 clamp，不溢出。
@@ -2482,6 +2486,16 @@ def _render_document(
     if equip_recs:
         _draw_equipment_connections(canvas, projector, equip_recs, comps,
                                     draw_centre, doc, options)
+
+    if options.open_marks:
+        # 建模预览开放端口标记：橙圈+心点，tags ("openend", 标签, 序号)
+        # 供 GUI 点选弹动作菜单。标记画在全部管件之后（不被遮挡）；
+        # 标记不进 segments（纯拾取点，不参与标注避让）
+        for _oi, (_pt, _label) in enumerate(options.open_marks):
+            pg = projector.page(tuple(_pt))
+            with canvas.tagged("openend", str(_label), str(_oi)):
+                canvas.circle(pg, 1.8, width=0.55, color=(230, 126, 34))
+                canvas.dot(pg, 0.5)
 
     # 缓坡管注释：图面按不斜画，管旁注坡度三角 + 实测比例（检测窗口
     # 1:1000~1:100，见 symbols_draw._draw_slope_tags 顶部注释）

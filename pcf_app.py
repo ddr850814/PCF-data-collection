@@ -1115,7 +1115,7 @@ class PcfApp:
             except OSError:
                 pass
 
-    def _start_live_preview(self, pcf_path, ref=""):
+    def _start_live_preview(self, pcf_path, ref="", open_marks=None):
         """后台实时渲染该管线的纯图面（不出文件、无图框/材料表）"""
         if not pcf_path or not os.path.isfile(pcf_path):
             self.status_var.set(tr("原始 PCF 文件缺失，无法预览，请重新打开 PCF 文件夹"))
@@ -1149,7 +1149,8 @@ class PcfApp:
                     bom_col_ratios=s.get("bom_ratios"),
                     cut_col_ratios=s.get("cut_ratios"),
                     layout=s.get("layout"),
-                    weld_number_overrides=weld_snapshot)
+                    weld_number_overrides=weld_snapshot,
+                    open_marks=open_marks)
                 if token == self._preview_token:
                     self._post(lambda: self._show_scene(
                         scene, result, ref, pcf_path))
@@ -1762,6 +1763,21 @@ class PcfApp:
         k, ox, oy = view
         x, y = (e.x - ox) / k, (e.y - oy) / k
         page = (scene.pages or [scene])[getattr(self, "_preview_page", 0)]
+        # 建模预览：开放端口标记优先拾取——标记画在管端点上，与管线段
+        # 重合，普通最近图元会被管线段抢走（圆心距 ≤8px 即命中标记）
+        path = getattr(self, "_preview_path", None)
+        if path and os.path.basename(os.path.normpath(path)) \
+                == "builder_preview.pcf":
+            best_end, best_ed = None, 8.0 / k
+            for item in page.items:
+                if item.tags and item.tags[0] == "openend" \
+                        and item.kind == "ellipse" and item.box:
+                    bx, by, bw, bh = item.box
+                    d = math.hypot(x - (bx + bw / 2), y - (by + bh / 2))
+                    if d < best_ed:
+                        best_end, best_ed = item, d
+            if best_end is not None:
+                return best_end
         best, best_d = None, 6.0 / k
         for item in page.items:
             dist = self._scene_item_dist(item, x, y)
@@ -2149,9 +2165,16 @@ class PcfApp:
             return
         if item.tags and item.tags[0] == "welderx":
             return    # ERECTION 大叉臂不可点：穿透无动作（用户定稿）
+        # 建模预览模式：点开放端口标记弹动作菜单（继续画管/挂装饰）
+        path = getattr(self, "_preview_path", None)
+        if path and os.path.basename(os.path.normpath(path)) \
+                == "builder_preview.pcf" \
+                and item.tags and item.tags[0] == "openend":
+            self._builder_open_end_menu(str(item.tags[1]))
+            return
         # 建模预览模式：点零件弹属性框（查看/替换/删除）
         path = getattr(self, "_preview_path", None)
-        if path and _os.path.basename(_os.path.normpath(path)) \
+        if path and os.path.basename(os.path.normpath(path)) \
                 == "builder_preview.pcf" \
                 and item.tags and item.tags[0] in ("component", "pipe") \
                 and len(item.tags) > 4:
@@ -2165,6 +2188,32 @@ class PcfApp:
             # 单标签图元（图例等）tags[1] 不存在——不越界
             b = item.tags[1] if len(item.tags) > 1 else ""
             self.status_var.set(tr("选中：{a} {b}").format(a=item.tags[0], b=b))
+
+    def _builder_open_end_menu(self, label):
+        """建模预览点开放端口标记：弹出动作菜单——继续画管（放置零件
+        切到该端口，含支端接驳）/挂管口/挂接图线/删除装饰。"""
+        api = getattr(self, "_builder_api", None)
+        if api is None:
+            return
+        menu = tk.Menu(self.root, tearoff=0)
+        menu.add_command(label=tr("▶ 继续画管：{l}").format(l=label),
+                         command=lambda: api["pick_end"](label))
+        menu.add_separator()
+        menu.add_command(label=tr("◉ 挂管口…"),
+                         command=lambda: api["cap_menu"](label, "nozzle"))
+        menu.add_command(label=tr("⇥ 挂接图线…"),
+                         command=lambda: api["cap_menu"](label, "pipeline"))
+        cap = api["cap_on_label"](label)
+        if cap is not None:
+            kind = (tr("管口") if cap.kind == "nozzle" else tr("接图线"))
+            menu.add_command(
+                label=tr("✕ 删除装饰（{k}）").format(k=kind),
+                command=lambda: api["cap_remove"](label))
+        try:
+            menu.tk_popup(self.root.winfo_pointerx(),
+                          self.root.winfo_pointery())
+        finally:
+            menu.grab_release()
 
     def _on_preview_resize(self):
         """窗口/分栏变化：防抖后全量重放矢量（场景已缓存，无需重新渲染）"""
@@ -5121,36 +5170,16 @@ class PcfApp:
         hostpos_var = tk.StringVar(value="500")
         ttkb.Entry(placef, textvariable=hostpos_var, width=9).grid(
             row=3, column=1, sticky=W, padx=(4, 0), pady=(4, 0))
-        # 端点装饰：管口/接图线（渲染端虚线绘制），信息=CONNECTION-REFERENCE；
-        # 独立开放端口选单（起点除外）——任意元件末端/支端都可挂
-        cap_end_var = tk.StringVar()
-        ttkb.Label(placef, text=tr("装饰端点")).grid(row=4, column=0,
-                                                     sticky=W)
-        cap_end_combo = ttkb.Combobox(placef, textvariable=cap_end_var,
-                                      state="readonly", width=36)
-        cap_end_combo.grid(row=4, column=1, columnspan=3, sticky=EW,
-                           padx=(4, 0))
-        cap_kind_var = tk.StringVar(value=tr("管口"))
-        cap_ref_var = tk.StringVar()
-        ttkb.Label(placef, text=tr("装饰")).grid(row=5, column=0, sticky=W)
-        ttkb.Combobox(placef, textvariable=cap_kind_var, width=8,
-                      values=[tr("管口"), tr("接图线")],
-                      state="readonly").grid(row=5, column=1, sticky=W,
-                                             padx=(4, 0))
-        ttkb.Label(placef, text=tr("信息")).grid(row=5, column=2,
-                                                 sticky=W, padx=(8, 0))
-        ttkb.Entry(placef, textvariable=cap_ref_var, width=18).grid(
-            row=5, column=3, sticky=EW, padx=(4, 0))
-        capf = ttkb.Frame(placef)
-        capf.grid(row=6, column=0, columnspan=4, sticky=W, pady=(4, 0))
-        ttkb.Button(capf, text=tr("放置装饰"), bootstyle=SUCCESS,
-                    command=lambda: place_cap()).pack(side=LEFT, padx=(0, 4))
-        ttkb.Button(capf, text=tr("删除装饰"),
-                    bootstyle=(WARNING, OUTLINE),
-                    command=lambda: remove_cap()).pack(side=LEFT)
+        # 端点装饰（管口/接图线）与「继续画管」都走预览点选：开放端口
+        # 在预览画橙圈标记，单击弹动作菜单；面板只留一行操作提示
+        ttkb.Label(placef,
+                   text=tr("开放端口：在预览里点橙色 ○ 标记"
+                           "（继续画管／挂管口／接图线）"),
+                   bootstyle=INFO).grid(row=4, column=0, columnspan=4,
+                                        sticky=W, pady=(4, 0))
         dir_hint_var = tk.StringVar()
         ttkb.Label(placef, textvariable=dir_hint_var,
-                   bootstyle=INFO).grid(row=7, column=0, columnspan=4,
+                   bootstyle=INFO).grid(row=5, column=0, columnspan=4,
                                         sticky=W, pady=(4, 0))
         placef.columnconfigure(1, weight=1)
         placef.columnconfigure(3, weight=1)
@@ -5210,8 +5239,9 @@ class PcfApp:
             return None
 
         def refresh_cap_ends(chain=None):
-            """装饰端点选单：管线起点 + 全部开放端口（装饰是端点声明，
-            起点被链头件拓扑占用后仍可挂——管口/接图线常在管线入口）。"""
+            """开放端口查找表（预览点选用）：管线起点 + 全部开放端口
+            （装饰是端点声明，起点被链头件拓扑占用后仍可挂——管口/
+            接图线常在管线入口）。"""
             items = []
             if st["items"] and chain is not None:
                 v0 = chain.start_vec or (1.0, 0.0, 0.0)
@@ -5220,13 +5250,6 @@ class PcfApp:
                                      label=tr("管线起点")))
             items += [e for e in (ends_cache or [])]
             cap_ends_cache[:] = items
-            vals = [e.label for e in cap_ends_cache]
-            cap_end_combo.config(values=vals)
-            if vals:
-                if cap_end_var.get() not in vals:
-                    cap_end_var.set(vals[-1])
-            else:
-                cap_end_var.set("")
 
         def refresh_ends():
             # 起点非法（非数字）时 make_chain 抛 ChainError：这里必须容错——
@@ -5246,13 +5269,18 @@ class PcfApp:
                 end_var.set("")
             refresh_cap_ends(chain_ok)
 
-        def sel_cap_end():
-            """装饰端点选单当前选中项（起点或任意开放端口）。"""
-            name = cap_end_var.get()
+        def sel_cap_end(label):
+            """预览点选标记的标签 → 开放端口（起点或任意开放端口）。"""
             for e in cap_ends_cache:
-                if e.label == name:
+                if e.label == label:
                     return e
             return None
+
+        def pick_end(label):
+            """预览点选「继续画管」：放置零件目标端点切到该端口
+            （含 TEE/支管台支端——从分支继续接驳主管链）。"""
+            end_var.set(label)
+            refresh_turn()
 
         def refresh_turn():
             e, mi = sel_end(), sel_part()
@@ -5519,24 +5547,28 @@ class PcfApp:
                          if e is not None and c.owner == e.owner
                          and c.on_branch == ob), None)
 
-        def place_cap():
-            """在装饰端点选单选中的开放端口放置管口/接图线（同端口覆盖）。"""
-            e = sel_cap_end()
+        def cap_menu(label, kind):
+            """预览点选挂装饰：填 CONNECTION-REFERENCE（$=显示换行），
+            同端口已有装饰则覆盖改信息。"""
+            e = sel_cap_end(label)
             if e is None:
-                messagebox.showinfo(tr("管线建模"),
-                                    tr("请选择装饰端点（开放端口）"),
-                                    parent=dlg)
-                return
-            kind = "nozzle" if cap_kind_var.get() == tr("管口") \
-                else "pipeline"
-            ref = cap_ref_var.get().strip()
-            if kind == "pipeline" and not ref:
-                messagebox.showinfo(
-                    tr("管线建模"),
-                    tr("接图线需要填引用信息（如 图号$对侧管线号）"),
-                    parent=dlg)
                 return
             old = _cap_on(e)
+            tip = (tr("管口信息（如 N1$80 mm RFFE 150，$=显示换行）：")
+                   if kind == "nozzle" else
+                   tr("接图引用（如 图号$对侧管线号，$=显示换行）："))
+            ref = simpledialog.askstring(
+                tr("挂管口") if kind == "nozzle" else tr("挂接图线"),
+                tip + "\n" + label,
+                initialvalue=(old.ref if old is not None else ""),
+                parent=dlg)
+            if ref is None:
+                return
+            ref = ref.strip()
+            if kind == "pipeline" and not ref:
+                messagebox.showinfo(tr("管线建模"),
+                                    tr("接图线需要填引用信息"), parent=dlg)
+                return
             if old is not None:
                 old.kind, old.ref = kind, ref
             else:
@@ -5545,9 +5577,9 @@ class PcfApp:
                     kind=kind, ref=ref))
             refresh()
 
-        def remove_cap():
-            """删除装饰端点选单选中端口上的装饰（无装饰时静默返回）。"""
-            e = sel_cap_end()
+        def cap_remove(label):
+            """预览点选删除装饰（该端口无装饰时静默返回）。"""
+            e = sel_cap_end(label)
             if e is None:
                 return
             old = _cap_on(e)
@@ -5604,7 +5636,13 @@ class PcfApp:
                 self.status_var.set(
                     tr("建模预览失败：{err}").format(err=str(exc)[:120]))
                 return
-            self._start_live_preview(preview_tmp, ref_var.get().strip())
+            # 开放端口标记（起点+全部开放端口）：预览点选弹动作菜单
+            marks = []
+            if st["items"]:
+                marks.append((tuple(chain.start), tr("管线起点")))
+            marks += [(tuple(e.pos), e.label) for e in ends_cache]
+            self._start_live_preview(preview_tmp, ref_var.get().strip(),
+                                     open_marks=marks)
 
         def refresh_hint():
             if st["placed"] is None:
@@ -5651,13 +5689,18 @@ class PcfApp:
             if rerender:
                 schedule_render()
 
-        # 预览点零件的属性框经此 API 操作链（清单不进面板）
+        # 预览点零件的属性框经此 API 操作链（清单不进面板）；开放端口
+        # 点选（继续画管/挂装饰）同走此桥
         self._builder_api = {
             "placed": lambda: st["placed"],
             "replace": replace_at,
             "delete": delete_at,
             "refresh": refresh,
             "dlg": dlg,
+            "pick_end": pick_end,
+            "cap_menu": cap_menu,
+            "cap_remove": cap_remove,
+            "cap_on_label": lambda label: _cap_on(sel_cap_end(label)),
         }
 
         def generate():

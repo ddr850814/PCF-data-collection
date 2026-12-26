@@ -374,7 +374,7 @@ def render_preview_scene(pcf_path, north_axis=None, quadrant=None, paper=None,
                          bom_col_ratios=None, cut_col_ratios=None,
                          layout=None, show_bom=None, show_cut_table=None,
                          full_furniture=False,
-                         weld_number_overrides=None):
+                         weld_number_overrides=None, open_marks=None):
     """实时预览（全矢量）：渲染单条管线的纯图面，返回 (SceneModel, RenderResult)。
 
     走矢量场景后端——不经临时 PDF/PyMuPDF 栅格化，GUI 主线程直接回
@@ -421,6 +421,8 @@ def render_preview_scene(pcf_path, north_axis=None, quadrant=None, paper=None,
         options.skew_deg = float(skew_deg)
     # 焊点编号覆盖（预览点击改号/导入 JSON）：空表/None = 纯自动编号
     options.weld_number_overrides = weld_number_overrides or None
+    # 建模预览开放端口标记：GUI 点选弹动作菜单（继续画管/挂装饰）
+    options.open_marks = open_marks or None
 
     docs, cont_map = render_set(pcf_path, encoding=encoding)
     stem = Path(pcf_path).stem
