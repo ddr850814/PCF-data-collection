@@ -4940,12 +4940,10 @@ class PcfApp:
                     command=lambda: self._spec_manager_dialog(
                         dlg, comps, specs, on_spec_changed)).grid(
             row=0, column=4, sticky=W, padx=(6, 0))
-        ttkb.Label(infof, text=tr("PIPING-SPEC（选等级自动填入，可改）"),
-                   bootstyle=SECONDARY).grid(row=1, column=0, columnspan=2,
+        ttkb.Label(infof, text=tr("（选已有等级联动选料；输入新名=自由"
+                                  " PIPING-SPEC）"),
+                   bootstyle=SECONDARY).grid(row=1, column=0, columnspan=4,
                                              sticky=W, pady=(4, 0))
-        ttkb.Entry(infof, textvariable=spec_field_var, width=16).grid(
-            row=1, column=2, columnspan=2, sticky=W, padx=(4, 0),
-            pady=(4, 0))
         infof.columnconfigure(1, weight=1)
         infof.columnconfigure(3, weight=1)
 
