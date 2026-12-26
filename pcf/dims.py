@@ -559,18 +559,23 @@ def _flange_face_index(comp: Component, comps: list[Component],
 def _bolted_face_index(eps, comps: list[Component],
                        graph: geometry.ConnectivityGraph, idx: int,
                        tol: float) -> int | None:
-    """与邻接法兰端点贴合的一端（法兰直连无垫片=螺栓配合面）。"""
-    best: tuple[float, int] | None = None
+    """与邻接法兰端点贴合的一端（法兰直连无垫片=螺栓配合面）。
+
+    两端都贴合法兰（法兰串）时取端点序 1：建模 PCF 端点 0=内侧
+    （先放侧）、1=外侧（新上侧）——已有法兰面保持朝链尾不动，由
+    新上的法兰翻转面来配合，符号翻转语义与放置序一致。"""
+    hits: set[int] = set()
     for other_idx in graph.neighbours(idx):
         other = comps[other_idx]
         if not looks_like_flange(other.type, other.description, other.skey):
             continue
-        for pt in other.connection_points():
-            for n, ep in enumerate(eps[:2]):
-                d = ep.distance_to(pt)
-                if d <= tol and (best is None or d < best[0]):
-                    best = (d, n)
-    return None if best is None else best[1]
+        for n, ep in enumerate(eps[:2]):
+            if any(pt.distance_to(ep) <= tol
+                   for pt in other.connection_points()):
+                hits.add(n)
+    if not hits:
+        return None
+    return 1 if len(hits) > 1 else hits.pop()
 
 
 @dataclass
