@@ -4909,7 +4909,7 @@ class PcfApp:
         self._builder_dialog = dlg
         dlg.title(tr("管线建模"))
         dlg.transient(self.root)
-        dlg.geometry("520x640+60+40")   # 窄面板：预览走主窗口预览区
+        dlg.geometry("480x640+60+40")   # 窄面板：预览走主窗口预览区
 
         st = {"items": [], "placed": None, "error": "", "doc": None,
               "job": 0}
@@ -4971,18 +4971,10 @@ class PcfApp:
         left = ttkb.Frame(body)
         left.pack(fill=BOTH, expand=True)
 
-        # --- 中段双列：选料（左）| 放置（右），压低面板高度 ---
-        midf = ttkb.Frame(dlg)
-        midf.pack(fill=X, padx=8, pady=2)
-        colL = ttkb.Frame(midf)
-        colL.pack(side=LEFT, fill=BOTH, expand=True)
-        colR = ttkb.Frame(midf)
-        colR.pack(side=LEFT, fill=BOTH, expand=True, padx=(6, 0))
-
-        # --- 选料：等级 → 管径 → 零件 ---
-        matf = ttkb.Labelframe(colL, text=tr("选料（等级 → 管径 → 零件）"),
+        # --- 选料：等级 → 管径 → 零件（纵向单列，面板窄） ---
+        matf = ttkb.Labelframe(dlg, text=tr("选料（等级 → 管径 → 零件）"),
                                padding=6)
-        matf.pack(fill=X)
+        matf.pack(fill=X, padx=8, pady=2)
         bore_var = tk.StringVar()
         ttkb.Label(matf, text=tr("管径")).grid(row=0, column=0, sticky=W)
         bore_combo = ttkb.Combobox(matf, textvariable=bore_var,
@@ -5076,9 +5068,9 @@ class PcfApp:
                                                    in specs.specs()])
             refresh_bores()
 
-        # --- 放置：端点 + 方向/长度（右侧列） ---
-        placef = ttkb.Labelframe(colR, text=tr("放置"), padding=6)
-        placef.pack(fill=X)
+        # --- 放置：端点 + 方向/长度 ---
+        placef = ttkb.Labelframe(dlg, text=tr("放置"), padding=6)
+        placef.pack(fill=X, padx=8, pady=2)
         end_var = tk.StringVar()
         ttkb.Label(placef, text=tr("放置端点")).grid(row=0, column=0,
                                                      sticky=W)
