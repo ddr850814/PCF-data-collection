@@ -5005,13 +5005,15 @@ class PcfApp:
             except Exception:
                 pass
             s = spec_var.get()
-            if s == ALL_SPEC:
+            # 自由输入的等级名（不在等级库）：按全元件选料，仅
+            # PIPING-SPEC 写该名——否则选料列表空、放不了件
+            if s == ALL_SPEC or s not in {n for n, _d in specs.specs()}:
                 return list(comps.items)
             return specs.members_for_spec(s)
 
         def refresh_bores():
             s = spec_var.get()
-            if s == ALL_SPEC:
+            if s == ALL_SPEC or s not in {n for n, _d in specs.specs()}:
                 bores = sorted({m.bore for m in members_now()})
             else:
                 bores = specs.allowed_bores(s)
