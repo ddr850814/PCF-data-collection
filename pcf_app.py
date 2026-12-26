@@ -1938,6 +1938,107 @@ class PcfApp:
         code, desc = best.tags[2], best.tags[3]
         var.set(f"{code}  {desc}" if code and desc else (code or desc or ""))
 
+    def _builder_show_props(self, idx):
+        """建模预览点零件 → 属性框：显示该件全部信息；可改现场参数
+        （直管长度/弯头转角/支管转角）、删除该件（链自动修复）。"""
+        api = getattr(self, "_builder_api", None)
+        if not api:
+            return
+        dlg = api["dlg"]
+        if not dlg.winfo_exists():
+            self._builder_api = None
+            return
+        placed = api["placed"]()
+        if not (0 <= idx < len(placed)):
+            return
+        from pcf.editor import vec_label as _vec_label
+        pi = placed[idx]
+        mi = pi.item.material
+        win = ttkb.Toplevel(self.root)
+        win.title(tr("零件属性 · #{n}").format(n=idx + 1))
+        win.transient(self.root)
+        win.resizable(False, False)
+        f = ttkb.Frame(win)
+        f.pack(fill=BOTH, expand=True, padx=14, pady=(12, 4))
+
+        def row(i, label, value):
+            ttkb.Label(f, text=label, bootstyle=SECONDARY).grid(
+                row=i, column=0, sticky=W, padx=(0, 10), pady=2)
+            ttkb.Label(f, text=value).grid(row=i, column=1, sticky=W,
+                                           pady=2)
+        row(0, tr("类别"), mi.category)
+        row(1, tr("料号"), mi.item_code or "—")
+        row(2, tr("压力等级"), mi.rating or "—")
+        row(3, tr("口径"), (f"DN{mi.bore:g}" + (f"×DN{mi.bore2:g}"
+                           if mi.bore2 else "")))
+        row(4, tr("SKEY"), mi.skey or "—")
+        row(5, tr("描述"), (mi.description or "—")[:60])
+        row(6, tr("尺寸参数"), self._builder_param_text(mi, pi.item))
+        row(7, tr("末端方向"), _vec_label(pi.out_vec))
+        row(8, tr("接自"), (f"#{pi.item.parent + 1}"
+                            if pi.item.parent >= 0 else tr("起点")))
+
+        editable = mi.category in ("PIPE", "ELBOW", "TEE", "OLET")
+        val_var = tk.StringVar()
+        if editable:
+            if mi.category == "PIPE":
+                lbl, cur = tr("新长度(mm)"), f"{pi.item.length:g}"
+            elif mi.category == "ELBOW":
+                lbl, cur = tr("新转角(°)"), f"{pi.item.angle:g}"
+            else:
+                lbl, cur = tr("新支管转角(°)"), f"{pi.item.branch_angle:g}"
+            ttkb.Label(f, text=lbl).grid(row=9, column=0, sticky=W,
+                                         pady=(8, 0))
+            ttkb.Entry(f, textvariable=val_var, width=12).grid(
+                row=9, column=1, sticky=W, padx=(0, 6), pady=(8, 0))
+            val_var.set(cur)
+        else:
+            ttkb.Label(f, text=tr("该类别参数在元件库维护"),
+                       bootstyle=SECONDARY).grid(row=9, column=0,
+                                                 columnspan=2, sticky=W,
+                                                 pady=(8, 0))
+        f.columnconfigure(1, weight=1)
+
+        def on_replace():
+            if editable and api["replace"](idx, val_var.get()):
+                win.destroy()
+        btns = ttkb.Frame(win)
+        btns.pack(fill=X, padx=14, pady=(2, 12))
+        if editable:
+            ttkb.Button(btns, text=tr("替换参数"), command=on_replace,
+                        bootstyle=SUCCESS).pack(side=RIGHT, padx=4)
+        if idx == len(placed) - 1:
+            ttkb.Button(btns, text=tr("删除该件（链尾）"),
+                        command=lambda: (api["delete"](idx), win.destroy()),
+                        bootstyle=(WARNING, OUTLINE)).pack(side=RIGHT, padx=4)
+        elif mi.category not in ("PIPE",):
+            ttkb.Label(btns, text=tr("中间件删除会断链，请删链尾后重排"),
+                       bootstyle=SECONDARY).pack(side=RIGHT)
+        else:
+            ttkb.Button(btns, text=tr("删除该件"), command=lambda: (
+                api["delete"](idx), win.destroy()),
+                bootstyle=(WARNING, OUTLINE)).pack(side=RIGHT, padx=4)
+        ttkb.Button(btns, text=tr("关闭"), command=win.destroy,
+                    bootstyle=(SECONDARY, OUTLINE)).pack(side=RIGHT, padx=4)
+
+    def _builder_param_text(self, mi, item):
+        from pcf.editor import elbow_radius, tee_c, tee_m
+        if mi.category == "PIPE":
+            return tr("长度 {l:g} mm").format(l=item.length)
+        if mi.category == "ELBOW":
+            return tr("弯径 {r:g} mm · 转角 {a:g}°").format(
+                r=elbow_radius(mi), a=item.angle)
+        if mi.category == "TEE":
+            return tr("C距 {c:g} · 支距 {m:g} · 支管转角 {a:g}°").format(
+                c=tee_c(mi), m=tee_m(mi), a=item.branch_angle)
+        if mi.category == "OLET":
+            return tr("支距 {m:g} mm · 支管转角 {a:g}°").format(
+                m=tee_m(mi), a=item.branch_angle)
+        if mi.category.startswith("REDUCER"):
+            return tr("DN{a:g}×DN{b:g} · 长 {l:g} mm").format(
+                a=mi.bore, b=mi.bore2, l=mi.thickness)
+        return tr("占距 {t:g} mm").format(t=mi.thickness)
+
     def _on_preview_hover(self, e):
         """未拖动时悬停最近焊点：橙色圈 + 手型 + 编号提示，引导点击改号。
         北向标热区优先：手型 + 象限切换提示（借用焊点悬停的状态恢复机制）。
@@ -2043,6 +2144,18 @@ class PcfApp:
             return
         if item.tags and item.tags[0] == "welderx":
             return    # ERECTION 大叉臂不可点：穿透无动作（用户定稿）
+        # 建模预览模式：点零件弹属性框（查看/替换/删除）
+        path = getattr(self, "_preview_path", None)
+        if path and _os.path.basename(_os.path.normpath(path)) \
+                == "builder_preview.pcf" \
+                and item.tags and item.tags[0] in ("component", "pipe") \
+                and len(item.tags) > 4:
+            try:
+                idx = int(item.tags[4])
+            except ValueError:
+                return
+            self._builder_show_props(idx)
+            return
         if item.tags:
             # 单标签图元（图例等）tags[1] 不存在——不越界
             b = item.tags[1] if len(item.tags) > 1 else ""
@@ -4796,7 +4909,7 @@ class PcfApp:
         self._builder_dialog = dlg
         dlg.title(tr("管线建模"))
         dlg.transient(self.root)
-        dlg.geometry("520x760+60+40")   # 窄面板：预览走主窗口预览区
+        dlg.geometry("520x640+60+40")   # 窄面板：预览走主窗口预览区
 
         st = {"items": [], "placed": None, "error": "", "doc": None,
               "job": 0}
@@ -4858,8 +4971,16 @@ class PcfApp:
         left = ttkb.Frame(body)
         left.pack(fill=BOTH, expand=True)
 
+        # --- 中段双列：选料（左）| 放置（右），压低面板高度 ---
+        midf = ttkb.Frame(dlg)
+        midf.pack(fill=X, padx=8, pady=2)
+        colL = ttkb.Frame(midf)
+        colL.pack(side=LEFT, fill=BOTH, expand=True)
+        colR = ttkb.Frame(midf)
+        colR.pack(side=LEFT, fill=BOTH, expand=True, padx=(6, 0))
+
         # --- 选料：等级 → 管径 → 零件 ---
-        matf = ttkb.Labelframe(left, text=tr("选料（等级 → 管径 → 零件）"),
+        matf = ttkb.Labelframe(colL, text=tr("选料（等级 → 管径 → 零件）"),
                                padding=6)
         matf.pack(fill=X)
         bore_var = tk.StringVar()
@@ -4877,7 +4998,7 @@ class PcfApp:
         parts_list = tk.Listbox(matf, height=7, exportselection=False)
         parts_list.grid(row=1, column=0, columnspan=4, sticky=EW, pady=(4, 0))
         desc_var = tk.StringVar()
-        ttkb.Label(matf, textvariable=desc_var, wraplength=340,
+        ttkb.Label(matf, textvariable=desc_var, wraplength=300,
                    bootstyle=SECONDARY).grid(row=2, column=0, columnspan=4,
                                              sticky=EW, pady=(4, 0))
         matf.columnconfigure(1, weight=1)
@@ -4955,9 +5076,9 @@ class PcfApp:
                                                    in specs.specs()])
             refresh_bores()
 
-        # --- 放置：端点 + 方向/长度 ---
-        placef = ttkb.Labelframe(left, text=tr("放置"), padding=6)
-        placef.pack(fill=X, pady=(6, 0))
+        # --- 放置：端点 + 方向/长度（右侧列） ---
+        placef = ttkb.Labelframe(colR, text=tr("放置"), padding=6)
+        placef.pack(fill=X)
         end_var = tk.StringVar()
         ttkb.Label(placef, text=tr("放置端点")).grid(row=0, column=0,
                                                      sticky=W)
@@ -5122,98 +5243,94 @@ class PcfApp:
                                          on_branch=e.kind == "branch"))
             refresh()
 
-        # --- 已放置列表 + 操作 ---
-        tree = ttkb.Treeview(left, columns=("no", "cat", "code", "param",
-                                            "out", "from"),
-                             show="headings", height=9)
-        for cid, (text, w, anchor) in zip(
-                ("no", "cat", "code", "param", "out", "from"),
-                ((tr("#"), 34, E), (tr("类别"), 62, W), (tr("料号"), 104, W),
-                 (tr("参数"), 110, W), (tr("末端方向"), 128, W),
-                 (tr("接自"), 50, E))):
-            tree.heading(cid, text=text)
-            tree.column(cid, width=w, anchor=anchor, stretch=False)
-        tree.pack(fill=BOTH, expand=True, pady=(6, 0))
+        # --- 已放置清单不进面板（链顺序是内部数据）：预览里点零件弹属性，
+        # 替换/删除经 _builder_api 由属性框操作 ---
+        def _comp_param_text(mi, item):
+            if mi.category == "PIPE":
+                return tr("长度 {l:g} mm").format(l=item.length)
+            if mi.category == "ELBOW":
+                return tr("弯径 {r:g} mm · 转角 {a:g}°").format(
+                    r=elbow_radius(mi), a=item.angle)
+            if mi.category == "TEE":
+                return tr("C距 {c:g} · 支距 {m:g} · 支管转角 {a:g}°").format(
+                    c=tee_c(mi), m=tee_m(mi), a=item.branch_angle)
+            if mi.category == "OLET":
+                return tr("支距 {m:g} mm · 支管转角 {a:g}°").format(
+                    m=tee_m(mi), a=item.branch_angle)
+            if mi.category.startswith("REDUCER"):
+                return tr("DN{a:g}×DN{b:g} · 长 {l:g} mm").format(
+                    a=mi.bore, b=mi.bore2, l=mi.thickness)
+            return tr("占距 {t:g} mm").format(t=mi.thickness)
 
-        def refresh_tree():
-            tree.delete(*tree.get_children())
-            for i, p in enumerate(st["placed"] or []):
-                mi = p.item.material
-                if mi.category == "PIPE":
-                    param = tr("长 {l:g}").format(l=p.item.length)
-                elif mi.category == "ELBOW":
-                    param = tr("R={r:g}  {a:g}°").format(
-                        r=elbow_radius(mi), a=p.turn_angle)
-                elif mi.category == "TEE":
-                    param = tr("C={c:g} M={m:g} 支{a:g}°").format(
-                        c=tee_c(mi), m=tee_m(mi), a=p.item.branch_angle)
-                elif mi.category == "OLET":
-                    param = tr("M={m:g} 支{a:g}°").format(
-                        m=tee_m(mi), a=p.item.branch_angle)
-                elif mi.category.startswith("REDUCER"):
-                    param = tr("DN{a:g}×DN{b:g} 长{l:g}").format(
-                        a=mi.bore, b=mi.bore2, l=mi.thickness)
-                else:
-                    param = tr("占距 {t:g}").format(t=mi.thickness)
-                tree.insert("", END, iid=str(i), values=(
-                    i + 1, mi.category, mi.item_code, param,
-                    vec_label(p.out_vec),
-                    p.item.parent + 1 if p.item.parent >= 0
-                    else tr("起点")))
-
-        def replace_sel():
-            sel = tree.selection()
-            if not sel:
-                messagebox.showinfo(tr("管线建模"), tr("请先选中要替换的行"),
-                                    parent=dlg)
-                return
-            i = int(sel[0])
+        def replace_at(i, value_text):
+            """属性框替换：PIPE 改长度、ELBOW 改转角、TEE/OLET 改支角；
+            其余类别参数在元件库维护。"""
             it = st["items"][i]
             cat = it.material.category
-            if cat in ("FLANGE", "FLANGE-BLIND", "VALVE", "GASKET",
-                       "REDUCER-CONCENTRIC", "REDUCER-ECCENTRIC"):
-                messagebox.showinfo(tr("管线建模"),
-                                    tr("该类别参数在材料库维护；替换请删除后"
-                                       "重放"), parent=dlg)
-                return
+            try:
+                v = float(value_text)
+            except ValueError:
+                messagebox.showwarning(tr("管线建模"),
+                                       tr("参数必须是数字"), parent=dlg)
+                return False
             if cat == "PIPE":
-                try:
-                    ln = float(len_var.get())
-                except ValueError:
-                    ln = 0.0
-                if ln <= 0:
-                    messagebox.showinfo(tr("管线建模"),
-                                        tr("输入新长度后点替换"), parent=dlg)
-                    return
-                st["items"][i] = ChainItem(it.material, length=ln,
+                if v <= 0:
+                    messagebox.showwarning(tr("管线建模"),
+                                           tr("直管长度必须大于 0"),
+                                           parent=dlg)
+                    return False
+                st["items"][i] = ChainItem(it.material, length=v,
                                            parent=it.parent,
                                            on_branch=it.on_branch)
             elif cat == "ELBOW":
-                try:
-                    ang = float(turn_var.get())
-                except ValueError:
-                    ang = float("nan")
-                if not (-360.0 <= ang <= 360.0):
-                    messagebox.showinfo(tr("管线建模"),
-                                        tr("输入新转角（-360~360 度数）后点替换"),
-                                        parent=dlg)
-                    return
-                st["items"][i] = ChainItem(it.material, angle=ang,
+                if not (-360.0 <= v <= 360.0):
+                    messagebox.showwarning(tr("管线建模"),
+                                           tr("转角范围 -360~360"),
+                                           parent=dlg)
+                    return False
+                st["items"][i] = ChainItem(it.material, angle=v,
                                            parent=it.parent,
                                            on_branch=it.on_branch)
-            else:  # TEE / OLET
-                try:
-                    ang = float(branch_var.get())
-                except ValueError:
-                    ang = float("nan")
-                if not (-360.0 <= ang <= 360.0):
-                    messagebox.showinfo(tr("管线建模"),
-                                        tr("输入新支管转角（-360~360 度数）后"
-                                           "点替换"), parent=dlg)
-                    return
-                st["items"][i] = ChainItem(it.material, branch_angle=ang,
+            elif cat in ("TEE", "OLET"):
+                if not (-360.0 <= v <= 360.0):
+                    messagebox.showwarning(tr("管线建模"),
+                                           tr("支管转角范围 -360~360"),
+                                           parent=dlg)
+                    return False
+                st["items"][i] = ChainItem(it.material, branch_angle=v,
                                            parent=it.parent,
                                            on_branch=it.on_branch)
+            else:
+                messagebox.showinfo(tr("管线建模"),
+                                    tr("该类别参数在元件库维护；删除后重放"),
+                                    parent=dlg)
+                return False
+            refresh()
+            return True
+
+        def delete_at(i):
+            """删除第 i 件（含链修复）：下游直接子件继承其接驳父，其余
+            下游序号前移；几何由 refresh 全量重建。"""
+            items = st["items"]
+            if not (0 <= i < len(items)):
+                return
+            del_parent = (items[i].parent if items[i].parent >= 0
+                          else i - 1)
+            del_on_branch = items[i].on_branch
+            new_items = []
+            for j, it in enumerate(items):
+                if j == i:
+                    continue
+                p, ob = it.parent, it.on_branch
+                if p == i:
+                    p, ob = del_parent, del_on_branch
+                elif p > i:
+                    p -= 1
+                new_items.append(ChainItem(it.material, length=it.length,
+                                           angle=it.angle,
+                                           branch_angle=it.branch_angle,
+                                           parent=p, on_branch=ob))
+            st["items"][:] = new_items
             refresh()
 
         def drop_tail():
@@ -5227,22 +5344,22 @@ class PcfApp:
                 st["items"].clear()
                 refresh()
 
-        ops = ttkb.Frame(left)
-        ops.pack(fill=X, pady=(6, 0))
+        ops = ttkb.Frame(dlg)
+        ops.pack(fill=X, padx=8, pady=(6, 0))
         ttkb.Button(ops, text=tr("放置所选零件"), command=place_part,
                     bootstyle=SUCCESS).pack(side=LEFT, padx=2)
-        ttkb.Button(ops, text=tr("替换选中"), command=replace_sel).pack(
-            side=LEFT, padx=2)
         ttkb.Button(ops, text=tr("删除链尾"), command=drop_tail,
                     bootstyle=(WARNING, OUTLINE)).pack(side=LEFT, padx=2)
         ttkb.Button(ops, text=tr("清空"), command=clear_all,
                     bootstyle=(DANGER, OUTLINE)).pack(side=LEFT, padx=2)
+        ttkb.Label(ops, text=tr("｜预览中点零件可查看属性/替换/删除"),
+                   bootstyle=SECONDARY).pack(side=LEFT, padx=6)
 
         hint_var = tk.StringVar()
-        hint_lbl = ttkb.Label(left, textvariable=hint_var, wraplength=380)
-        hint_lbl.pack(fill=X, pady=(6, 0))
-        ttkb.Button(left, text=tr("生成 PCF..."), command=lambda: generate(),
-                    bootstyle=PRIMARY).pack(fill=X, pady=(6, 0))
+        hint_lbl = ttkb.Label(dlg, textvariable=hint_var, wraplength=500)
+        hint_lbl.pack(fill=X, padx=8, pady=(6, 0))
+        ttkb.Button(dlg, text=tr("生成 PCF..."), command=lambda: generate(),
+                    bootstyle=PRIMARY).pack(fill=X, padx=8, pady=(6, 8))
 
         # --- 实时预览：复用主窗口预览区（临时 PCF → 主窗口渲染管线） ---
         preview_tmp = os.path.join(data_dir(), "builder_preview.pcf")
@@ -5301,12 +5418,20 @@ class PcfApp:
                 st["placed"] = None
                 st["error"] = str(exc)
                 st["doc"] = None
-            refresh_tree()
             refresh_ends()
             refresh_turn()
             refresh_hint()
             if rerender:
                 schedule_render()
+
+        # 预览点零件的属性框经此 API 操作链（清单不进面板）
+        self._builder_api = {
+            "placed": lambda: st["placed"],
+            "replace": replace_at,
+            "delete": delete_at,
+            "refresh": refresh,
+            "dlg": dlg,
+        }
 
         def generate():
             if st["placed"] is None or st["doc"] is None:

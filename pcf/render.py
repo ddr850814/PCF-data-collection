@@ -2451,11 +2451,12 @@ def _render_document(
     projector.pipeline_colors = bool(pcolors)
     for idx, (comp, ref) in enumerate(comps):
         # 语义标签：直管段按管线号（拆图/分图按 run 定位），其余元件按
-        # UCI（缺省退回序号）。后两位带 ITEM-CODE/描述：GUI 预览悬停提示
-        # 用；PDF 出图后端原样忽略。
+        # UCI（缺省退回序号）。中间两位带 ITEM-CODE/描述：GUI 预览悬停
+        # 提示用；末位带文档序号（0 基 enumerate）供建模预览点选零件定
+        # 位（直管也要能拾取，故统一追加）；PDF 出图后端原样忽略。
         tag = (("pipe", ref) if classify(comp.type, comp.skey) == "PIPE"
                else ("component", comp.uci or str(idx)))
-        tag = tag + (comp.item_code or "", comp.description or "")
+        tag = tag + (comp.item_code or "", comp.description or "", str(idx))
         try:
             with canvas.tagged(*tag):
                 rgb = pcolors.get(ref or "")
