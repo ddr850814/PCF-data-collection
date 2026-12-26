@@ -74,7 +74,7 @@ def build_document(chain: ChainModel, reference: str,
     pl = Pipeline(reference=reference)
     pl.raw_line = f"PIPELINE-REFERENCE   {reference}"
     if piping_spec:
-        pl.header_lines.append(_attr("PIPPING-SPEC", piping_spec))
+        pl.header_lines.append(_attr("PIPING-SPEC", piping_spec))
     pl.header_lines.append(_attr("HIGHEST-WELD-NUMBER", "1    1024"))
     doc.pipelines.append(pl)
 
@@ -118,7 +118,7 @@ def build_document(chain: ChainModel, reference: str,
         if mi.description:
             comp.attributes.append(_attr("ITEM-DESCRIPTION", mi.description))
         if piping_spec:
-            comp.attributes.append(_attr("PIPPING-SPEC", piping_spec))
+            comp.attributes.append(_attr("PIPING-SPEC", piping_spec))
         comp.attributes.append(AttrLine(f"{_INDENT}FABRICATION-ITEM"))
         if mi.weight:
             comp.attributes.append(_attr("WEIGHT", f"{mi.weight:g}"))

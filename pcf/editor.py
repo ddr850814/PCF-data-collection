@@ -107,7 +107,7 @@ class MaterialItem:
     bore: float = 0.0            # 主口径 DN mm（必须 ∈ 管径表）
     bore2: float = 0.0           # 副口径：变径小端/TEE·OLET 支径
     connection: str = ""         # 端口类型（等级引用行配）
-    piping_spec: str = ""        # 等级名（PIPPING-SPEC 语义）
+    piping_spec: str = ""        # 等级名（PIPING-SPEC 语义）
     thickness: float = 0.0       # 轴向占距（语义随类别）
     bend_radius: float = 0.0     # ELBOW 弯径（0=1.5×NPS）
     c_len: float = 0.0           # TEE C 距（0=1×NPS）
@@ -439,7 +439,8 @@ class ComponentsLibrary:
 
     @staticmethod
     def from_document(doc) -> list[MaterialItem]:
-        """从已解析 PCF 聚合（套名缺省""；实测口径自动补进管径表）。"""
+        """从已解析 PCF 聚合（视图层带实测 SKEY/描述/端面/规格，供导入
+        流程自动建等级用；元件库落库时只写尺寸）。"""
         out: dict[tuple, MaterialItem] = {}
         for pl in doc.pipelines:
             for c in pl.components:
@@ -484,12 +485,19 @@ class ComponentsLibrary:
                     c_len = round(math.dist(eps[0].xyz, centres[0].xyz))
                 if cat == "REDUCER-ECCENTRIC" and len(eps) >= 2:
                     ecc = round(abs(eps[1].z - eps[0].z))
-                key = (cat, code, round(bore, 1), round(bore2, 1))
+                spec = (c.get("PIPING-SPEC") or "").strip()
+                key = (cat, code, spec, round(bore, 1), round(bore2, 1))
                 if key not in out:
-                    # 元件库只存尺寸：SKEY/描述/端面/规格由等级库配置
                     out[key] = MaterialItem(
-                        category=cat, item_code=code, set_name="",
+                        category=cat, item_code=code,
+                        set_name=spec if spec else "",
                         bore=bore, bore2=bore2,
+                        connection=(eps[0].connection_type if eps else
+                                    (branches[0].connection_type
+                                     if branches else "")) or "",
+                        piping_spec=spec,
+                        skey=c.get("SKEY") or "",
+                        description=c.get("ITEM-DESCRIPTION") or "",
                         thickness=thk,
                         bend_radius=(c_len if cat == "ELBOW" else 0.0),
                         c_len=(c_len if cat == "TEE" else 0.0),
@@ -498,19 +506,41 @@ class ComponentsLibrary:
                         weight=weight)
         return list(out.values())
 
-    def import_document(self, doc) -> int:
-        """导入并落库（实测口径自动补进管径表），返回条数。"""
-        n = 0
-        for mi in self.from_document(doc):
-            with self._connect() as conn:
-                for v in (mi.bore, mi.bore2):
-                    if v:
-                        conn.execute(
-                            "INSERT OR IGNORE INTO bore_table(bore) "
-                            "VALUES(?)", (round(v, 1),))
-            self.add(mi)
-            n += 1
-        return n
+    def import_document(self, doc, specs: "SpecsLibrary | None" = None,
+                        log=None) -> int:
+        """导入并落库：尺寸入元件库（套名=PIPING-SPEC，实测口径自动补
+        管径表）；同时按 PIPING-SPEC 自动建等级并引用各套（实测 SKEY/
+        描述/端面写入引用行）。返回条数；等级操作结果经 log(str) 回报。"""
+        items = self.from_document(doc)
+        groups: dict[tuple, list[MaterialItem]] = {}
+        for mi in items:
+            groups.setdefault(
+                (mi.category, mi.item_code, mi.set_name), []).append(mi)
+        ref_plan: list[tuple[str, int, MaterialItem]] = []
+        for (cat, code, set_name), rows in groups.items():
+            for r in rows:
+                with self._connect() as conn:
+                    for v in (r.bore, r.bore2):
+                        if v:
+                            conn.execute(
+                                "INSERT OR IGNORE INTO bore_table(bore) "
+                                "VALUES(?)", (round(v, 1),))
+                self.add(r)
+            if specs is None or not set_name:
+                continue
+            tid = next((s.set_id for s in self.sets
+                        if s.category == cat and s.item_code == code
+                        and s.set_name == set_name), None)
+            if tid is not None:
+                ref_plan.append((set_name, tid, rows[0]))
+        if specs is not None:
+            for spec, set_id, first in ref_plan:
+                if specs.add_spec(spec):
+                    if log:
+                        log(tr("已建等级 {s}").format(s=spec))
+                specs.add_ref(spec, set_id, 0, 0, first.connection,
+                              first.skey, first.description)
+        return len(items)
 
 
 # ---------------------------------------------------------------------------

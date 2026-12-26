@@ -4257,15 +4257,17 @@ class PcfApp:
             if not paths:
                 return
             from pcf import load as pcf_load
+            from pcf.editor import SpecsLibrary
+            specs = SpecsLibrary(lib)
             n = fail = 0
             for p in paths:
                 try:
-                    n += lib.import_document(pcf_load(p))
+                    n += lib.import_document(pcf_load(p), specs)
                 except Exception:
                     fail += 1
             refresh()
-            msg = tr("导入处理 {n} 条，库内共 {t} 条").format(
-                n=n, t=len(lib.items))
+            msg = tr("导入处理 {n} 条，库内共 {t} 条（按 PIPING-SPEC 自动"
+                     "建等级并引用）").format(n=n, t=len(lib.items))
             if fail:
                 msg += tr("（{fail} 个文件失败）").format(fail=fail)
             self.status_var.set(tr("元件库：") + msg)
@@ -4561,7 +4563,7 @@ class PcfApp:
         def new_spec():
             name = simpledialog.askstring(
                 tr("新建等级"),
-                tr("等级名称（即 PCF 的 PIPPING-SPEC）："), parent=w)
+                tr("等级名称（即 PCF 的 PIPING-SPEC）："), parent=w)
             if name:
                 if not specs.add_spec(name):
                     messagebox.showwarning(tr("等级管理"),
@@ -4745,7 +4747,7 @@ class PcfApp:
         spec_var = tk.StringVar(value=ALL_SPEC)
         for i, (label, var, width) in enumerate((
                 (tr("管线号"), ref_var, 16),
-                (tr("PIPPING-SPEC"), spec_field_var, 12),
+                (tr("PIPING-SPEC"), spec_field_var, 12),
                 (tr("起点N"), sn_var, 9), (tr("E"), se_var, 9),
                 (tr("EL"), sz_var, 9))):
             ttkb.Label(top, text=label).grid(row=0, column=i * 2,
