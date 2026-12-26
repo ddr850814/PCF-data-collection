@@ -4933,8 +4933,8 @@ class PcfApp:
             row=0, column=1, sticky=EW, padx=(4, 0))
         ttkb.Label(infof, text=tr("等级")).grid(row=0, column=2,
                                                 sticky=W, padx=(12, 0))
-        spec_combo = ttkb.Combobox(infof, textvariable=spec_var,
-                                   state="readonly", width=18)
+        # 可输入：选已有等级联动选料；输入新名=自由 spec（仅写 PIPING-SPEC）
+        spec_combo = ttkb.Combobox(infof, textvariable=spec_var, width=18)
         spec_combo.grid(row=0, column=3, sticky=EW, padx=(4, 0))
         ttkb.Button(infof, text=tr("管理..."),
                     command=lambda: self._spec_manager_dialog(
