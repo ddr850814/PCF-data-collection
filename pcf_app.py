@@ -4217,15 +4217,16 @@ class PcfApp:
 
         body = ttkb.Frame(dlg)
         body.pack(fill=BOTH, expand=True, padx=10, pady=(8, 0))
-        cols = ("category", "code", "set", "bore", "bore2", "thk", "rad",
-                "m", "ecc", "weight")
+        cols = ("category", "code", "set", "bore", "bore2", "rating", "thk",
+                "rad", "m", "ecc", "weight")
         tree = ttkb.Treeview(body, columns=cols, show="headings")
         for cid, (text, w, anchor) in zip(cols, (
                 (tr("类别"), 120, W), (tr("料号"), 120, W),
                 (tr("尺寸套"), 90, W), (tr("主径"), 50, E),
-                (tr("副径"), 50, E), (tr("占距"), 50, E),
-                (tr("弯径"), 50, E), (tr("支距M"), 50, E),
-                (tr("落差"), 46, E), (tr("重量kg"), 60, E))):
+                (tr("副径"), 50, E), (tr("压力等级"), 70, CENTER),
+                (tr("占距"), 50, E), (tr("弯径"), 50, E),
+                (tr("支距M"), 50, E), (tr("落差"), 46, E),
+                (tr("重量kg"), 60, E))):
             tree.heading(cid, text=text)
             tree.column(cid, width=w, anchor=anchor, stretch=False)
         vsb = ttkb.Scrollbar(body, orient=VERTICAL, command=tree.yview)
@@ -4240,6 +4241,7 @@ class PcfApp:
                     mi.category, mi.item_code, mi.set_name,
                     f"{mi.bore:g}" if mi.bore else "",
                     f"{mi.bore2:g}" if mi.bore2 else "",
+                    mi.rating,
                     f"{mi.thickness:g}" if mi.thickness else "",
                     f"{mi.bend_radius:g}" if mi.bend_radius else "",
                     f"{mi.m_len:g}" if mi.m_len else "",
@@ -4260,17 +4262,29 @@ class PcfApp:
             from pcf.editor import SpecsLibrary
             specs = SpecsLibrary(lib)
             n = fail = 0
+            conflicts: list[str] = []
+
+            def log(msg):
+                conflicts.append(msg)
             for p in paths:
                 try:
-                    n += lib.import_document(pcf_load(p), specs)
+                    n += lib.import_document(pcf_load(p), specs, log=log)
                 except Exception:
                     fail += 1
             refresh()
             msg = tr("导入处理 {n} 条，库内共 {t} 条（按 PIPING-SPEC 自动"
                      "建等级并引用）").format(n=n, t=len(lib.items))
+            if conflicts:
+                msg += "\n" + "\n".join(conflicts[:6]) + (
+                    tr("\n…共 {n} 条尺寸覆盖")
+                    .format(n=len(conflicts)) if len(conflicts) > 6 else "")
             if fail:
                 msg += tr("（{fail} 个文件失败）").format(fail=fail)
             self.status_var.set(tr("元件库：") + msg)
+            if conflicts:
+                messagebox.showinfo(
+                    tr("元件库"), tr("导入完成，存在尺寸覆盖（保留最新）：\n")
+                    + msg, parent=dlg)
 
         def edit_dialog(item):
             from pcf.editor import (CATEGORIES, CATEGORY_FIELDS,
@@ -4278,6 +4292,7 @@ class PcfApp:
             FIELD_LABELS = {
                 "bore": tr("主口径 DN(mm)"),
                 "bore2": tr("副口径 DN(mm)"),
+                "rating": tr("压力等级(CL150/PN16…)"),
                 "thickness": tr("占距(mm)"),
                 "bend_radius": tr("弯径(mm,0=1.5×NPS)"),
                 "c_len": tr("三通C距(mm,0=1×NPS)"),
@@ -4296,8 +4311,8 @@ class PcfApp:
                  for k in ("item_code", "set_name")}
             cat_var = tk.StringVar(value=base.category)
             size_vars: dict[str, tk.StringVar] = {}
-            for f in ("bore", "bore2", "thickness", "bend_radius", "c_len",
-                      "m_len", "ecc_drop", "flat_dir", "weight"):
+            for f in ("bore", "bore2", "rating", "thickness", "bend_radius",
+                      "c_len", "m_len", "ecc_drop", "flat_dir", "weight"):
                 val = getattr(base, f, "")
                 size_vars[f] = tk.StringVar(
                     value=(f"{val:g}" if isinstance(val, (int, float))
@@ -4331,7 +4346,9 @@ class PcfApp:
                 for child in fields_frame.grid_slaves():
                     child.destroy()
                 cat = cat_var.get()
-                fields = ("bore",) + CATEGORY_FIELDS.get(cat, ("weight",))
+                # 压力等级恒显示（PCF 无专门字段，导入留空人工分配）
+                fields = ("bore", "rating") + CATEGORY_FIELDS.get(
+                    cat, ("weight",))
                 if cat.startswith("REDUCER"):
                     fields += ("flat_dir",)
                 bore_values = [f"{b:g}" for b in lib.bores()]
@@ -4375,6 +4392,7 @@ class PcfApp:
                     set_name=v["set_name"].get().strip(),
                     bore=bore,
                     bore2=num("bore2"),
+                    rating=size_vars["rating"].get().strip().upper(),
                     thickness=(num("thickness")
                                or default_thickness(cat, bore)),
                     bend_radius=num("bend_radius"),

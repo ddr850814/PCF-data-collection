@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import sqlite3
 from dataclasses import dataclass, field
 
@@ -114,6 +115,8 @@ class MaterialItem:
     m_len: float = 0.0           # TEE/OLET 支距 M（0=1×NPS支）
     ecc_drop: float = 0.0        # REDUCER-ECCENTRIC 偏心落差
     flat_dir: str = ""
+    rating: str = ""             # 压力等级（CL150/PN16/3000#…；导入后人工
+                                 # 分配，新建必填；同口径不同压力等级并存）
     weight: float = 0.0
     set_id: int = 0              # 元件库 sets.id（入库定位）
 
@@ -280,9 +283,20 @@ class ComponentsLibrary:
                 c_len REAL NOT NULL DEFAULT 0,
                 m_len REAL NOT NULL DEFAULT 0,
                 ecc_drop REAL NOT NULL DEFAULT 0,
-                weight REAL NOT NULL DEFAULT 0,
-                UNIQUE(set_id, bore, bore2)
+                rating TEXT NOT NULL DEFAULT '',
+                weight REAL NOT NULL DEFAULT 0
             )""")
+        # 旧 sizes 表缺 rating 列：补齐（压力等级显式字段，同口径不同
+        # 压力等级并存为不同行，不覆盖）
+        size_cols = {r[1] for r in conn.execute(
+            "PRAGMA table_info(sizes)").fetchall()}
+        if "rating" not in size_cols:
+            try:
+                conn.execute("ALTER TABLE sizes ADD COLUMN rating "
+                             "TEXT NOT NULL DEFAULT ''")
+                conn.commit()
+            except sqlite3.OperationalError:
+                pass
         self._migrate_legacy(conn)
         return conn
 
@@ -370,19 +384,23 @@ class ComponentsLibrary:
                 bore=float(r[4]), bore2=float(r[5]), thickness=float(r[6]),
                 bend_radius=float(r[7]), c_len=float(r[8]),
                 m_len=float(r[9]), ecc_drop=float(r[10]),
-                weight=float(r[11])) for r in conn.execute(
+                rating=r[11], weight=float(r[12])) for r in conn.execute(
                 "SELECT s.set_id,t.category,t.item_code,t.set_name,"
                 "s.bore,s.bore2,s.thickness,s.bend_radius,s.c_len,s.m_len,"
-                "s.ecc_drop,s.weight FROM sizes s "
+                "s.ecc_drop,s.rating,s.weight FROM sizes s "
                 "JOIN sets t ON t.id=s.set_id "
-                "ORDER BY t.category,t.item_code,t.set_name,s.bore,s.bore2"
+                "ORDER BY t.category,t.item_code,t.set_name,s.bore,s.bore2,"
+                "s.rating"
             ).fetchall()]
 
     def items_of_set(self, set_id: int) -> list[MaterialItem]:
         return [it for it in self.items if it.set_id == set_id]
 
     def add(self, item: MaterialItem) -> None:
-        """新增/覆盖尺寸行；口径必须在管径表中（否则抛 ValueError）。"""
+        """新增/覆盖尺寸行；口径必须在管径表中（否则抛 ValueError）。
+
+        行键 =（套, 主径, 副径, 压力等级）：同口径不同压力等级并存为
+        不同行（PCF 无压力字段，导入留空后人工分配），不互相覆盖。"""
         with self._connect() as conn:
             self._check_bore(conn, item.bore, item.bore2)
             row = conn.execute(
@@ -397,21 +415,34 @@ class ComponentsLibrary:
                     "VALUES(?,?,?)",
                     (item.category, item.item_code, item.set_name))
                 tid = cur.lastrowid
-            conn.execute(
-                "INSERT OR REPLACE INTO sizes(set_id,bore,bore2,thickness,"
-                "bend_radius,c_len,m_len,ecc_drop,weight) "
-                "VALUES(?,?,?,?,?,?,?,?,?)",
-                (tid, item.bore, item.bore2, item.thickness,
-                 item.bend_radius, item.c_len, item.m_len, item.ecc_drop,
-                 item.weight))
+            existing = conn.execute(
+                "SELECT id FROM sizes WHERE set_id=? AND ABS(bore-?)<0.05 "
+                "AND ABS(bore2-?)<0.05 AND rating=?",
+                (tid, round(item.bore, 1), round(item.bore2, 1),
+                 item.rating or "")).fetchone()
+            if existing:
+                conn.execute(
+                    "UPDATE sizes SET thickness=?,bend_radius=?,c_len=?,"
+                    "m_len=?,ecc_drop=?,weight=? WHERE id=?",
+                    (item.thickness, item.bend_radius, item.c_len,
+                     item.m_len, item.ecc_drop, item.weight, existing[0]))
+            else:
+                conn.execute(
+                    "INSERT INTO sizes(set_id,bore,bore2,thickness,"
+                    "bend_radius,c_len,m_len,ecc_drop,rating,weight) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    (tid, item.bore, item.bore2, item.thickness,
+                     item.bend_radius, item.c_len, item.m_len,
+                     item.ecc_drop, item.rating or "", item.weight))
         self.load()
 
     def remove(self, item: MaterialItem) -> None:
         with self._connect() as conn:
             conn.execute(
                 "DELETE FROM sizes WHERE set_id=? AND ABS(bore-?)<0.05 "
-                "AND ABS(bore2-?)<0.05",
-                (item.set_id, round(item.bore, 1), round(item.bore2, 1)))
+                "AND ABS(bore2-?)<0.05 AND rating=?",
+                (item.set_id, round(item.bore, 1), round(item.bore2, 1),
+                 item.rating or ""))
         self.load()
 
     def delete_set(self, item: MaterialItem) -> None:
@@ -509,6 +540,25 @@ class ComponentsLibrary:
                             conn.execute(
                                 "INSERT OR IGNORE INTO bore_table(bore) "
                                 "VALUES(?)", (round(v, 1),))
+                # 同料号同口径尺寸冲突检测：覆盖保留最新，差异 >1mm 汇报
+                tid_old = next((s.set_id for s in self.sets
+                                if s.category == cat and s.item_code == code
+                                and s.set_name == set_name), None)
+                old = next((x for x in self.items_of_set(tid_old)
+                            if abs(x.bore - r.bore) < 0.05
+                            and abs(x.bore2 - r.bore2) < 0.05
+                            and (x.rating or "") == (r.rating or "")),
+                           None) if tid_old is not None else None
+                if old is not None:
+                    _SIZE_FIELDS = (("thickness", "占距"), ("bend_radius",
+                                  "弯径"), ("c_len", "C距"), ("m_len", "M距"),
+                                  ("ecc_drop", "落差"), ("weight", "重量"))
+                    diffs = [f"{label} {getattr(old, f):g}→{getattr(r, f):g}"
+                             for f, label in _SIZE_FIELDS
+                             if abs(getattr(old, f) - getattr(r, f)) > 1.0]
+                    if diffs and log:
+                        log(tr("{code} DN{b:g} 尺寸被覆盖：{d}").format(
+                            code=code, b=r.bore, d="、".join(diffs)))
                 self.add(r)
             if specs is None or not set_name:
                 continue
@@ -719,9 +769,10 @@ class SpecsLibrary:
                     thickness=src.thickness, bend_radius=src.bend_radius,
                     c_len=src.c_len, m_len=src.m_len,
                     ecc_drop=src.ecc_drop, flat_dir=src.flat_dir,
+                    rating=src.rating,
                     weight=src.weight, set_id=src.set_id)
                 key = (mi.category, mi.item_code, mi.set_name, mi.bore,
-                       mi.bore2)
+                       mi.bore2, mi.rating)
                 if key not in seen:
                     seen.add(key)
                     out.append(mi)
