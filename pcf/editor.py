@@ -401,7 +401,15 @@ class ComponentsLibrary:
             return False
 
     def remove_bore(self, bore: float) -> None:
+        """删除管径表口径；仍被尺寸行引用时拒绝（口径必须 ∈ 管径表）。"""
         with self._connect() as conn:
+            used = conn.execute(
+                "SELECT 1 FROM sizes WHERE ABS(bore-?)<0.05 "
+                "OR ABS(bore2-?)<0.05 LIMIT 1",
+                (round(float(bore), 1), round(float(bore), 1))).fetchone()
+            if used:
+                raise ValueError(
+                    f"DN{bore:g} 仍被元件库尺寸行引用，请先删除相关尺寸行")
             conn.execute("DELETE FROM bore_table WHERE ABS(bore-?)<0.05",
                          (round(float(bore), 1),))
 
@@ -480,6 +488,29 @@ class ComponentsLibrary:
                      item.ecc_drop, item.rating or "", item.weight))
         self.load()
 
+    def update(self, old: MaterialItem, new: MaterialItem) -> None:
+        """编辑保存：旧行键（套身份或 bore/bore2/rating）变了就先删旧行
+        再写入新行，避免「改料号/改口径」变成新增、旧行残留成重复。"""
+        with self._connect() as conn:
+            same_set = (old.category == new.category
+                        and old.item_code == new.item_code
+                        and old.set_name == new.set_name)
+            same_key = (abs(old.bore - new.bore) < 0.05
+                        and abs(old.bore2 - new.bore2) < 0.05
+                        and (old.rating or "") == (new.rating or ""))
+            if not (same_set and same_key):
+                conn.execute(
+                    "DELETE FROM sizes WHERE set_id=? AND ABS(bore-?)<0.05 "
+                    "AND ABS(bore2-?)<0.05 AND rating=?",
+                    (old.set_id, round(old.bore, 1), round(old.bore2, 1),
+                     old.rating or ""))
+                if not same_set:
+                    conn.execute(
+                        "DELETE FROM sets WHERE id=? AND NOT EXISTS "
+                        "(SELECT 1 FROM sizes WHERE set_id=?)",
+                        (old.set_id, old.set_id))
+        self.add(new)
+
     def remove(self, item: MaterialItem) -> None:
         with self._connect() as conn:
             conn.execute(
@@ -487,6 +518,11 @@ class ComponentsLibrary:
                 "AND ABS(bore2-?)<0.05 AND rating=?",
                 (item.set_id, round(item.bore, 1), round(item.bore2, 1),
                  item.rating or ""))
+            # 删空尺寸行的套不再保留（避免等级添加引用的套下拉出现空套）
+            conn.execute(
+                "DELETE FROM sets WHERE id=? AND NOT EXISTS "
+                "(SELECT 1 FROM sizes WHERE set_id=?)",
+                (item.set_id, item.set_id))
         self.load()
 
     def delete_set(self, item: MaterialItem) -> None:
@@ -531,7 +567,15 @@ class ComponentsLibrary:
                 if cat in ("FLANGE", "VALVE", "GASKET", "FLANGE-BLIND",
                            "CAP", "REDUCER-CONCENTRIC",
                            "REDUCER-ECCENTRIC") and len(eps) >= 2:
-                    thk = round(math.dist(eps[0].xyz, eps[1].xyz))
+                    dist = math.dist(eps[0].xyz, eps[1].xyz)
+                    if cat == "REDUCER-ECCENTRIC" and len(eps) >= 2:
+                        # 偏心变径端点差含落差：厚度取轴向投影
+                        # （勾股扣掉落差，否则占距被落差放大）
+                        raw_ecc = abs(eps[1].z - eps[0].z)
+                        thk = round(math.sqrt(max(0.0, dist * dist
+                                                  - raw_ecc * raw_ecc)))
+                    else:
+                        thk = round(dist)
                 if cat == "TEE" and centres:
                     c_len = round(math.dist(eps[0].xyz, centres[0].xyz))
                     if branches:
@@ -968,10 +1012,11 @@ def build_chain(chain: ChainModel) -> list[PlacedItem]:
                 raise ChainError(f"第 {i + 1} 件：只有支管台/管台类可挂"
                                  "主管段")
             if not (0 <= it.host < len(placed)) \
-                    or placed[it.host].item.material.category != "PIPE":
+                    or placed[it.host].item.material.category != "PIPE" \
+                    or placed[it.host].item.bend_radius > 0:
                 raise ChainError(
                     f"第 {i + 1} 件挂载位置无效：#{it.host + 1} 不是已放置"
-                    "的直管段")
+                    "的直管段（弯管不能当宿主）")
             host = placed[it.host]
             span_h = host.item.length
             if not (0.01 < it.host_pos < span_h - 0.01):

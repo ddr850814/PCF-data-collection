@@ -1965,7 +1965,7 @@ class PcfApp:
             self._builder_api = None
             return
         placed = api["placed"]()
-        if not (0 <= idx < len(placed)):
+        if not placed or not (0 <= idx < len(placed)):
             return
         from pcf.editor import vec_label as _vec_label
         pi = placed[idx]
@@ -2045,7 +2045,12 @@ class PcfApp:
     def _builder_param_text(self, mi, item):
         from pcf.editor import elbow_radius, tee_c, tee_m
         if mi.category == "PIPE":
-            txt = tr("长度 {l:g} mm").format(l=item.length)
+            if item.bend_radius > 0:
+                txt = tr("弯管 R={r:g} mm · 转角 {a:g}° · 下料 {l:g} mm") \
+                    .format(r=item.bend_radius, a=item.angle,
+                            l=item.length)
+            else:
+                txt = tr("长度 {l:g} mm").format(l=item.length)
         elif mi.category == "ELBOW":
             txt = tr("弯径 {r:g} mm · 转角 {a:g}°").format(
                 r=elbow_radius(mi), a=item.angle)
@@ -2200,9 +2205,12 @@ class PcfApp:
         if api is None:
             return
         menu = tk.Menu(self.root, tearoff=0)
-        menu.add_command(label=tr("▶ 继续画管：{l}").format(l=label),
-                         command=lambda: api["pick_end"](label))
-        menu.add_separator()
+        # 只有真正开放可接续的端才给「继续画管」（已占用起点/已接续端
+        # 不在 ends_cache，给了也放不下去）
+        if api.get("can_pick", lambda _l: False)(label):
+            menu.add_command(label=tr("▶ 继续画管：{l}").format(l=label),
+                             command=lambda: api["pick_end"](label))
+            menu.add_separator()
         menu.add_command(label=tr("◉ 挂管口…"),
                          command=lambda: api["cap_menu"](label, "nozzle"))
         menu.add_command(label=tr("⇥ 挂接图线…"),
@@ -4575,7 +4583,10 @@ class PcfApp:
                     set_id=base.set_id,
                 )
                 try:
-                    lib.add(mi)
+                    if item is not None:
+                        lib.update(base, mi)
+                    else:
+                        lib.add(mi)
                 except ValueError as exc:
                     messagebox.showwarning(tr("元件库"), str(exc), parent=w)
                     return
@@ -4649,7 +4660,12 @@ class PcfApp:
             def del_bore():
                 sel = lb.curselection()
                 if sel:
-                    lib.remove_bore(lib.bores()[sel[0]])
+                    try:
+                        lib.remove_bore(lib.bores()[sel[0]])
+                    except ValueError as exc:
+                        messagebox.showwarning(tr("管径表"), str(exc),
+                                               parent=w)
+                        return
                     refresh_bores()
             btns2 = ttkb.Frame(w)
             btns2.pack(fill=X, padx=10, pady=(2, 10))
@@ -5206,9 +5222,11 @@ class PcfApp:
         cap_ends_cache: list = []
 
         def refresh_hosts():
-            """宿主主管段下拉：已放置的 PIPE 段（挂件模式选择源）"""
+            """宿主主管段下拉：已放置的直管 PIPE 段（弯管不是直线段，
+            挂点沿弦线算会错位，排除）"""
             hosts_cache[:] = [i for i, p in enumerate(st["placed"] or [])
-                              if p.item.material.category == "PIPE"]
+                              if p.item.material.category == "PIPE"
+                              and p.item.bend_radius <= 0]
             vals = [HOST_NONE] + [
                 tr("#{n} {code} L={l:g}").format(
                     n=i + 1,
@@ -5296,9 +5314,11 @@ class PcfApp:
 
         def pick_end(label):
             """预览点选「继续画管」：放置零件目标端点切到该端口
-            （含 TEE/支管台支端——从分支继续接驳主管链）。"""
+            （含 TEE/支管台支端——从分支继续接驳主管链）；重渲染让
+            橙圈活动点跟到新目标。"""
             end_var.set(label)
             refresh_turn()
+            schedule_render()
 
         def refresh_turn():
             e, mi = sel_end(), sel_part()
@@ -5522,6 +5542,7 @@ class PcfApp:
                           or (x.parent == j and x.on_branch
                               and k not in removed)]
             # 被删主链件的接驳父（下游继承用）
+            from dataclasses import replace as _dc_replace
             del_parent = (it.parent if it.parent >= 0 else i - 1)
             del_on_branch = it.on_branch
             new_items = []
@@ -5537,11 +5558,10 @@ class PcfApp:
                     h = -1        # 宿主被删且挂件未级联（防御，不应发生）
                 elif h > i:
                     h -= sum(1 for r in removed if r < h)
-                new_items.append(ChainItem(x.material, length=x.length,
-                                           angle=x.angle,
-                                           branch_angle=x.branch_angle,
-                                           parent=p, on_branch=ob,
-                                           host=h, host_pos=x.host_pos))
+                # dataclasses.replace 保 bend_radius/flip 等全部字段
+                # （手工重建曾把弯管形态与参考端静默重置）
+                new_items.append(_dc_replace(x, parent=p, on_branch=ob,
+                                             host=h))
             st["items"][:] = new_items
             # 装饰级联：挂在被删件端点上的删，其余序号按删除量前移
             st["caps"][:] = [
@@ -5716,6 +5736,10 @@ class PcfApp:
             "refresh": refresh,
             "dlg": dlg,
             "pick_end": pick_end,
+            # 可接续的端点（ends_cache 只含真正开放可放的端；已占用
+            # 起点在 cap_ends_cache 里但不可「继续画管」）
+            "can_pick": lambda label: any(e.label == label
+                                          for e in ends_cache),
             "cap_menu": cap_menu,
             "cap_remove": cap_remove,
             "cap_on_label": lambda label: _cap_on(sel_cap_end(label)),
