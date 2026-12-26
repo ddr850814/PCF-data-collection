@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from .editor import ChainModel, build_chain, cap_point
+from .editor import (DEFAULT_SKEYS, ChainModel, build_chain, cap_point)
 from .model import AttrLine, Component, PcfDocument, Pipeline
 
 _INDENT = "    "
@@ -120,8 +120,11 @@ def build_document(chain: ChainModel, reference: str,
                 flat = (mi.flat_dir or "DOWN").upper()
                 if flat in ("DOWN", "UP"):
                     comp.attributes.append(_attr("FLAT-DIRECTION", flat))
-        if mi.skey:
-            comp.attributes.append(_attr("SKEY", mi.skey))
+        # SKEY：等级引用行配；全元件/自由等级名路径元件库不存 SKEY，
+        # 统一按类别缺省兜底（PIPE/VALVE/OLET/GASKET 无缺省=不写行）
+        skey = mi.skey or DEFAULT_SKEYS.get(cat, "")
+        if skey:
+            comp.attributes.append(_attr("SKEY", skey))
         if mi.item_code:
             comp.attributes.append(_attr("ITEM-CODE", mi.item_code))
         if mi.description:
