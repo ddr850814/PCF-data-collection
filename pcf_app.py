@@ -4704,10 +4704,9 @@ class PcfApp:
         只读预览；生成 PCF 前连通校验+写盘闭环对拍"""
         from pcf.editor import (ALL_SPEC, ChainError, ChainItem, ChainModel,
                                 ComponentsLibrary, SpecsLibrary, build_chain,
-                                elbow_radius, open_ends, ortho_examples,
-                                tee_c, tee_m, vec_label)
+                                data_dir, elbow_radius, open_ends,
+                                ortho_examples, tee_c, tee_m, vec_label)
         from pcf.writer import build_document, save_chain
-        from pcf import RenderOptions, render_scene
 
         dlg = getattr(self, "_builder_dialog", None)
         if dlg is not None and dlg.winfo_exists():
@@ -4726,7 +4725,7 @@ class PcfApp:
         self._builder_dialog = dlg
         dlg.title(tr("管线建模"))
         dlg.transient(self.root)
-        dlg.geometry("1240x720")
+        dlg.geometry("520x760+60+40")   # 窄面板：预览走主窗口预览区
 
         st = {"items": [], "placed": None, "error": "", "doc": None,
               "job": 0}
@@ -4778,9 +4777,7 @@ class PcfApp:
         body = ttkb.Frame(dlg)
         body.pack(fill=BOTH, expand=True, padx=8, pady=4)
         left = ttkb.Frame(body)
-        left.pack(side=LEFT, fill=Y, padx=(0, 6))
-        right = ttkb.Frame(body)
-        right.pack(side=LEFT, fill=BOTH, expand=True)
+        left.pack(fill=BOTH, expand=True)
 
         # --- 选料：等级 → 管径 → 零件 ---
         matf = ttkb.Labelframe(left, text=tr("选料（等级 → 管径 → 零件）"),
@@ -5166,88 +5163,24 @@ class PcfApp:
         ttkb.Button(left, text=tr("生成 PCF..."), command=lambda: generate(),
                     bootstyle=PRIMARY).pack(fill=X, pady=(6, 0))
 
-        # --- 预览画布（只读回放） ---
-        canvas = tk.Canvas(right, bg="white", highlightthickness=0)
-        canvas.pack(fill=BOTH, expand=True)
-
-        def paint(scene, err=""):
-            canvas.delete("all")
-            cw = max(canvas.winfo_width(), 200)
-            ch = max(canvas.winfo_height(), 150)
-            if err:
-                canvas.create_text(cw // 2, ch // 2, text=err,
-                                   fill="#c05050", width=cw - 40,
-                                   font=("TkDefaultFont", 10))
-                return
-            if scene is None:
-                return
-            x0, y0, x1, y1 = scene.ink_bbox_mm or (0.0, 0.0,
-                                                   scene.page_w_mm,
-                                                   scene.page_h_mm)
-            pad = 6.0
-            bx0, by0, bx1, by1 = x0 - pad, y0 - pad, x1 + pad, y1 + pad
-            bw, bh = max(bx1 - bx0, 1e-6), max(by1 - by0, 1e-6)
-            k = min(cw / bw, ch / bh)
-            ox = (cw - bw * k) / 2 - bx0 * k
-            oy = (ch - bh * k) / 2 - by0 * k
-            PX = lambda v: v * k + ox
-            PY = lambda v: v * k + oy
-            for i, item in enumerate(scene.items):
-                tag = ("elem", str(i), item.kind)
-                if item.kind == "text":
-                    self._draw_scene_text(canvas, item, PX, PY, k, tag)
-                    continue
-                col = self._scene_color(item.color)
-                fill = self._scene_color(item.fill) if item.fill else ""
-                wpx = max(1, round(item.width * k))
-                if item.kind == "line":
-                    canvas.create_line(PX(item.pts[0][0]),
-                                       PY(item.pts[0][1]),
-                                       PX(item.pts[1][0]),
-                                       PY(item.pts[1][1]),
-                                       fill=col, width=wpx, tags=tag,
-                                       dash=(max(1, round(item.dash * k)),) * 2
-                                       if item.dash else None)
-                elif item.kind == "rect":
-                    x, y, w, h = item.box
-                    canvas.create_rectangle(PX(x), PY(y), PX(x + w),
-                                            PY(y + h),
-                                            outline=col if item.stroke else "",
-                                            width=wpx, fill=fill, tags=tag)
-                elif item.kind == "ellipse":
-                    x, y, w, h = item.box
-                    canvas.create_oval(PX(x), PY(y), PX(x + w), PY(y + h),
-                                       outline=col if item.stroke else "",
-                                       width=wpx, fill=fill, tags=tag)
-                elif item.kind == "polygon":
-                    canvas.create_polygon(
-                        [v for p in item.pts for v in (PX(p[0]), PY(p[1]))],
-                        outline=col if item.stroke else "", width=wpx,
-                        fill=fill, tags=tag)
+        # --- 实时预览：复用主窗口预览区（临时 PCF → 主窗口渲染管线） ---
+        preview_tmp = os.path.join(data_dir(), "builder_preview.pcf")
 
         def schedule_render():
-            st["job"] += 1
-            job = st["job"]
+            """链变化 → 写临时 PCF → 主窗口实时预览（后台渲染、token
+            防抖、焊点交互全套复用）；空链/非法链不动主窗口旧预览。"""
             if st["placed"] is None or st["doc"] is None:
-                paint(None, st["error"] or tr("（请先放置元件）"))
                 return
-            doc = st["doc"]
-            s = self.render_settings
-
-            def work():
-                scene = err = None
-                try:
-                    opts = RenderOptions(preview=True)
-                    opts.north_axis = s.get("north") or "Y"
-                    opts.quadrant = s.get("quadrant") or "NE"
-                    opts.paper = s.get("paper") or "tabloid"
-                    scene, _res = render_scene(doc, opts)
-                except Exception as exc:
-                    err = f"{type(exc).__name__}: {exc}"
-                self._post(lambda: (
-                    None if job != st["job"] or not dlg.winfo_exists()
-                    else paint(None, err) if err else paint(scene)))
-            threading.Thread(target=work, daemon=True).start()
+            try:
+                chain = make_chain()
+                save_chain(chain, preview_tmp,
+                           ref_var.get().strip() or "2105-NEW-00001",
+                           spec_out())
+            except Exception as exc:
+                self.status_var.set(
+                    tr("建模预览失败：{err}").format(err=str(exc)[:120]))
+                return
+            self._start_live_preview(preview_tmp, ref_var.get().strip())
 
         def refresh_hint():
             if st["placed"] is None:
