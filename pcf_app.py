@@ -5121,20 +5121,28 @@ class PcfApp:
         hostpos_var = tk.StringVar(value="500")
         ttkb.Entry(placef, textvariable=hostpos_var, width=9).grid(
             row=3, column=1, sticky=W, padx=(4, 0), pady=(4, 0))
-        # 端点装饰：管口/接图线（渲染端虚线绘制），信息=CONNECTION-REFERENCE
+        # 端点装饰：管口/接图线（渲染端虚线绘制），信息=CONNECTION-REFERENCE；
+        # 独立开放端口选单（起点除外）——任意元件末端/支端都可挂
+        cap_end_var = tk.StringVar()
+        ttkb.Label(placef, text=tr("装饰端点")).grid(row=4, column=0,
+                                                     sticky=W)
+        cap_end_combo = ttkb.Combobox(placef, textvariable=cap_end_var,
+                                      state="readonly", width=36)
+        cap_end_combo.grid(row=4, column=1, columnspan=3, sticky=EW,
+                           padx=(4, 0))
         cap_kind_var = tk.StringVar(value=tr("管口"))
         cap_ref_var = tk.StringVar()
-        ttkb.Label(placef, text=tr("装饰")).grid(row=4, column=0, sticky=W)
+        ttkb.Label(placef, text=tr("装饰")).grid(row=5, column=0, sticky=W)
         ttkb.Combobox(placef, textvariable=cap_kind_var, width=8,
                       values=[tr("管口"), tr("接图线")],
-                      state="readonly").grid(row=4, column=1, sticky=W,
+                      state="readonly").grid(row=5, column=1, sticky=W,
                                              padx=(4, 0))
-        ttkb.Label(placef, text=tr("信息")).grid(row=4, column=2,
+        ttkb.Label(placef, text=tr("信息")).grid(row=5, column=2,
                                                  sticky=W, padx=(8, 0))
         ttkb.Entry(placef, textvariable=cap_ref_var, width=18).grid(
-            row=4, column=3, sticky=EW, padx=(4, 0))
+            row=5, column=3, sticky=EW, padx=(4, 0))
         capf = ttkb.Frame(placef)
-        capf.grid(row=5, column=0, columnspan=4, sticky=W, pady=(4, 0))
+        capf.grid(row=6, column=0, columnspan=4, sticky=W, pady=(4, 0))
         ttkb.Button(capf, text=tr("放置装饰"), bootstyle=SUCCESS,
                     command=lambda: place_cap()).pack(side=LEFT, padx=(0, 4))
         ttkb.Button(capf, text=tr("删除装饰"),
@@ -5142,7 +5150,7 @@ class PcfApp:
                     command=lambda: remove_cap()).pack(side=LEFT)
         dir_hint_var = tk.StringVar()
         ttkb.Label(placef, textvariable=dir_hint_var,
-                   bootstyle=INFO).grid(row=6, column=0, columnspan=4,
+                   bootstyle=INFO).grid(row=7, column=0, columnspan=4,
                                         sticky=W, pady=(4, 0))
         placef.columnconfigure(1, weight=1)
         placef.columnconfigure(3, weight=1)
@@ -5200,6 +5208,16 @@ class PcfApp:
                     return e
             return None
 
+        def refresh_cap_ends():
+            """装饰端点选单：开放端口（起点除外——起点不能挂装饰）。"""
+            vals = [e.label for e in ends_cache if e.owner >= 0]
+            cap_end_combo.config(values=vals)
+            if vals:
+                if cap_end_var.get() not in vals:
+                    cap_end_var.set(vals[-1])
+            else:
+                cap_end_var.set("")
+
         def refresh_ends():
             # 起点非法（非数字）时 make_chain 抛 ChainError：这里必须容错——
             # refresh() 的 try 已捕获过一次，二次调用不再受保护
@@ -5215,6 +5233,15 @@ class PcfApp:
                     end_var.set(ends_cache[-1].label)
             else:
                 end_var.set("")
+            refresh_cap_ends()
+
+        def sel_cap_end():
+            """装饰端点选单当前选中项（仅限非起点开放端口）。"""
+            name = cap_end_var.get()
+            for e in ends_cache:
+                if e.label == name and e.owner >= 0:
+                    return e
+            return None
 
         def refresh_turn():
             e, mi = sel_end(), sel_part()
@@ -5482,15 +5509,11 @@ class PcfApp:
                          and c.on_branch == ob), None)
 
         def place_cap():
-            """在选中开放端点放置管口/接图线装饰（同端点覆盖旧装饰）。"""
-            e = sel_end()
+            """在装饰端点选单选中的开放端口放置管口/接图线（同端口覆盖）。"""
+            e = sel_cap_end()
             if e is None:
                 messagebox.showinfo(tr("管线建模"),
-                                    tr("请选择放置端点"), parent=dlg)
-                return
-            if e.owner < 0:
-                messagebox.showinfo(tr("管线建模"),
-                                    tr("起点不能挂装饰，请选元件末端/支端"),
+                                    tr("请选择装饰端点（开放端口）"),
                                     parent=dlg)
                 return
             kind = "nozzle" if cap_kind_var.get() == tr("管口") \
@@ -5512,8 +5535,8 @@ class PcfApp:
             refresh()
 
         def remove_cap():
-            """删除选中端点上的装饰（无装饰时静默返回）。"""
-            e = sel_end()
+            """删除装饰端点选单选中端口上的装饰（无装饰时静默返回）。"""
+            e = sel_cap_end()
             if e is None:
                 return
             old = _cap_on(e)
