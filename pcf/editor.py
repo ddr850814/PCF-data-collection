@@ -184,7 +184,12 @@ class ComponentSet:
 
 @dataclass
 class ChainItem:
-    """一个放置动作：材料引用 + 现场参数 + 接驳位置。"""
+    """一个放置动作：材料引用 + 现场参数 + 接驳位置。
+
+    host>=0 为**挂件模式**（OLET 贴主管中部）：不占链节点、不影响主
+    管方向与端点，宿主必须是已放置的 PIPE 段，中心落在 host_pos 处
+    （0<pos<宿主长）；支管端开放可接续，主末端不开放。
+    """
 
     material: MaterialItem
     length: float = 0.0         # PIPE：直管长度 mm
@@ -192,6 +197,8 @@ class ChainItem:
     branch_angle: float = 90.0  # TEE/OLET：支管方向绕主管轴旋转角
     parent: int = -1
     on_branch: bool = False     # True=接驳父件支管端
+    host: int = -1              # 挂件模式：宿主 PIPE 序号（>=0）
+    host_pos: float = 0.0       # 挂点距宿主段起点 mm
 
 
 @dataclass
@@ -900,11 +907,43 @@ def build_chain(chain: ChainModel) -> list[PlacedItem]:
     d: tuple = d0
     placed: list[PlacedItem] = []
     used_ends: set[tuple[int, bool]] = set()
+    last_chain = -1          # 最近链节点序号（挂件不占链，顺序接驳跳过）
     for i, it in enumerate(chain.items):
         mi = it.material
         cat = mi.category
         if cat not in CATEGORIES:
             raise ChainError(f"第 {i + 1} 件类别不支持：{cat}")
+        # 挂件模式（OLET 贴主管中部）：不占链节点，中心=宿主管段沿线
+        if it.host >= 0:
+            if cat != "OLET":
+                raise ChainError(f"第 {i + 1} 件：只有支管台/管台类可挂"
+                                 "主管段")
+            if not (0 <= it.host < len(placed)) \
+                    or placed[it.host].item.material.category != "PIPE":
+                raise ChainError(
+                    f"第 {i + 1} 件挂载位置无效：#{it.host + 1} 不是已放置"
+                    "的直管段")
+            host = placed[it.host]
+            span_h = host.item.length
+            if not (0.01 < it.host_pos < span_h - 0.01):
+                raise ChainError(
+                    f"第 {i + 1} 件挂载位置必须在宿主段长度范围内"
+                    f"（0~{span_h:g}mm 之间，不能贴端点）")
+            hv = host.out_vec
+            centre = (host.p1[0] + hv[0] * it.host_pos,
+                      host.p1[1] + hv[1] * it.host_pos,
+                      host.p1[2] + hv[2] * it.host_pos)
+            bvec = rotate_about(hv, basis_for(hv), it.branch_angle)
+            bpt = (centre[0] + bvec[0] * tee_m(mi),
+                   centre[1] + bvec[1] * tee_m(mi),
+                   centre[2] + bvec[2] * tee_m(mi))
+            # 主末端不开放（end_closed 语义复用：无主端可接）
+            placed.append(PlacedItem(it, _q(centre), _q(centre),
+                                     centre=_q(centre),
+                                     in_vec=tuple(hv), out_vec=tuple(hv),
+                                     branch_vec=bvec, branch_point=_q(bpt),
+                                     end_closed=True))
+            continue
         if it.on_branch:
             if not (0 <= it.parent < len(placed)) \
                     or placed[it.parent].branch_point is None:
@@ -925,15 +964,16 @@ def build_chain(chain: ChainModel) -> list[PlacedItem]:
             parent = placed[it.parent]
             base, d = parent.p2, parent.out_vec
             owner_kind = (it.parent, False)
-        elif i == 0:
+        elif last_chain < 0:
             base, owner_kind = chain.start, (-1, False)
         else:
-            if (i - 1, False) in used_ends:
+            if (last_chain, False) in used_ends:
                 raise ChainError(
-                    f"#{i} 的末端已被占用：一个端点只能接一个元件")
-            parent = placed[i - 1]
+                    f"#{last_chain + 1} 的末端已被占用：一个端点只能接一个"
+                    "元件")
+            parent = placed[last_chain]
             base, d = parent.p2, parent.out_vec
-            owner_kind = (i - 1, False)
+            owner_kind = (last_chain, False)
         if cat == "PIPE" and it.length <= 0:
             raise ChainError(
                 f"第 {i + 1} 件（{mi.item_code}）直管长度必须大于 0")
@@ -989,15 +1029,25 @@ def build_chain(chain: ChainModel) -> list[PlacedItem]:
                                      in_vec=tuple(d), out_vec=tuple(d),
                                      end_closed=cat in END_CLOSED_CATEGORIES))
         used_ends.add(owner_kind)
+        last_chain = i
         if cat in END_CLOSED_CATEGORIES:
             used_ends.add((i, False))
     return placed
 
 
 def open_ends(chain: ChainModel, placed: list[PlacedItem]) -> list[OpenEnd]:
-    """当前全部开放端点（主末端 + 支管端）+ 起点端点。"""
-    taken = {(it.parent if (it.parent >= 0 and not it.on_branch) else i - 1,
-              False) for i, it in enumerate(chain.items)}
+    """当前全部开放端点（主末端 + 支管端）+ 起点端点。
+
+    每件实际接驳父 = parent>=0 ? parent : 前一个链节点（挂件不占链，
+    需按 items 顺序重放计算）；挂件只有支端开放。"""
+    taken = set()
+    last = -1
+    for i, it in enumerate(chain.items):
+        if it.host >= 0:
+            continue          # 挂件：不占链，支端在 placed 循环里出
+        p = it.parent if it.parent >= 0 else last
+        taken.add((p, False))
+        last = i
     taken |= {(it.parent, True) for i, it in enumerate(chain.items)
               if it.on_branch}
     out: list[OpenEnd] = []

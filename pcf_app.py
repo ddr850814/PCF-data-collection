@@ -1977,6 +1977,13 @@ class PcfApp:
         row(7, tr("末端方向"), _vec_label(pi.out_vec))
         row(8, tr("接自"), (f"#{pi.item.parent + 1}"
                             if pi.item.parent >= 0 else tr("起点")))
+        if pi.item.host >= 0:
+            row(9, tr("挂载"),
+                tr("宿主管 #{n} · 距段起点 {p:g} mm").format(
+                    n=pi.item.host + 1, p=pi.item.host_pos))
+            rrow = 10
+        else:
+            rrow = 9
 
         editable = mi.category in ("PIPE", "ELBOW", "TEE", "OLET")
         val_var = tk.StringVar()
@@ -1987,14 +1994,14 @@ class PcfApp:
                 lbl, cur = tr("新转角(°)"), f"{pi.item.angle:g}"
             else:
                 lbl, cur = tr("新支管转角(°)"), f"{pi.item.branch_angle:g}"
-            ttkb.Label(f, text=lbl).grid(row=9, column=0, sticky=W,
+            ttkb.Label(f, text=lbl).grid(row=rrow, column=0, sticky=W,
                                          pady=(8, 0))
             ttkb.Entry(f, textvariable=val_var, width=12).grid(
-                row=9, column=1, sticky=W, padx=(0, 6), pady=(8, 0))
+                row=rrow, column=1, sticky=W, padx=(0, 6), pady=(8, 0))
             val_var.set(cur)
         else:
             ttkb.Label(f, text=tr("该类别参数在元件库维护"),
-                       bootstyle=SECONDARY).grid(row=9, column=0,
+                       bootstyle=SECONDARY).grid(row=rrow, column=0,
                                                  columnspan=2, sticky=W,
                                                  pady=(8, 0))
         f.columnconfigure(1, weight=1)
@@ -2007,17 +2014,13 @@ class PcfApp:
         if editable:
             ttkb.Button(btns, text=tr("替换参数"), command=on_replace,
                         bootstyle=SUCCESS).pack(side=RIGHT, padx=4)
-        if idx == len(placed) - 1:
-            ttkb.Button(btns, text=tr("删除该件（链尾）"),
-                        command=lambda: (api["delete"](idx), win.destroy()),
-                        bootstyle=(WARNING, OUTLINE)).pack(side=RIGHT, padx=4)
-        elif mi.category not in ("PIPE",):
-            ttkb.Label(btns, text=tr("中间件删除会断链，请删链尾后重排"),
-                       bootstyle=SECONDARY).pack(side=RIGHT)
-        else:
-            ttkb.Button(btns, text=tr("删除该件"), command=lambda: (
-                api["delete"](idx), win.destroy()),
-                bootstyle=(WARNING, OUTLINE)).pack(side=RIGHT, padx=4)
+        # 删除恒可用：delete_at 带级联（挂件/支端链）与继承修复
+        del_tip = (tr("删除该件（含挂件级联）")
+                   if any(x.host == idx for x in placed)
+                   else tr("删除该件"))
+        ttkb.Button(btns, text=del_tip,
+                    command=lambda: (api["delete"](idx), win.destroy()),
+                    bootstyle=(WARNING, OUTLINE)).pack(side=RIGHT, padx=4)
         ttkb.Button(btns, text=tr("关闭"), command=win.destroy,
                     bootstyle=(SECONDARY, OUTLINE)).pack(side=RIGHT, padx=4)
 
@@ -5095,12 +5098,54 @@ class PcfApp:
         branch_var = tk.StringVar(value="0")
         branch_entry = ttkb.Entry(placef, textvariable=branch_var, width=9)
         branch_entry.grid(row=2, column=1, sticky=W, padx=(4, 0), pady=(4, 0))
+        # 支管台挂件模式：宿主主管段下拉（空=贴开放端点放置）
+        HOST_NONE = tr("（贴端点放置）")
+        host_var = tk.StringVar(value=HOST_NONE)
+        ttkb.Label(placef, text=tr("宿主主管段")).grid(row=2, column=2,
+                                                       sticky=W,
+                                                       padx=(10, 0))
+        host_combo = ttkb.Combobox(placef, textvariable=host_var,
+                                   state="readonly", width=22)
+        host_combo.grid(row=2, column=3, sticky=EW, padx=(4, 0), pady=(4, 0))
+        ttkb.Label(placef, text=tr("距段起点(mm)")).grid(row=3, column=0,
+                                                        sticky=W,
+                                                        pady=(4, 0))
+        hostpos_var = tk.StringVar(value="500")
+        ttkb.Entry(placef, textvariable=hostpos_var, width=9).grid(
+            row=3, column=1, sticky=W, padx=(4, 0), pady=(4, 0))
         dir_hint_var = tk.StringVar()
         ttkb.Label(placef, textvariable=dir_hint_var,
-                   bootstyle=INFO).grid(row=3, column=0, columnspan=4,
+                   bootstyle=INFO).grid(row=4, column=0, columnspan=4,
                                         sticky=W, pady=(4, 0))
         placef.columnconfigure(1, weight=1)
+        placef.columnconfigure(3, weight=1)
         ends_cache: list = []
+        hosts_cache: list = []
+
+        def refresh_hosts():
+            """宿主主管段下拉：已放置的 PIPE 段（挂件模式选择源）"""
+            hosts_cache[:] = [i for i, p in enumerate(st["placed"] or [])
+                              if p.item.material.category == "PIPE"]
+            vals = [HOST_NONE] + [
+                tr("#{n} {code} L={l:g}").format(
+                    n=i + 1,
+                    code=(st["placed"][i].item.material.item_code or "?"),
+                    l=st["placed"][i].item.length)
+                for i in hosts_cache]
+            host_combo.config(values=vals)
+            if host_var.get() not in vals:
+                host_var.set(HOST_NONE)
+
+        def sel_host():
+            v = host_var.get()
+            if v == HOST_NONE or "#" not in v:
+                return None
+            try:
+                seq = int(v.split("#")[1].split(" ")[0])
+            except (ValueError, IndexError):
+                return None
+            idx = seq - 1
+            return idx if idx in hosts_cache else None
 
         def make_chain():
             try:
@@ -5191,11 +5236,25 @@ class PcfApp:
                                        st["error"] or tr("请先修正链错误"),
                                        parent=dlg)
                 return
-            e = sel_end()
-            if e is None:
-                messagebox.showinfo(tr("管线建模"),
-                                    tr("请选择放置端点"), parent=dlg)
-                return
+            # 挂件模式（OLET 贴主管中部）：宿主下拉非空时忽略放置端点
+            hosted = None
+            hostpos = 0.0
+            if mi.category == "OLET":
+                hosted = sel_host()
+                if hosted is not None:
+                    try:
+                        hostpos = float(hostpos_var.get())
+                    except ValueError:
+                        hostpos = 0.0
+            elif host_var.get() != HOST_NONE:
+                # 非支管台选了宿主段：仅 OLET 支持挂载，回退端点模式
+                host_var.set(HOST_NONE)
+            if hosted is None:
+                e = sel_end()
+                if e is None:
+                    messagebox.showinfo(tr("管线建模"),
+                                        tr("请选择放置端点"), parent=dlg)
+                    return
             angle = 90.0
             branch_angle = 90.0
             length = 0.0
@@ -5229,10 +5288,14 @@ class PcfApp:
                                         tr("直管长度必须是大于 0 的数字"),
                                         parent=dlg)
                     return
-            st["items"].append(ChainItem(mi, length=length, angle=angle,
-                                         branch_angle=branch_angle,
-                                         parent=e.owner,
-                                         on_branch=e.kind == "branch"))
+            if hosted is not None:
+                st["items"].append(ChainItem(mi, branch_angle=branch_angle,
+                                             host=hosted, host_pos=hostpos))
+            else:
+                st["items"].append(ChainItem(mi, length=length, angle=angle,
+                                             branch_angle=branch_angle,
+                                             parent=e.owner,
+                                             on_branch=e.kind == "branch"))
             refresh()
 
         # --- 已放置清单不进面板（链顺序是内部数据）：预览里点零件弹属性，
@@ -5301,27 +5364,49 @@ class PcfApp:
             return True
 
         def delete_at(i):
-            """删除第 i 件（含链修复）：下游直接子件继承其接驳父，其余
-            下游序号前移；几何由 refresh 全量重建。"""
+            """删除第 i 件（带级联与链修复）：
+            - 挂件：级联删其支管端接续链；
+            - 宿主主管段：级联删挂在其上的全部挂件（含挂件支端链）；
+            - 主链件：下游直接子件继承其接驳父，其余序号前移。"""
             items = st["items"]
             if not (0 <= i < len(items)):
                 return
-            del_parent = (items[i].parent if items[i].parent >= 0
-                          else i - 1)
-            del_on_branch = items[i].on_branch
-            new_items = []
-            for j, it in enumerate(items):
-                if j == i:
+            it = items[i]
+            removed = {i}
+            # 级联：挂在 i 上的挂件（宿主删除）+ i 的支管端接续链
+            stack = [j for j, x in enumerate(items) if j != i and (
+                x.host == i or (x.parent == i and x.on_branch))]
+            while stack:
+                j = stack.pop()
+                if j in removed:
                     continue
-                p, ob = it.parent, it.on_branch
+                removed.add(j)
+                # 挂件被删 → 其支端接续链级联；普通件支端链也级联
+                stack += [k for k, x in enumerate(items)
+                          if (x.host == j and k not in removed)
+                          or (x.parent == j and x.on_branch
+                              and k not in removed)]
+            # 被删主链件的接驳父（下游继承用）
+            del_parent = (it.parent if it.parent >= 0 else i - 1)
+            del_on_branch = it.on_branch
+            new_items = []
+            for j, x in enumerate(items):
+                if j in removed:
+                    continue
+                p, ob, h = x.parent, x.on_branch, x.host
                 if p == i:
                     p, ob = del_parent, del_on_branch
                 elif p > i:
-                    p -= 1
-                new_items.append(ChainItem(it.material, length=it.length,
-                                           angle=it.angle,
-                                           branch_angle=it.branch_angle,
-                                           parent=p, on_branch=ob))
+                    p -= sum(1 for r in removed if r < p)
+                if h == i:
+                    h = -1        # 宿主被删且挂件未级联（防御，不应发生）
+                elif h > i:
+                    h -= sum(1 for r in removed if r < h)
+                new_items.append(ChainItem(x.material, length=x.length,
+                                           angle=x.angle,
+                                           branch_angle=x.branch_angle,
+                                           parent=p, on_branch=ob,
+                                           host=h, host_pos=x.host_pos))
             st["items"][:] = new_items
             refresh()
 
@@ -5411,6 +5496,7 @@ class PcfApp:
                 st["error"] = str(exc)
                 st["doc"] = None
             refresh_ends()
+            refresh_hosts()
             refresh_turn()
             refresh_hint()
             if rerender:
