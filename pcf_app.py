@@ -1988,7 +1988,9 @@ class PcfApp:
         editable = mi.category in ("PIPE", "ELBOW", "TEE", "OLET")
         val_var = tk.StringVar()
         if editable:
-            if mi.category == "PIPE":
+            if mi.category == "PIPE" and pi.item.bend_radius > 0:
+                lbl, cur = tr("新转角(°)"), f"{pi.item.angle:g}"
+            elif mi.category == "PIPE":
                 lbl, cur = tr("新长度(mm)"), f"{pi.item.length:g}"
             elif mi.category == "ELBOW":
                 lbl, cur = tr("新转角(°)"), f"{pi.item.angle:g}"
@@ -5098,6 +5100,11 @@ class PcfApp:
         branch_var = tk.StringVar(value="0")
         branch_entry = ttkb.Entry(placef, textvariable=branch_var, width=9)
         branch_entry.grid(row=2, column=1, sticky=W, padx=(4, 0), pady=(4, 0))
+        ttkb.Label(placef, text=tr("弯管半径(mm,空=直管)")).grid(
+            row=2, column=2, sticky=W, padx=(10, 0))
+        bend_var = tk.StringVar()
+        bend_entry = ttkb.Entry(placef, textvariable=bend_var, width=9)
+        bend_entry.grid(row=2, column=3, sticky=W, padx=(4, 0))
         # 支管台挂件模式：宿主主管段下拉（空=贴开放端点放置）
         HOST_NONE = tr("（贴端点放置）")
         host_var = tk.StringVar(value=HOST_NONE)
@@ -5288,6 +5295,22 @@ class PcfApp:
                                         tr("直管长度必须是大于 0 的数字"),
                                         parent=dlg)
                     return
+                try:
+                    bend_r = float(bend_var.get() or 0)
+                except ValueError:
+                    bend_r = 0.0
+                if bend_r > 0:
+                    # 弯管形态：转角启用（弯头式几何），输出 BEND 组件
+                    try:
+                        angle = float(turn_var.get())
+                    except ValueError:
+                        angle = float("nan")
+                    if not (-360.0 <= angle <= 360.0) or angle == 0:
+                        messagebox.showinfo(
+                            tr("管线建模"),
+                            tr("弯管转角必须是 -360~360 的非零度数"),
+                            parent=dlg)
+                        return
             if hosted is not None:
                 st["items"].append(ChainItem(mi, branch_angle=branch_angle,
                                              host=hosted, host_pos=hostpos))
@@ -5295,7 +5318,9 @@ class PcfApp:
                 st["items"].append(ChainItem(mi, length=length, angle=angle,
                                              branch_angle=branch_angle,
                                              parent=e.owner,
-                                             on_branch=e.kind == "branch"))
+                                             on_branch=e.kind == "branch",
+                                             bend_radius=bend_r
+                                             if mi.category == "PIPE" else 0))
             refresh()
 
         # --- 已放置清单不进面板（链顺序是内部数据）：预览里点零件弹属性，
@@ -5328,7 +5353,18 @@ class PcfApp:
                 messagebox.showwarning(tr("管线建模"),
                                        tr("参数必须是数字"), parent=dlg)
                 return False
-            if cat == "PIPE":
+            if cat == "PIPE" and it.bend_radius > 0:
+                # 弯管件：值=新转角
+                if not (-360.0 <= v <= 360.0) or v == 0:
+                    messagebox.showwarning(tr("管线建模"),
+                                           tr("弯管转角范围 -360~360 非零"),
+                                           parent=dlg)
+                    return False
+                st["items"][i] = ChainItem(it.material, length=it.length,
+                                           angle=v, bend_radius=it.bend_radius,
+                                           parent=it.parent,
+                                           on_branch=it.on_branch)
+            elif cat == "PIPE":
                 if v <= 0:
                     messagebox.showwarning(tr("管线建模"),
                                            tr("直管长度必须大于 0"),
