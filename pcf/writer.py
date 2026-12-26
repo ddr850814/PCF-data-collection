@@ -100,15 +100,17 @@ def build_document(chain: ChainModel, reference: str,
                 pi.branch_point, mi.bore2 or mi.bore, mi.connection)))
         else:
             # 两端 bore：变径小端用 bore2，其余同径。flip（零件终点贴
-            # 放置点）=小端贴内侧 p1：端径配对反转
+            # 放置点）=数据端互换 → 输出端序对调：渲染端流向箭头（阀）、
+            # 密封面朝向（WN 法兰）、大小端（变径）等语义全按端序走，
+            # 坐标/中心/支点不变（占位几何相同）
             b1, b2 = mi.bore, mi.bore
             if cat.startswith("REDUCER") and mi.bore2:
-                b1, b2 = ((mi.bore2, mi.bore) if pi.item.flip
-                          else (mi.bore, mi.bore2))
+                b1, b2 = mi.bore, mi.bore2
+            qa, qb = (pi.p2, pi.p1) if pi.item.flip else (pi.p1, pi.p2)
             comp.attributes.append(
-                AttrLine(_end_point_line(pi.p1, b1, mi.connection)))
+                AttrLine(_end_point_line(qa, b1, mi.connection)))
             comp.attributes.append(
-                AttrLine(_end_point_line(pi.p2, b2, mi.connection)))
+                AttrLine(_end_point_line(qb, b2, mi.connection)))
             if cat == "ELBOW" and pi.centre is not None:
                 comp.attributes.append(AttrLine(_centre_point_line(pi.centre)))
             if cat == "VALVE":
