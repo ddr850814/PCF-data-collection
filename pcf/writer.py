@@ -99,10 +99,12 @@ def build_document(chain: ChainModel, reference: str,
             comp.attributes.append(AttrLine(_branch1_point_line(
                 pi.branch_point, mi.bore2 or mi.bore, mi.connection)))
         else:
-            # 两端 bore：变径小端用 bore2，其余同径
-            b1 = mi.bore
-            b2 = mi.bore2 if cat.startswith("REDUCER") and mi.bore2 \
-                else mi.bore
+            # 两端 bore：变径小端用 bore2，其余同径。flip（零件终点贴
+            # 放置点）=小端贴内侧 p1：端径配对反转
+            b1, b2 = mi.bore, mi.bore
+            if cat.startswith("REDUCER") and mi.bore2:
+                b1, b2 = ((mi.bore2, mi.bore) if pi.item.flip
+                          else (mi.bore, mi.bore2))
             comp.attributes.append(
                 AttrLine(_end_point_line(pi.p1, b1, mi.connection)))
             comp.attributes.append(

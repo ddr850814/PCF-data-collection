@@ -2045,20 +2045,24 @@ class PcfApp:
     def _builder_param_text(self, mi, item):
         from pcf.editor import elbow_radius, tee_c, tee_m
         if mi.category == "PIPE":
-            return tr("长度 {l:g} mm").format(l=item.length)
-        if mi.category == "ELBOW":
-            return tr("弯径 {r:g} mm · 转角 {a:g}°").format(
+            txt = tr("长度 {l:g} mm").format(l=item.length)
+        elif mi.category == "ELBOW":
+            txt = tr("弯径 {r:g} mm · 转角 {a:g}°").format(
                 r=elbow_radius(mi), a=item.angle)
-        if mi.category == "TEE":
-            return tr("C距 {c:g} · 支距 {m:g} · 支管转角 {a:g}°").format(
+        elif mi.category == "TEE":
+            txt = tr("C距 {c:g} · 支距 {m:g} · 支管转角 {a:g}°").format(
                 c=tee_c(mi), m=tee_m(mi), a=item.branch_angle)
-        if mi.category == "OLET":
-            return tr("支距 {m:g} mm · 支管转角 {a:g}°").format(
+        elif mi.category == "OLET":
+            txt = tr("支距 {m:g} mm · 支管转角 {a:g}°").format(
                 m=tee_m(mi), a=item.branch_angle)
-        if mi.category.startswith("REDUCER"):
-            return tr("DN{a:g}×DN{b:g} · 长 {l:g} mm").format(
+        elif mi.category.startswith("REDUCER"):
+            txt = tr("DN{a:g}×DN{b:g} · 长 {l:g} mm").format(
                 a=mi.bore, b=mi.bore2, l=mi.thickness)
-        return tr("占距 {t:g} mm").format(t=mi.thickness)
+        else:
+            txt = tr("占距 {t:g} mm").format(t=mi.thickness)
+        if getattr(item, "flip", False):
+            txt += " · " + tr("零件终点贴点")
+        return txt
 
     def _on_preview_hover(self, e):
         """未拖动时悬停最近焊点：橙色圈 + 手型 + 编号提示，引导点击改号。
@@ -5127,12 +5131,25 @@ class PcfApp:
         # --- 放置：端点 + 方向/长度 ---
         placef = ttkb.Labelframe(dlg, text=tr("放置"), padding=6)
         placef.pack(fill=X, padx=8, pady=2)
+        # 放置目标不用下拉：在预览里点零件端点的橙色 ○ 标记选
+        # 「继续画管」切换；这里只读显示当前目标
         end_var = tk.StringVar()
-        ttkb.Label(placef, text=tr("放置端点")).grid(row=0, column=0,
-                                                     sticky=W)
-        end_combo = ttkb.Combobox(placef, textvariable=end_var,
-                                  state="readonly", width=36)
-        end_combo.grid(row=0, column=1, columnspan=3, sticky=EW, padx=(4, 0))
+        end_label_var = tk.StringVar()
+        ttkb.Label(placef, text=tr("放置到")).grid(row=0, column=0,
+                                                   sticky=W)
+        ttkb.Label(placef, textvariable=end_label_var,
+                   bootstyle=INFO).grid(row=0, column=1, sticky=W,
+                                        padx=(4, 0))
+        # 零件参考端：零件起点贴放置点（默认）或零件终点贴放置点
+        # （变径类=大小端调换+偏心落差侧反转；对称件无差异）。
+        # 变量名 flip_var——不可叫 ref_var（管线号输入框同名会覆盖闭包）
+        REF_START, REF_END = tr("零件起点"), tr("零件终点")
+        ttkb.Label(placef, text=tr("参考端")).grid(row=0, column=2,
+                                                   sticky=W, padx=(10, 0))
+        flip_var = tk.StringVar(value=REF_START)
+        ttkb.Combobox(placef, textvariable=flip_var, state="readonly",
+                      width=10, values=[REF_START, REF_END]).grid(
+            row=0, column=3, sticky=EW, padx=(4, 0))
         ttkb.Label(placef, text=tr("直管长度(mm)")).grid(row=1, column=0,
                                                         sticky=W,
                                                         pady=(4, 0))
@@ -5262,12 +5279,12 @@ class PcfApp:
                     if st["placed"] is not None else []
             except ChainError:
                 ends_cache[:] = []
-            end_combo.config(values=[e.label for e in ends_cache])
             if ends_cache:
                 if end_var.get() not in [e.label for e in ends_cache]:
                     end_var.set(ends_cache[-1].label)
             else:
                 end_var.set("")
+            end_label_var.set(end_var.get() or "—（预览里点橙色 ○ 选）")
             refresh_cap_ends(chain_ok)
 
         def sel_cap_end(label):
@@ -5409,7 +5426,8 @@ class PcfApp:
                                              parent=e.owner,
                                              on_branch=e.kind == "branch",
                                              bend_radius=bend_r
-                                             if mi.category == "PIPE" else 0))
+                                             if mi.category == "PIPE" else 0,
+                                             flip=flip_var.get() == REF_END))
             refresh()
 
         # --- 已放置清单不进面板（链顺序是内部数据）：预览里点零件弹属性，

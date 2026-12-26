@@ -201,6 +201,9 @@ class ChainItem:
     host_pos: float = 0.0       # 挂点距宿主段起点 mm
     bend_radius: float = 0.0    # PIPE 弯管：>0=弯制（BEND），R mm 现场
                                 # 定；angle 即弯角
+    flip: bool = False          # 参考端=零件终点：占位/链方向不变，变径
+                                # 类大小端调换（小端贴放置点）+偏心落差
+                                # 侧反转；对称件（弯头/直管/阀法）无差异
 
 
 @dataclass
@@ -1063,7 +1066,13 @@ def build_chain(chain: ChainModel) -> list[PlacedItem]:
                                      branch_vec=bvec, branch_point=_q(bpt)))
         elif cat == "REDUCER-ECCENTRIC" and mi.ecc_drop:
             fa = _flat_axis(d)
-            sign = -1.0 if (mi.flat_dir or "DOWN").upper() == "DOWN" else 1.0
+            # 语料惯例「小端 DOWN」：正放（大端贴放置点）落差在小端=
+            # 外侧 p2 向下；flip（小端贴放置点）平齐侧换到小端（内侧），
+            # 外侧大端向上翘，方向取反
+            sign = -1.0 if (mi.flat_dir or "DOWN").upper() == "DOWN" \
+                else 1.0
+            if it.flip:
+                sign = -sign
             p2 = (base[0] + d[0] * span + fa[0] * sign * mi.ecc_drop,
                   base[1] + d[1] * span + fa[1] * sign * mi.ecc_drop,
                   base[2] + d[2] * span + fa[2] * sign * mi.ecc_drop)
