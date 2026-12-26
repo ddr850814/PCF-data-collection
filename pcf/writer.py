@@ -81,8 +81,17 @@ def build_document(chain: ChainModel, reference: str,
     for idx, pi in enumerate(placed, 1):
         mi = pi.item.material
         cat = mi.category
-        comp = Component(type=cat)
+        is_bend = cat == "PIPE" and pi.item.bend_radius > 0
+        comp = Component(type="BEND" if is_bend else cat)
         comp.attributes.append(_attr("COMPONENT-IDENTIFIER", str(idx)))
+        if is_bend:
+            # 语料方言：ANGLE=度×100、BEND-RADIUS=D 倍数、CUT-PIECE-LENGTH
+            # 为下料长（用户输入 length）
+            comp.attributes.append(_attr("ANGLE", f"{pi.turn_angle * 100:g}"))
+            comp.attributes.append(_attr(
+                "BEND-RADIUS",
+                f"{pi.item.bend_radius / mi.bore:g}D"))
+            comp.attributes.append(AttrLine(_centre_point_line(pi.centre)))
         if cat == "OLET":
             # 语料：OLET 无 END-POINT，CENTRE-POINT 带宿主径 + BRANCH1
             comp.attributes.append(AttrLine(

@@ -199,6 +199,8 @@ class ChainItem:
     on_branch: bool = False     # True=接驳父件支管端
     host: int = -1              # 挂件模式：宿主 PIPE 序号（>=0）
     host_pos: float = 0.0       # 挂点距宿主段起点 mm
+    bend_radius: float = 0.0    # PIPE 弯管：>0=弯制（BEND），R mm 现场
+                                # 定；angle 即弯角
 
 
 @dataclass
@@ -876,6 +878,18 @@ def span_of(mi, length: float) -> float:
     return mi.thickness
 
 
+def _flat_axis(v: tuple) -> tuple:
+    """偏心变径的跨向单位向量（垂直于管轴）：取世界 z 在垂直于管轴
+    平面上的投影——水平管=竖直向（DOWN 即 z 负向，与语料一致）；
+    立管 z 投影退化，回退世界 X 的投影（东向）。"""
+    v = _norm(tuple(float(a) for a in v))
+    zproj = (0.0 - v[2] * v[0], 0.0 - v[2] * v[1], 1.0 - v[2] * v[2])
+    if math.sqrt(sum(a * a for a in zproj)) < 1e-6:
+        xproj = (1.0 - v[0] * v[0], -v[0] * v[1], -v[0] * v[2])
+        return _norm(xproj)
+    return _norm(zproj)
+
+
 def default_thickness(category: str, bore: float) -> float:
     """手工新建缺省占距：法兰/盲板 ≈0.78×DN（样本 WN 实测），其余 0。"""
     if category in ("FLANGE", "FLANGE-BLIND"):
@@ -1016,12 +1030,26 @@ def build_chain(chain: ChainModel) -> list[PlacedItem]:
                                      in_vec=tuple(d), out_vec=tuple(d),
                                      branch_vec=bvec, branch_point=_q(bpt)))
         elif cat == "REDUCER-ECCENTRIC" and mi.ecc_drop:
-            p2 = (base[0] + d[0] * span, base[1] + d[1] * span,
-                  base[2] + d[2] * span
-                  - (mi.ecc_drop if (mi.flat_dir or "DOWN").upper() == "DOWN"
-                     else -mi.ecc_drop))
+            fa = _flat_axis(d)
+            sign = -1.0 if (mi.flat_dir or "DOWN").upper() == "DOWN" else 1.0
+            p2 = (base[0] + d[0] * span + fa[0] * sign * mi.ecc_drop,
+                  base[1] + d[1] * span + fa[1] * sign * mi.ecc_drop,
+                  base[2] + d[2] * span + fa[2] * sign * mi.ecc_drop)
             placed.append(PlacedItem(it, _q(base), _q(p2),
                                      in_vec=tuple(d), out_vec=tuple(d)))
+        elif cat == "PIPE" and it.bend_radius > 0:
+            # 弯管（BEND）：材料是直管，放置形态同弯头（R 现场定）
+            out = rotate_about(d, basis_for(d), it.angle)
+            centre = (base[0] + d[0] * it.bend_radius,
+                      base[1] + d[1] * it.bend_radius,
+                      base[2] + d[2] * it.bend_radius)
+            p2 = (centre[0] + out[0] * it.bend_radius,
+                  centre[1] + out[1] * it.bend_radius,
+                  centre[2] + out[2] * it.bend_radius)
+            placed.append(PlacedItem(it, _q(base), _q(p2), centre=_q(centre),
+                                     in_vec=tuple(d), out_vec=out,
+                                     turn_angle=it.angle))
+            d = out
         else:
             p2 = (base[0] + d[0] * span, base[1] + d[1] * span,
                   base[2] + d[2] * span)
