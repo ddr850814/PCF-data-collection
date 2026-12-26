@@ -4940,6 +4940,7 @@ class PcfApp:
         """管线建模弹窗（定稿交互）：等级→大端管径→(小端)→零件三级选料；
         管件选放置端点+方向（固定尺寸取元件库），直管输长度；右侧实时
         只读预览；生成 PCF 前连通校验+写盘闭环对拍"""
+        from pcf.render import SceneModel
         from pcf.editor import (ALL_SPEC, ChainCap, ChainError, ChainItem,
                                 ChainModel, ComponentsLibrary, OpenEnd,
                                 SpecsLibrary, build_chain, data_dir,
@@ -5624,8 +5625,12 @@ class PcfApp:
 
         def schedule_render():
             """链变化 → 写临时 PCF → 主窗口实时预览（后台渲染、token
-            防抖、焊点交互全套复用）；空链/非法链不动主窗口旧预览。"""
-            if st["placed"] is None or st["doc"] is None:
+            防抖、焊点交互全套复用）；空链同步清预览画布（不清理旧管
+            线图留在画布上，「清空」看起来无效）；非法链不动旧预览。"""
+            if st["placed"] is None:
+                return
+            if st["doc"] is None:
+                self._show_scene(SceneModel(297.0, 210.0), path=preview_tmp)
                 return
             try:
                 chain = make_chain()
