@@ -5591,7 +5591,8 @@ class PcfApp:
         spec_var.trace_add("write", lambda *_a: (
             spec_field_var.set("" if spec_var.get() == ALL_SPEC
                                else spec_var.get()),
-            refresh_bores()))
+            refresh_bores(),
+            debounced_refresh()))
 
         on_spec_changed()
         refresh()
