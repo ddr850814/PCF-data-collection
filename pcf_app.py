@@ -5025,7 +5025,7 @@ class PcfApp:
                                 ChainModel, ComponentsLibrary, OpenEnd,
                                 SpecsLibrary, build_chain, data_dir,
                                 elbow_radius, open_ends, ortho_examples,
-                                tee_c, tee_m, vec_label)
+                                port_mates_ok, tee_c, tee_m, vec_label)
         from pcf.writer import build_document, save_chain
 
         dlg = getattr(self, "_builder_dialog", None)
@@ -5418,6 +5418,31 @@ class PcfApp:
                 dir_hint_var.set(
                     tr("方向 {d}（顺延放置端点）").format(d=vec_label(e.vec)))
 
+        def _ref_fits(e, flip, mi, mates):
+            """贴点匹配预判：新件贴放置点一端的口径==目标端口径 且
+            端面形式在对接白名单内。管线起点（owner=-1）无参照恒匹配。
+            端面为零件级单值（两端同型），翻转不改变端面判定。"""
+            if e.owner < 0:
+                return True, ""
+            tmi = st["items"][e.owner].material
+            if e.kind == "branch":
+                tb = tmi.bore2 or tmi.bore
+            elif tmi.category.startswith("REDUCER"):
+                tb = tmi.bore if st["items"][e.owner].flip \
+                    else (tmi.bore2 or tmi.bore)
+            else:
+                tb = tmi.bore
+            nb = ((mi.bore2 or mi.bore) if flip else mi.bore) \
+                if mi.category.startswith("REDUCER") else mi.bore
+            if abs(tb - nb) > 0.05:
+                return False, tr("贴点口径 DN{a:g} 与目标端 DN{b:g} 不同"
+                                 ).format(a=nb, b=tb)
+            if not port_mates_ok(tmi.connection, mi.connection, mates):
+                return False, tr("端面 {a} 与目标端面 {b} 不允许直接对接"
+                                 "（可在元件库端口对接表添加）"
+                                 ).format(a=mi.connection, b=tmi.connection)
+            return True, ""
+
         def place_part():
             mi = sel_part()
             if mi is None:
@@ -5501,13 +5526,31 @@ class PcfApp:
                 st["items"].append(ChainItem(mi, branch_angle=branch_angle,
                                              host=hosted, host_pos=hostpos))
             else:
+                # 自动选择参考端：当前贴点端不匹配而零件另一端匹配时
+                # 自动跳参考端（下拉联动）；两端都不匹配提示原因不放
+                # 置。翻转只作用于新上的零件，已有零件不动。
+                flip_now = flip_var.get() == REF_END
+                mates = {frozenset(p) for p in comps.port_pairs()}
+                ok, why = _ref_fits(e, flip_now, mi, mates)
+                if not ok:
+                    ok2, _ = _ref_fits(e, not flip_now, mi, mates)
+                    if ok2:
+                        flip_now = not flip_now
+                        flip_var.set(REF_END if flip_now else REF_START)
+                        self.status_var.set(tr(
+                            "端口不匹配，已自动改用零件{side}贴点")
+                            .format(side="终点" if flip_now else "起点"))
+                    else:
+                        messagebox.showwarning(tr("端口不匹配"), why,
+                                               parent=dlg)
+                        return
                 st["items"].append(ChainItem(mi, length=length, angle=angle,
                                              branch_angle=branch_angle,
                                              parent=e.owner,
                                              on_branch=e.kind == "branch",
                                              bend_radius=bend_r
                                              if mi.category == "PIPE" else 0,
-                                             flip=flip_var.get() == REF_END))
+                                             flip=flip_now))
             refresh()
 
         # --- 已放置清单不进面板（链顺序是内部数据）：预览里点零件弹属性，
