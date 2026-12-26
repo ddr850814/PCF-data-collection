@@ -4800,50 +4800,58 @@ class PcfApp:
 
         st = {"items": [], "placed": None, "error": "", "doc": None,
               "job": 0}
-
-        # --- 顶部：管线身份 + 等级 + 起点 ---
-        top = ttkb.Frame(dlg)
-        top.pack(fill=X, padx=8, pady=(8, 2))
         ref_var = tk.StringVar(value="2105-NEW-00001")
         spec_field_var = tk.StringVar()
         sn_var = tk.StringVar(value="0")
         se_var = tk.StringVar(value="0")
         sz_var = tk.StringVar(value="0")
         spec_var = tk.StringVar(value=ALL_SPEC)
-        for i, (label, var, width) in enumerate((
-                (tr("管线号"), ref_var, 16),
-                (tr("PIPING-SPEC"), spec_field_var, 12),
-                (tr("起点N"), sn_var, 9), (tr("E"), se_var, 9),
-                (tr("EL"), sz_var, 9))):
-            ttkb.Label(top, text=label).grid(row=0, column=i * 2,
-                                             padx=(10 if i else 0, 3))
-            ttkb.Entry(top, textvariable=var, width=width).grid(
-                row=0, column=i * 2 + 1)
+
+        # --- 布局分区：管线 / 起点·方向 / 选料 / 放置 / 链表 ---
+        infof = ttkb.Labelframe(dlg, text=tr("管线"), padding=6)
+        infof.pack(fill=X, padx=8, pady=(8, 2))
+        ttkb.Label(infof, text=tr("管线号")).grid(row=0, column=0, sticky=W)
+        ttkb.Entry(infof, textvariable=ref_var, width=20).grid(
+            row=0, column=1, sticky=EW, padx=(4, 0))
+        ttkb.Label(infof, text=tr("等级")).grid(row=0, column=2,
+                                                sticky=W, padx=(12, 0))
+        spec_combo = ttkb.Combobox(infof, textvariable=spec_var,
+                                   state="readonly", width=18)
+        spec_combo.grid(row=0, column=3, sticky=EW, padx=(4, 0))
+        ttkb.Button(infof, text=tr("管理..."),
+                    command=lambda: self._spec_manager_dialog(
+                        dlg, comps, specs, on_spec_changed)).grid(
+            row=0, column=4, sticky=W, padx=(6, 0))
+        ttkb.Label(infof, text=tr("PIPING-SPEC（选等级自动填入，可改）"),
+                   bootstyle=SECONDARY).grid(row=1, column=0, columnspan=2,
+                                             sticky=W, pady=(4, 0))
+        ttkb.Entry(infof, textvariable=spec_field_var, width=16).grid(
+            row=1, column=2, columnspan=2, sticky=W, padx=(4, 0),
+            pady=(4, 0))
+        infof.columnconfigure(1, weight=1)
+        infof.columnconfigure(3, weight=1)
+
+        startf = ttkb.Labelframe(dlg, text=tr("起点与首段方向"), padding=6)
+        startf.pack(fill=X, padx=8, pady=2)
+        for j, (lbl, var, w) in enumerate((("N", sn_var, 9), ("E", se_var, 9),
+                                           ("EL", sz_var, 9))):
+            ttkb.Label(startf, text=lbl).grid(row=0, column=j * 2,
+                                              padx=(10 if j else 0, 3))
+            ttkb.Entry(startf, textvariable=var, width=w).grid(
+                row=0, column=j * 2 + 1)
         # 首段方向向量（三分量，仅比值有效）：正交填单轴 1/0/0，斜向如 1/1/0
         for j, (lbl, var, w) in enumerate((
                 ("ΔN", sdn_var := tk.StringVar(value="1"), 7),
                 ("ΔE", sde_var := tk.StringVar(value="0"), 7),
                 ("ΔEL", sdel_var := tk.StringVar(value="0"), 7))):
-            ttkb.Label(top, text=lbl).grid(row=0, column=12 + j * 2,
-                                           padx=(8 if j == 0 else 0, 2))
-            ttkb.Entry(top, textvariable=var, width=w).grid(
-                row=0, column=13 + j * 2)
-        ttkb.Label(top, text=tr("首段方向（向量比值，支持斜向）"),
-                   bootstyle=SECONDARY).grid(row=0, column=18, padx=(4, 0),
-                                             sticky=W)
-        ttkb.Label(top, text=tr("等级")).grid(row=1, column=0, padx=(0, 3),
+            ttkb.Label(startf, text=lbl).grid(row=1, column=j * 2,
+                                              padx=(10 if j else 0, 3),
                                               pady=(4, 0))
-        spec_combo = ttkb.Combobox(top, textvariable=spec_var,
-                                   state="readonly", width=20)
-        spec_combo.grid(row=1, column=1, columnspan=3, sticky=W,
-                        pady=(4, 0))
-        ttkb.Button(top, text=tr("等级管理..."),
-                    command=lambda: self._spec_manager_dialog(
-                        dlg, comps, specs, on_spec_changed)).grid(
-            row=1, column=3, columnspan=2, sticky=W, pady=(4, 0))
-        ttkb.Label(top, text=tr("（等级名自动填入 PIPING-SPEC，可改）"),
-                   bootstyle=SECONDARY).grid(row=1, column=5, columnspan=6,
-                                             sticky=W, pady=(4, 0))
+            ttkb.Entry(startf, textvariable=var, width=w).grid(
+                row=1, column=j * 2 + 1, pady=(4, 0))
+        ttkb.Label(startf, text=tr("方向=向量比值（支持斜向）"),
+                   bootstyle=SECONDARY).grid(row=1, column=6, padx=(8, 0),
+                                             sticky=W)
 
         body = ttkb.Frame(dlg)
         body.pack(fill=BOTH, expand=True, padx=8, pady=4)
@@ -4954,27 +4962,29 @@ class PcfApp:
         ttkb.Label(placef, text=tr("放置端点")).grid(row=0, column=0,
                                                      sticky=W)
         end_combo = ttkb.Combobox(placef, textvariable=end_var,
-                                  state="readonly", width=44)
-        end_combo.grid(row=0, column=1, columnspan=2, sticky=EW, padx=(4, 0))
+                                  state="readonly", width=36)
+        end_combo.grid(row=0, column=1, columnspan=3, sticky=EW, padx=(4, 0))
         ttkb.Label(placef, text=tr("直管长度(mm)")).grid(row=1, column=0,
                                                         sticky=W,
                                                         pady=(4, 0))
         len_var = tk.StringVar(value="500")
-        ttkb.Entry(placef, textvariable=len_var, width=10).grid(
-            row=1, column=1, sticky=W, pady=(4, 0))
-        ttkb.Label(placef, text=tr("弯头转角(°)")).grid(row=2, column=0,
-                                                       sticky=W, pady=(4, 0))
+        ttkb.Entry(placef, textvariable=len_var, width=9).grid(
+            row=1, column=1, sticky=W, padx=(4, 0), pady=(4, 0))
+        ttkb.Label(placef, text=tr("弯头转角(°)")).grid(row=1, column=2,
+                                                       sticky=W,
+                                                       padx=(10, 0),
+                                                       pady=(4, 0))
         turn_var = tk.StringVar(value="90")
-        turn_entry = ttkb.Entry(placef, textvariable=turn_var, width=10)
-        turn_entry.grid(row=2, column=1, sticky=W, pady=(4, 0))
-        ttkb.Label(placef, text=tr("支管转角(°)")).grid(row=3, column=0,
+        turn_entry = ttkb.Entry(placef, textvariable=turn_var, width=9)
+        turn_entry.grid(row=1, column=3, sticky=W, padx=(4, 0), pady=(4, 0))
+        ttkb.Label(placef, text=tr("支管转角(°)")).grid(row=2, column=0,
                                                        sticky=W, pady=(4, 0))
         branch_var = tk.StringVar(value="0")
-        branch_entry = ttkb.Entry(placef, textvariable=branch_var, width=10)
-        branch_entry.grid(row=3, column=1, sticky=W, pady=(4, 0))
+        branch_entry = ttkb.Entry(placef, textvariable=branch_var, width=9)
+        branch_entry.grid(row=2, column=1, sticky=W, padx=(4, 0), pady=(4, 0))
         dir_hint_var = tk.StringVar()
         ttkb.Label(placef, textvariable=dir_hint_var,
-                   bootstyle=INFO).grid(row=4, column=0, columnspan=3,
+                   bootstyle=INFO).grid(row=3, column=0, columnspan=4,
                                         sticky=W, pady=(4, 0))
         placef.columnconfigure(1, weight=1)
         ends_cache: list = []
