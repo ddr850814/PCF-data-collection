@@ -4514,6 +4514,7 @@ class PcfApp:
     def _spec_manager_dialog(self, parent, comps, specs, on_change):
         """等级管理弹窗：等级（名+描述）+ 引用行（元件库尺寸套×口径范围×
         端口类型）；操作后经 on_change 通知建模弹窗刷新选料"""
+        from pcf.editor import CATEGORIES
         w = ttkb.Toplevel(parent)
         w.title(tr("等级管理"))
         w.transient(parent)
@@ -4607,17 +4608,23 @@ class PcfApp:
         desc_var.trace_add("write", save_desc)
 
         def ref_dialog(ref=None):
-            """添加/编辑引用行：选元件库尺寸套 + 口径范围 + 端口类型 +
-            SKEY + 零件描述（SKEY 空=类别缺省）"""
+            """添加/编辑引用行：类型→压力等级→元件套 导航选择（不用记
+            料号）+ 口径范围 + 端口类型 + SKEY + 零件描述"""
             ww = ttkb.Toplevel(w)
             ww.title(tr("编辑引用") if ref else tr("添加引用"))
             ww.transient(w)
             ww.grab_set()
             ww.resizable(False, False)
+            ref_set = next((s for s in comps.sets
+                            if s.set_id == (ref.set_id if ref else None)),
+                           None) if ref else None
+            cat_var = tk.StringVar(value=ref_set.category if ref_set else "")
+            rating_var = tk.StringVar(
+                value=(next((m.rating or tr("（未分配）") for m in
+                            comps.items if m.set_id == ref_set.set_id),
+                            tr("（未分配）")) if ref_set else tr("（全部）")))
             set_var = tk.StringVar(
-                value=(next((s.display for s in comps.sets
-                             if s.set_id == ref.set_id), "")
-                        if ref else ""))
+                value=ref_set.display if ref_set else "")
             min_var = tk.StringVar(
                 value=f"{ref.bore_min:g}" if ref and ref.bore_min else "")
             max_var = tk.StringVar(
@@ -4633,25 +4640,65 @@ class PcfApp:
                 ttkb.Label(f, text=label).grid(row=i, column=0, sticky=W,
                                                pady=3, padx=(0, 8))
                 widget.grid(row=i, column=1, sticky=EW, pady=3)
-            row(0, tr("元件尺寸套"), ttkb.Combobox(
-                f, textvariable=set_var, state="readonly", width=46,
-                values=[s.display for s in comps.sets]))
-            row(1, tr("口径范围下限 DN"), ttkb.Entry(f, textvariable=min_var,
+
+            def target_set():
+                disp = set_var.get()
+                return next((s for s in comps.sets if s.display == disp),
+                            None)
+
+            def refresh_ratings(*_a):
+                cat = cat_var.get()
+                ratings = sorted({(m.rating or tr("（未分配）"))
+                                  for m in comps.items
+                                  if m.category == cat})
+                rating_var.set(tr("（全部）"))
+                rating_combo.config(values=[tr("（全部）")] + ratings)
+                refresh_sets()
+
+            def refresh_sets(*_a):
+                cat = cat_var.get()
+                rt = rating_var.get()
+                matches = [s for s in comps.sets if s.category == cat]
+                if rt and rt != tr("（全部）"):
+                    want = "" if rt == tr("（未分配）") else rt
+                    keep = {m.set_id for m in comps.items
+                            if m.category == cat
+                            and (m.rating or "") == want}
+                    matches = [s for s in matches if s.set_id in keep]
+                set_combo.config(values=[s.display for s in matches])
+                if matches and set_var.get() not in [
+                        s.display for s in matches]:
+                    set_var.set(matches[0].display)
+
+            row(0, tr("类型"), ttkb.Combobox(
+                f, textvariable=cat_var, state="readonly",
+                values=list(CATEGORIES)))
+            row(1, tr("压力等级"), ttkb.Combobox(
+                f, textvariable=rating_var, state="readonly", width=16))
+            row(2, tr("元件尺寸套"), ttkb.Combobox(
+                f, textvariable=set_var, state="readonly", width=46))
+            row(3, tr("口径范围下限 DN"), ttkb.Entry(f, textvariable=min_var,
                                                      width=10))
-            row(2, tr("口径范围上限 DN"), ttkb.Entry(f, textvariable=max_var,
+            row(4, tr("口径范围上限 DN"), ttkb.Entry(f, textvariable=max_var,
                                                      width=10))
-            row(3, tr("端口类型（BW/FL/SW…）"), ttkb.Entry(
+            row(5, tr("端口类型（BW/FL/SW…）"), ttkb.Entry(
                 f, textvariable=conn_var, width=10))
-            row(4, tr("SKEY（空=类别缺省）"), ttkb.Entry(
+            row(6, tr("SKEY（空=类别缺省）"), ttkb.Entry(
                 f, textvariable=skey_var, width=16))
-            row(5, tr("零件描述"), ttkb.Entry(
+            row(7, tr("零件描述"), ttkb.Entry(
                 f, textvariable=desc_var2, width=46))
             f.columnconfigure(1, weight=1)
+            rating_combo = f.grid_slaves(row=1, column=1)[0]
+            set_combo = f.grid_slaves(row=2, column=1)[0]
+            cat_var.trace_add("write", refresh_ratings)
+            rating_var.trace_add("write", refresh_sets)
+            if ref_set is None:
+                refresh_ratings()
+            else:
+                refresh_sets()
 
             def on_ok():
-                disp = set_var.get()
-                target = next((s for s in comps.sets if s.display == disp),
-                              None)
+                target = target_set()
                 if target is None:
                     messagebox.showwarning(tr("等级管理"),
                                            tr("请选择元件尺寸套"), parent=ww)
