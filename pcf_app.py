@@ -4892,10 +4892,10 @@ class PcfApp:
         管件选放置端点+方向（固定尺寸取元件库），直管输长度；右侧实时
         只读预览；生成 PCF 前连通校验+写盘闭环对拍"""
         from pcf.editor import (ALL_SPEC, ChainCap, ChainError, ChainItem,
-                                ChainModel, ComponentsLibrary, SpecsLibrary,
-                                build_chain, data_dir, elbow_radius,
-                                open_ends, ortho_examples, tee_c, tee_m,
-                                vec_label)
+                                ChainModel, ComponentsLibrary, OpenEnd,
+                                SpecsLibrary, build_chain, data_dir,
+                                elbow_radius, open_ends, ortho_examples,
+                                tee_c, tee_m, vec_label)
         from pcf.writer import build_document, save_chain
 
         dlg = getattr(self, "_builder_dialog", None)
@@ -5156,6 +5156,7 @@ class PcfApp:
         placef.columnconfigure(3, weight=1)
         ends_cache: list = []
         hosts_cache: list = []
+        cap_ends_cache: list = []
 
         def refresh_hosts():
             """宿主主管段下拉：已放置的 PIPE 段（挂件模式选择源）"""
@@ -5208,9 +5209,18 @@ class PcfApp:
                     return e
             return None
 
-        def refresh_cap_ends():
-            """装饰端点选单：开放端口（起点除外——起点不能挂装饰）。"""
-            vals = [e.label for e in ends_cache if e.owner >= 0]
+        def refresh_cap_ends(chain=None):
+            """装饰端点选单：管线起点 + 全部开放端口（装饰是端点声明，
+            起点被链头件拓扑占用后仍可挂——管口/接图线常在管线入口）。"""
+            items = []
+            if st["items"] and chain is not None:
+                v0 = chain.start_vec or (1.0, 0.0, 0.0)
+                items.append(OpenEnd(pos=tuple(chain.start), vec=v0,
+                                     owner=-1, kind="start",
+                                     label=tr("管线起点")))
+            items += [e for e in (ends_cache or [])]
+            cap_ends_cache[:] = items
+            vals = [e.label for e in cap_ends_cache]
             cap_end_combo.config(values=vals)
             if vals:
                 if cap_end_var.get() not in vals:
@@ -5221,9 +5231,10 @@ class PcfApp:
         def refresh_ends():
             # 起点非法（非数字）时 make_chain 抛 ChainError：这里必须容错——
             # refresh() 的 try 已捕获过一次，二次调用不再受保护
+            chain_ok = None
             try:
-                chain = make_chain()
-                ends_cache[:] = open_ends(chain, st["placed"]) \
+                chain_ok = make_chain()
+                ends_cache[:] = open_ends(chain_ok, st["placed"]) \
                     if st["placed"] is not None else []
             except ChainError:
                 ends_cache[:] = []
@@ -5233,13 +5244,13 @@ class PcfApp:
                     end_var.set(ends_cache[-1].label)
             else:
                 end_var.set("")
-            refresh_cap_ends()
+            refresh_cap_ends(chain_ok)
 
         def sel_cap_end():
-            """装饰端点选单当前选中项（仅限非起点开放端口）。"""
+            """装饰端点选单当前选中项（起点或任意开放端口）。"""
             name = cap_end_var.get()
-            for e in ends_cache:
-                if e.label == name and e.owner >= 0:
+            for e in cap_ends_cache:
+                if e.label == name:
                     return e
             return None
 

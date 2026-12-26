@@ -139,7 +139,7 @@ def build_document(chain: ChainModel, reference: str,
     # 端点装饰（管口/接图线）：伪组件追加在实体组件后，渲染端
     # _draw_equipment_connections / continuations 按声明画虚线与信息块
     for cap in chain.caps:
-        pt = cap_point(placed, cap)
+        pt = cap_point(placed, cap, chain)
         ctype = ("END-CONNECTION-EQUIPMENT" if cap.kind == "nozzle"
                  else "END-CONNECTION-PIPELINE")
         cap_comp = Component(type=ctype)

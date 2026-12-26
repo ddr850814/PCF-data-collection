@@ -205,14 +205,15 @@ class ChainItem:
 
 @dataclass
 class ChainCap:
-    """开放端点装饰：管口/接图线（不占链节点、不改几何）。
+    """端点装饰：管口/接图线（不占链节点、不改拓扑）。
 
-    owner 指向链件序号；on_branch=True 挂在该件支管端（TEE/OLET/
-    挂件支端），否则挂主末端。CO-ORDS=该开放端点坐标（build 后重放
-    求得），kind 决定 PCF 记录类型：nozzle→END-CONNECTION-EQUIPMENT
-    （渲染端虚线 NZ 符号+信息块），pipeline→END-CONNECTION-PIPELINE
-    （渲染端 SEE ISO 标注块）。ref=CONNECTION-REFERENCE 文本（$ 为
-    ISOGEN 显示换行；接图线必填否则渲染端不识别）。"""
+    owner=-1 挂**管线起点**（管线从设备口出来/从另一张图接进来的
+    声明位置），owner>=0 挂该链件开放端（on_branch=True 支端，否则
+    主末端）。CO-ORDS=挂点坐标（cap_point 重放求得），kind 决定 PCF
+    记录类型：nozzle→END-CONNECTION-EQUIPMENT（渲染端虚线 NZ 符号+
+    信息块），pipeline→END-CONNECTION-PIPELINE（渲染端 SEE ISO 标注
+    块）。ref=CONNECTION-REFERENCE 文本（$ 为 ISOGEN 显示换行；接图
+    线必填否则渲染端不识别）。"""
 
     owner: int = -1
     on_branch: bool = False
@@ -247,8 +248,11 @@ class ChainModel:
     caps: list[ChainCap] = field(default_factory=list)
 
 
-def cap_point(placed: list[PlacedItem], cap: ChainCap) -> tuple:
-    """装饰的 CO-ORDS：owner 链件的开放端（支端或主末端）。"""
+def cap_point(placed: list[PlacedItem], cap: ChainCap,
+              chain: ChainModel) -> tuple:
+    """装饰的 CO-ORDS：起点（owner=-1）或 owner 链件开放端（支端/主末端）。"""
+    if cap.owner < 0:
+        return tuple(chain.start)
     pi = placed[cap.owner]
     if cap.on_branch:
         if pi.branch_point is None:
