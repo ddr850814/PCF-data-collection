@@ -204,6 +204,23 @@ class ChainItem:
 
 
 @dataclass
+class ChainCap:
+    """开放端点装饰：管口/接图线（不占链节点、不改几何）。
+
+    owner 指向链件序号；on_branch=True 挂在该件支管端（TEE/OLET/
+    挂件支端），否则挂主末端。CO-ORDS=该开放端点坐标（build 后重放
+    求得），kind 决定 PCF 记录类型：nozzle→END-CONNECTION-EQUIPMENT
+    （渲染端虚线 NZ 符号+信息块），pipeline→END-CONNECTION-PIPELINE
+    （渲染端 SEE ISO 标注块）。ref=CONNECTION-REFERENCE 文本（$ 为
+    ISOGEN 显示换行；接图线必填否则渲染端不识别）。"""
+
+    owner: int = -1
+    on_branch: bool = False
+    kind: str = "nozzle"        # "nozzle" / "pipeline"
+    ref: str = ""
+
+
+@dataclass
 class PlacedItem:
     """build_chain 的落位结果。"""
 
@@ -227,6 +244,17 @@ class ChainModel:
     start_dir: str = "+X"
     start_vec: tuple | None = None
     items: list[ChainItem] = field(default_factory=list)
+    caps: list[ChainCap] = field(default_factory=list)
+
+
+def cap_point(placed: list[PlacedItem], cap: ChainCap) -> tuple:
+    """装饰的 CO-ORDS：owner 链件的开放端（支端或主末端）。"""
+    pi = placed[cap.owner]
+    if cap.on_branch:
+        if pi.branch_point is None:
+            raise ChainError("装饰挂点没有支管端")
+        return pi.branch_point
+    return pi.p2
 
 
 @dataclass

@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from .editor import ChainModel, build_chain
+from .editor import ChainModel, build_chain, cap_point
 from .model import AttrLine, Component, PcfDocument, Pipeline
 
 _INDENT = "    "
@@ -135,6 +135,21 @@ def build_document(chain: ChainModel, reference: str,
             comp.attributes.append(
                 _attr("CUT-PIECE-LENGTH", f"{pi.item.length:.2f}"))
         pl.components.append(comp)
+
+    # 端点装饰（管口/接图线）：伪组件追加在实体组件后，渲染端
+    # _draw_equipment_connections / continuations 按声明画虚线与信息块
+    for cap in chain.caps:
+        pt = cap_point(placed, cap)
+        ctype = ("END-CONNECTION-EQUIPMENT" if cap.kind == "nozzle"
+                 else "END-CONNECTION-PIPELINE")
+        cap_comp = Component(type=ctype)
+        cap_comp.attributes.append(AttrLine(
+            f"{_INDENT}CO-ORDS    {_fmt_coord(pt[0])}    "
+            f"{_fmt_coord(pt[1])}    {_fmt_coord(pt[2])}"))
+        if cap.ref:
+            cap_comp.attributes.append(_attr("CONNECTION-REFERENCE",
+                                             cap.ref))
+        pl.components.append(cap_comp)
     return doc
 
 

@@ -4891,10 +4891,11 @@ class PcfApp:
         """管线建模弹窗（定稿交互）：等级→大端管径→(小端)→零件三级选料；
         管件选放置端点+方向（固定尺寸取元件库），直管输长度；右侧实时
         只读预览；生成 PCF 前连通校验+写盘闭环对拍"""
-        from pcf.editor import (ALL_SPEC, ChainError, ChainItem, ChainModel,
-                                ComponentsLibrary, SpecsLibrary, build_chain,
-                                data_dir, elbow_radius, open_ends,
-                                ortho_examples, tee_c, tee_m, vec_label)
+        from pcf.editor import (ALL_SPEC, ChainCap, ChainError, ChainItem,
+                                ChainModel, ComponentsLibrary, SpecsLibrary,
+                                build_chain, data_dir, elbow_radius,
+                                open_ends, ortho_examples, tee_c, tee_m,
+                                vec_label)
         from pcf.writer import build_document, save_chain
 
         dlg = getattr(self, "_builder_dialog", None)
@@ -4917,7 +4918,7 @@ class PcfApp:
         dlg.geometry("480x640+60+40")   # 窄面板：预览走主窗口预览区
 
         st = {"items": [], "placed": None, "error": "", "doc": None,
-              "job": 0}
+              "job": 0, "caps": []}
         ref_var = tk.StringVar(value="2105-NEW-00001")
         spec_field_var = tk.StringVar()
         sn_var = tk.StringVar(value="0")
@@ -5120,9 +5121,28 @@ class PcfApp:
         hostpos_var = tk.StringVar(value="500")
         ttkb.Entry(placef, textvariable=hostpos_var, width=9).grid(
             row=3, column=1, sticky=W, padx=(4, 0), pady=(4, 0))
+        # 端点装饰：管口/接图线（渲染端虚线绘制），信息=CONNECTION-REFERENCE
+        cap_kind_var = tk.StringVar(value=tr("管口"))
+        cap_ref_var = tk.StringVar()
+        ttkb.Label(placef, text=tr("装饰")).grid(row=4, column=0, sticky=W)
+        ttkb.Combobox(placef, textvariable=cap_kind_var, width=8,
+                      values=[tr("管口"), tr("接图线")],
+                      state="readonly").grid(row=4, column=1, sticky=W,
+                                             padx=(4, 0))
+        ttkb.Label(placef, text=tr("信息")).grid(row=4, column=2,
+                                                 sticky=W, padx=(8, 0))
+        ttkb.Entry(placef, textvariable=cap_ref_var, width=18).grid(
+            row=4, column=3, sticky=EW, padx=(4, 0))
+        capf = ttkb.Frame(placef)
+        capf.grid(row=5, column=0, columnspan=4, sticky=W, pady=(4, 0))
+        ttkb.Button(capf, text=tr("放置装饰"), bootstyle=SUCCESS,
+                    command=lambda: place_cap()).pack(side=LEFT, padx=(0, 4))
+        ttkb.Button(capf, text=tr("删除装饰"),
+                    bootstyle=(WARNING, OUTLINE),
+                    command=lambda: remove_cap()).pack(side=LEFT)
         dir_hint_var = tk.StringVar()
         ttkb.Label(placef, textvariable=dir_hint_var,
-                   bootstyle=INFO).grid(row=4, column=0, columnspan=4,
+                   bootstyle=INFO).grid(row=6, column=0, columnspan=4,
                                         sticky=W, pady=(4, 0))
         placef.columnconfigure(1, weight=1)
         placef.columnconfigure(3, weight=1)
@@ -5168,8 +5188,10 @@ class PcfApp:
                 raise ChainError(tr("首段方向 ΔN/ΔE/ΔEL 必须是数字"))
             if any(sv):
                 return ChainModel(start=start, start_vec=sv,
-                                  items=list(st["items"]))
-            return ChainModel(start=start, items=list(st["items"]))
+                                  items=list(st["items"]),
+                                  caps=list(st["caps"]))
+            return ChainModel(start=start, items=list(st["items"]),
+                              caps=list(st["caps"]))
 
         def sel_end():
             name = end_var.get()
@@ -5444,17 +5466,74 @@ class PcfApp:
                                            parent=p, on_branch=ob,
                                            host=h, host_pos=x.host_pos))
             st["items"][:] = new_items
+            # 装饰级联：挂在被删件端点上的删，其余序号按删除量前移
+            st["caps"][:] = [
+                ChainCap(owner=c.owner - sum(1 for r in removed
+                                             if r < c.owner),
+                         on_branch=c.on_branch, kind=c.kind, ref=c.ref)
+                for c in st["caps"] if c.owner not in removed]
             refresh()
+
+        def _cap_on(e):
+            """当前选中端点上已挂的装饰（无则 None）。"""
+            ob = e is not None and e.kind == "branch"
+            return next((c for c in st["caps"]
+                         if e is not None and c.owner == e.owner
+                         and c.on_branch == ob), None)
+
+        def place_cap():
+            """在选中开放端点放置管口/接图线装饰（同端点覆盖旧装饰）。"""
+            e = sel_end()
+            if e is None:
+                messagebox.showinfo(tr("管线建模"),
+                                    tr("请选择放置端点"), parent=dlg)
+                return
+            if e.owner < 0:
+                messagebox.showinfo(tr("管线建模"),
+                                    tr("起点不能挂装饰，请选元件末端/支端"),
+                                    parent=dlg)
+                return
+            kind = "nozzle" if cap_kind_var.get() == tr("管口") \
+                else "pipeline"
+            ref = cap_ref_var.get().strip()
+            if kind == "pipeline" and not ref:
+                messagebox.showinfo(
+                    tr("管线建模"),
+                    tr("接图线需要填引用信息（如 图号$对侧管线号）"),
+                    parent=dlg)
+                return
+            old = _cap_on(e)
+            if old is not None:
+                old.kind, old.ref = kind, ref
+            else:
+                st["caps"].append(ChainCap(
+                    owner=e.owner, on_branch=(e.kind == "branch"),
+                    kind=kind, ref=ref))
+            refresh()
+
+        def remove_cap():
+            """删除选中端点上的装饰（无装饰时静默返回）。"""
+            e = sel_end()
+            if e is None:
+                return
+            old = _cap_on(e)
+            if old is not None:
+                st["caps"].remove(old)
+                refresh()
 
         def drop_tail():
             if st["items"]:
+                tail = len(st["items"]) - 1
                 st["items"].pop()
+                st["caps"][:] = [c for c in st["caps"]
+                                 if c.owner != tail]
                 refresh()
 
         def clear_all():
             if st["items"] and messagebox.askyesno(
                     tr("管线建模"), tr("清空全部已放置元件？"), parent=dlg):
                 st["items"].clear()
+                st["caps"].clear()
                 refresh()
 
         ops = ttkb.Frame(dlg)
@@ -5562,10 +5641,11 @@ class PcfApp:
                 return
             try:
                 save_chain(make_chain(), path, ref, spec_out())
-                # 闭环对拍：写出→parse→组件数一致才交付
+                # 闭环对拍：写出→parse→组件数一致（实体+装饰）才交付
                 from pcf import load as pcf_load
                 back = pcf_load(path)
-                if len(back.pipelines[0].components) != len(st["placed"]):
+                if len(back.pipelines[0].components) != \
+                        len(st["placed"]) + len(st["caps"]):
                     raise ValueError(tr("闭环对拍失败：组件数不一致"))
             except Exception as exc:
                 messagebox.showerror(tr("生成 PCF 失败"), str(exc),
