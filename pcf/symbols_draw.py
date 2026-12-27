@@ -3176,7 +3176,20 @@ def _draw_valve(canvas: _Canvas, proj: Projector, eps: list[Vec2],
                         (tip[0] + v[0] * 1.8, tip[1] + v[1] * 1.8),
                         width=0.35, color=col)
     half_w = _bore_half_w(bore_in) * widen
-    for end in eps[:4]:
+    # 示意（NTS）模式按符号固定长度画：布局 fit 会把单体/短链放大铺满图框，
+    # 直接用页面端点（可能相距几百 mm）会把领结拉成细长菱形（只放一个
+    # 阀门时最明显）；符号库路径本来就是固定尺寸，这里与之一致
+    drawn_eps = list(eps[:4])
+    if proj is not None and not getattr(proj, "proportional", False) \
+            and len(drawn_eps) >= 2:
+        du = _v2_sub(drawn_eps[1], drawn_eps[0])
+        dl = (du[0] * du[0] + du[1] * du[1]) ** 0.5
+        if dl > 1e-9:
+            u = (du[0] / dl, du[1] / dl)
+            half_len = 2.2
+            drawn_eps = [(mid[0] - u[0] * half_len, mid[1] - u[1] * half_len),
+                         (mid[0] + u[0] * half_len, mid[1] + u[1] * half_len)]
+    for end in drawn_eps:
         axis = _v2_norm(_v2_sub(mid, end))
         # 底边沿轴测平面横轴（与法兰面杠/变径端面同族），不用页面垂直
         # ——页面垂直不在任何轴测平面上，按比例长阀读起来像贴上去的贴纸
