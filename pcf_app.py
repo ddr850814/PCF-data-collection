@@ -1954,6 +1954,65 @@ class PcfApp:
         code, desc = best.tags[2], best.tags[3]
         var.set(f"{code}  {desc}" if code and desc else (code or desc or ""))
 
+    # 阀柄四方位旋转的世界向量（叉积循环用；SPINDLE-DIRECTION 原文名）
+    _STEM_VEC = {"UP": (0, 0, 1), "DOWN": (0, 0, -1), "NORTH": (0, 1, 0),
+                 "SOUTH": (0, -1, 0), "EAST": (1, 0, 0), "WEST": (-1, 0, 0)}
+
+    @classmethod
+    def _stem_cycle(cls, axis):
+        """管线轴向 → 阀柄四方位循环序（右手 90°/步，纯叉积无浮点差）。
+
+        水平管基准=朝上（UP 起步）；立管（轴∥Z）基准=东（EAST 起步）。
+        返回 4 个方向名；轴向退化（零向量）返回 None。"""
+        comps = [abs(axis[0]), abs(axis[1]), abs(axis[2])]
+        i = comps.index(max(comps))
+        if comps[i] < 1e-9:
+            return None
+        k = [0.0, 0.0, 0.0]
+        k[i] = 1.0 if axis[i] >= 0 else -1.0
+        v = (1, 0, 0) if k[2] else (0, 0, 1)       # 立管起步 EAST，其余 UP
+        out = []
+        for _ in range(4):
+            name = next(n for n, vec in cls._STEM_VEC.items()
+                        if vec == tuple(v))
+            out.append(name)
+            v = [k[1] * v[2] - k[2] * v[1],
+                 k[2] * v[0] - k[0] * v[2],
+                 k[0] * v[1] - k[1] * v[0]]
+        return out
+
+    def _builder_cycle_stem(self, idx):
+        """建模预览点零件：阀门=绕管线轴循环切换阀柄四方位（未设时从
+        基准位起步）；其他零件弹属性框。链放置恒轴向对齐，无斜管方位。"""
+        api = getattr(self, "_builder_api", None)
+        if not api:
+            return
+        dlg = api["dlg"]
+        if not dlg.winfo_exists():
+            self._builder_api = None
+            return
+        items = api["chain_items"]()
+        placed = api["placed"]()
+        if not placed or not (0 <= idx < len(placed)) or idx >= len(items):
+            return
+        it = items[idx]
+        if it.material.category != "VALVE":
+            self._builder_show_props(idx)
+            return
+        from dataclasses import replace as _dc_replace
+        pi = placed[idx]
+        axis = tuple(b - a for a, b in zip(pi.p1, pi.p2))
+        seq = self._stem_cycle(axis)
+        if not seq:
+            self.status_var.set(tr("阀柄方向未定（轴向退化）"))
+            return
+        cur = (it.stem_dir or "").strip().upper()
+        nxt = seq[(seq.index(cur) + 1) % 4] if cur in seq else seq[0]
+        items[idx] = _dc_replace(it, stem_dir=nxt)
+        api["refresh"]()
+        self.status_var.set(tr("#{n} 阀柄 → {d}（继续点击循环四方位）")
+                            .format(n=idx + 1, d=nxt))
+
     def _builder_show_props(self, idx):
         """建模预览点零件 → 属性框：显示该件全部信息；可改现场参数
         （直管长度/弯头转角/支管转角）、删除该件（链自动修复）。"""
@@ -2181,7 +2240,7 @@ class PcfApp:
                 and item.tags and item.tags[0] == "openend":
             self._builder_open_end_menu(str(item.tags[1]))
             return
-        # 建模预览模式：点零件弹属性框（查看/替换/删除）
+        # 建模预览模式：点阀门循环切换阀柄四方位；点其他零件弹属性框
         path = getattr(self, "_preview_path", None)
         if path and os.path.basename(os.path.normpath(path)) \
                 == "builder_preview.pcf" \
@@ -2191,7 +2250,7 @@ class PcfApp:
                 idx = int(item.tags[4])
             except ValueError:
                 return
-            self._builder_show_props(idx)
+            self._builder_cycle_stem(idx)
             return
         if item.tags:
             # 单标签图元（图例等）tags[1] 不存在——不越界
@@ -5767,19 +5826,6 @@ class PcfApp:
         hostpos_var = tk.StringVar(value="500")
         ttkb.Entry(placef, textvariable=hostpos_var, width=9).grid(
             row=3, column=1, sticky=W, padx=(4, 0), pady=(4, 0))
-        # 阀柄方向：直接选 PCF 支持的方向名（SPINDLE-DIRECTION 原文），
-        # 「（无）」=不写行（渲染不画柄）
-        STEM_NONE = tr("（无）")
-        stem_var = tk.StringVar(value=STEM_NONE)
-        ttkb.Label(placef, text=tr("阀柄方向")).grid(row=3, column=2,
-                                                     sticky=W,
-                                                     padx=(10, 0))
-        stem_combo = ttkb.Combobox(placef, textvariable=stem_var,
-                                   state="readonly", width=9,
-                                   values=("（无）", "UP", "DOWN", "NORTH",
-                                           "SOUTH", "EAST", "WEST"))
-        stem_combo.config(state=DISABLED)
-        stem_combo.grid(row=3, column=3, sticky=W, padx=(4, 0), pady=(4, 0))
         # 端点装饰（管口/接图线）与「继续画管」都走预览点选：开放端口
         # 在预览画橙圈标记，单击弹动作菜单；面板只留一行操作提示
         ttkb.Label(placef,
@@ -5901,7 +5947,6 @@ class PcfApp:
             if e is None or mi is None:
                 turn_entry.config(state=DISABLED)
                 branch_entry.config(state=DISABLED)
-                stem_combo.config(state=DISABLED)
                 dir_hint_var.set("")
                 return
             cat = mi.category
@@ -5933,13 +5978,10 @@ class PcfApp:
                 turn_entry.config(state=DISABLED)
                 branch_entry.config(state=DISABLED)
                 if cat == "VALVE":
-                    stem_combo.config(state="readonly")
                     dir_hint_var.set(
-                        tr("方向 {d}｜阀柄方向直接选 PCF 方向名"
-                           "（SPINDLE-DIRECTION，（无）=不画柄）").format(
-                            d=vec_label(e.vec)))
+                        tr("方向 {d}｜阀柄：放置后点预览中的阀门循环"
+                           "切换四方位").format(d=vec_label(e.vec)))
                 else:
-                    stem_combo.config(state=DISABLED)
                     dir_hint_var.set(
                         tr("方向 {d}（顺延放置端点）").format(d=vec_label(e.vec)))
 
@@ -6000,7 +6042,7 @@ class PcfApp:
                     return
             angle = 90.0
             branch_angle = 90.0
-            stem = None
+            stem = None    # 阀柄方向：放置时不设（None=无柄），预览点阀门循环切换
             length = 0.0
             if mi.category == "ELBOW":
                 try:
@@ -6048,10 +6090,6 @@ class PcfApp:
                             tr("弯管转角必须是 -360~360 的非零度数"),
                             parent=dlg)
                         return
-            elif mi.category == "VALVE":
-                # 阀柄方向：直接选 PCF 支持的方向名（不换算）
-                sd = stem_var.get().strip()
-                stem = None if sd in ("", STEM_NONE) else sd.upper()
             if hosted is not None:
                 st["items"].append(ChainItem(mi, branch_angle=branch_angle,
                                              host=hosted, host_pos=hostpos))
@@ -6100,8 +6138,8 @@ class PcfApp:
                     m=tee_m(mi), a=item.branch_angle)
             if mi.category == "VALVE":
                 sd = (item.stem_dir or "").strip().upper()
-                return (tr("阀柄 {d}").format(d=sd) if sd
-                        else tr("占距 {t:g} mm（无阀柄）").format(
+                return (tr("阀柄 {d}（点预览阀门切换）").format(d=sd) if sd
+                        else tr("占距 {t:g} mm（点预览阀门设阀柄）").format(
                             t=mi.thickness))
             if mi.category.startswith("REDUCER"):
                 return tr("DN{a:g}×DN{b:g} · 长 {l:g} mm").format(
