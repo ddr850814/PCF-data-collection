@@ -634,6 +634,10 @@ def _fitting_symbol_targets(comps: list[tuple[Component, str]],
             continue
         found = find_symbol_full(comp.skey or "")
         if not found:
+            # 符号库查不到（建模「全部元件」选料的无 SKEY 阀门等）：没有
+            # 自然长度可锚，按示意高度定一个——否则该区间落到档位上限
+            # 70mm，孤件图上两端点被拉得离符号很远
+            out[ax].append((lo, hi, height_mm))
             continue
         sym = found[0]
         xs = [c for seg in sym for c in (seg[0], seg[2])]

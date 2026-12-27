@@ -2306,6 +2306,21 @@ def _render_document(
             prev = projector.point_offsets.get(k)
             if prev is not None:
                 projector.point_offsets[k] = _v2_add(prev, dv)
+    # 孤件图（非链式且内容只有一个跨度）：fit 会铺满图框把两端点拉开，
+    # 用示意档位定下的缩放（single_span_scale）在收尾处重新居中
+    single_span_scale = None
+
+    def _recenter_at(scale):
+        projected = [projector.raw(p) for p in all_points]
+        xs_ = [p[0] for p in projected]
+        ys_ = [p[1] for p in projected]
+        cx_ = (max(xs_) + min(xs_)) / 2
+        cy_ = (max(ys_) + min(ys_)) / 2
+        rx_, ry_, rw_, rh_ = draw_region
+        projector.scale = scale
+        projector.offset = (rx_ + rw_ / 2 - cx_ * scale,
+                            ry_ + rh_ / 2 - cy_ * scale)
+
     if chain_preset is None and not chain_on and options.not_to_scale and len(all_points) > 1:
         # Fixed-count iteration: warp targets depend on page scale and vice versa,
         # so refit a few times; deterministic for same model and options.
@@ -2321,12 +2336,22 @@ def _render_document(
         skew_segments = _skew_segments(
             centrelines, all_points, geometry.model_tolerance(doc),
             coord_to_inch_factor(doc.units_coords))
-        # 单跨度内容（孤立一个阀门/一根直管）没有"段"可压伸：warp 把唯一
-        # 跨度压到档位上限、fit 又把它整体放大铺满图框，两者互为输入形成
-        # 几何发散（实测每迭代 ×4.2，四次后数百倍，图面被拉爆）。只有一个
-        # 跨度时跳过 warp，按普通 fit 出图即可。
+        # 单跨度内容（孤立一个阀门/一根直管）：fit 会把整图放大铺满图框，
+        # 符号是固定尺寸但两端点被拉到数百毫米开外（看起来"端点被拉开"）；
+        # 而 warp 与 fit 互为输入还会几何发散（实测每迭代 ×4.2）。这类
+        # 文档没有"段"可压伸——按示意档位把这一段定死，再用原缩放居中
+        # （不放大），一次成型。
         n_spans = max(len({round(p[ax], 6) for p in all_points}) - 1
                       for ax in range(3))
+        if n_spans < 2:
+            rigid = _skew_rigid_spans(projector, skew_segments, tiny_world,
+                                      options.nts_min_mm, options.nts_max_mm)
+            s0 = projector.scale
+            projector.warp = _build_nts_warp(
+                all_points, s0, options.nts_min_mm, options.nts_max_mm,
+                tiny_world, keep, rigid, sym_targets)
+            single_span_scale = s0
+            _recenter_at(s0)
         prev_scale = None
         for _ in range(_NTS_ITERATIONS if n_spans >= 2 else 0):
             rigid = _skew_rigid_spans(projector, skew_segments, tiny_world,
@@ -2353,6 +2378,10 @@ def _render_document(
     if not chain_on and skew_deg:
         _apply_view_skew(projector, comps, options, doc)
         projector.fit(all_points, draw_region)
+    if single_span_scale is not None:
+        # 上面（或 skew 分支）的 fit 又把孤件铺满图框了：恢复示意档位缩放，
+        # 否则符号虽不拉伸、两个端点仍被拉到一两百毫米开外
+        _recenter_at(single_span_scale)
 
     draw_centre = (draw_region[0] + draw_region[2] / 2,
                    draw_region[1] + draw_region[3] / 2)
