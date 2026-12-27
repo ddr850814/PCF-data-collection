@@ -4887,6 +4887,7 @@ class PcfApp:
                 "weight": tr("重量(kg)"),
                 "bolt_holes": tr("螺栓孔数量(一组)"),
                 "flange_thickness": tr("法兰盘厚度(mm,算螺栓)"),
+                "bolt_hole_dia": tr("螺栓孔孔径(mm)"),
             }
             w = ttkb.Toplevel(dlg)
             w.title(tr("编辑元件尺寸") if item else tr("新增元件尺寸"))
@@ -4900,7 +4901,7 @@ class PcfApp:
             size_vars: dict[str, tk.StringVar] = {}
             for f in ("bore", "bore2", "rating", "thickness", "bend_radius",
                       "c_len", "m_len", "ecc_drop", "flat_dir", "weight",
-                      "bolt_holes", "flange_thickness"):
+                      "bolt_holes", "flange_thickness", "bolt_hole_dia"):
                 val = getattr(base, f, "")
                 if f in ("bore", "bore2") and isinstance(val, (int, float)) \
                         and val:
@@ -4955,10 +4956,11 @@ class PcfApp:
                     cat, ("weight",))
                 if cat.startswith("REDUCER") and "flat_dir" not in fields:
                     fields += ("flat_dir",)
-                # 法兰类追加螺栓数据字段：螺栓孔数量+法兰盘厚度（「添加
-                # 螺栓」功能的计算依据；其他类别不显示）
+                # 法兰类追加螺栓数据字段：螺栓孔数量/法兰盘厚度/螺栓孔
+                # 孔径（「添加螺栓」功能的计算依据；其他类别不显示）
                 if cat in ("FLANGE", "FLANGE-BLIND"):
-                    fields += ("bolt_holes", "flange_thickness")
+                    fields += ("bolt_holes", "flange_thickness",
+                               "bolt_hole_dia")
                 bore_values = [bore_label(b, lib.unit) for b in lib.bores()]
                 for i, f in enumerate(fields):
                     ttkb.Label(fields_frame,
@@ -5020,6 +5022,9 @@ class PcfApp:
                     flange_thickness=(num("flange_thickness")
                                       if cat in ("FLANGE",
                                                  "FLANGE-BLIND") else 0.0),
+                    bolt_hole_dia=(num("bolt_hole_dia")
+                                   if cat in ("FLANGE",
+                                              "FLANGE-BLIND") else 0.0),
                     set_id=base.set_id,
                 )
                 try:

@@ -378,6 +378,8 @@ class MaterialItem:
     flange_thickness: float = 0.0  # 法兰盘厚度：纯螺栓夹持长度计算用（仅
                                    # 法兰类尺寸行维护；占距 thickness 是
                                    # 元件总长，两者互不相干）
+    bolt_hole_dia: float = 0.0   # 螺栓孔孔径：决定螺栓规格（M20/M24…，
+                                 # 仅法兰类尺寸行维护）
     bolt_ref_rating: str = ""    # 参照法兰压力等级：端面 FL/WA 的元件按某
                                  # 压力等级法兰的螺栓孔数量计算（等级引用
                                  # 行配；为「添加螺栓」功能做数据准备）
@@ -648,18 +650,20 @@ class ComponentsLibrary:
                 weight REAL NOT NULL DEFAULT 0,
                 bolt_holes INTEGER NOT NULL DEFAULT 0,
                 flange_thickness REAL NOT NULL DEFAULT 0,
+                bolt_hole_dia REAL NOT NULL DEFAULT 0,
                 bolt_ref_rating TEXT NOT NULL DEFAULT ''
             )""")
-        # 旧 sizes 表缺 rating/bolt_holes/flange_thickness/bolt_ref_rating
-        # 列：补齐（压力等级显式字段，同口径不同压力等级并存为不同行，
-        # 不覆盖；螺栓孔数量+法兰盘厚+参照法兰等级为「添加螺栓」功能的
-        # 数据准备）
+        # 旧 sizes 表缺 rating/bolt_holes/flange_thickness/bolt_hole_dia/
+        # bolt_ref_rating 列：补齐（压力等级显式字段，同口径不同压力等级
+        # 并存为不同行，不覆盖；螺栓孔数量/法兰盘厚/孔径/参照法兰等级为
+        # 「添加螺栓」功能的数据准备）
         size_cols = {r[1] for r in conn.execute(
             "PRAGMA table_info(sizes)").fetchall()}
         for col, ddl in (("rating", "TEXT NOT NULL DEFAULT ''"),
                          ("bolt_holes", "INTEGER NOT NULL DEFAULT 0"),
                          ("flange_thickness",
                           "REAL NOT NULL DEFAULT 0"),
+                         ("bolt_hole_dia", "REAL NOT NULL DEFAULT 0"),
                          ("bolt_ref_rating", "TEXT NOT NULL DEFAULT ''")):
             if col not in size_cols:
                 try:
@@ -832,13 +836,14 @@ class ComponentsLibrary:
                 rating=r[11], weight=float(r[12]),
                 bolt_holes=int(r[13] or 0),
                 flange_thickness=float(r[14] or 0),
-                bolt_ref_rating=r[15] or "")
+                bolt_hole_dia=float(r[15] or 0),
+                bolt_ref_rating=r[16] or "")
                 for r in conn.execute(
                 "SELECT s.set_id,t.category,t.item_code,t.set_name,"
                 "s.bore,s.bore2,s.thickness,s.bend_radius,s.c_len,s.m_len,"
                 "s.ecc_drop,s.rating,s.weight,s.bolt_holes,"
-                "s.flange_thickness,s.bolt_ref_rating FROM sizes s "
-                "JOIN sets t ON t.id=s.set_id "
+                "s.flange_thickness,s.bolt_hole_dia,s.bolt_ref_rating "
+                "FROM sizes s JOIN sets t ON t.id=s.set_id "
                 "ORDER BY t.category,t.item_code,t.set_name,s.bore,s.bore2,"
                 "s.rating"
             ).fetchall()]
@@ -874,24 +879,27 @@ class ComponentsLibrary:
                 conn.execute(
                     "UPDATE sizes SET thickness=?,bend_radius=?,c_len=?,"
                     "m_len=?,ecc_drop=?,weight=?,bolt_holes=?,"
-                    "flange_thickness=?,bolt_ref_rating=? WHERE id=?",
+                    "flange_thickness=?,bolt_hole_dia=?,bolt_ref_rating=? "
+                    "WHERE id=?",
                     (item.thickness, item.bend_radius, item.c_len,
                      item.m_len, item.ecc_drop, item.weight,
                      int(item.bolt_holes or 0),
                      float(item.flange_thickness or 0),
+                     float(item.bolt_hole_dia or 0),
                      item.bolt_ref_rating or "",
                      existing[0]))
             else:
                 conn.execute(
                     "INSERT INTO sizes(set_id,bore,bore2,thickness,"
                     "bend_radius,c_len,m_len,ecc_drop,rating,weight,"
-                    "bolt_holes,flange_thickness,bolt_ref_rating) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "bolt_holes,flange_thickness,bolt_hole_dia,"
+                    "bolt_ref_rating) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (tid, item.bore, item.bore2, item.thickness,
                      item.bend_radius, item.c_len, item.m_len,
                      item.ecc_drop, item.rating or "", item.weight,
                      int(item.bolt_holes or 0),
                      float(item.flange_thickness or 0),
+                     float(item.bolt_hole_dia or 0),
                      item.bolt_ref_rating or ""))
         item.set_id = tid      # 写回（新建套时调用方立即可引用）
         self.load()
@@ -1308,6 +1316,7 @@ class SpecsLibrary:
                     weight=src.weight, set_id=src.set_id,
                     bolt_holes=src.bolt_holes,
                     flange_thickness=src.flange_thickness,
+                    bolt_hole_dia=src.bolt_hole_dia,
                     bolt_ref_rating=ref.bolt_ref)
                 key = (mi.category, mi.item_code, mi.set_name, mi.bore,
                        mi.bore2, mi.rating)
