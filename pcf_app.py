@@ -5896,40 +5896,38 @@ class PcfApp:
         len_var = tk.StringVar(value="500")
         ttkb.Entry(placef, textvariable=len_var, width=9).grid(
             row=1, column=1, sticky=W, padx=(4, 0), pady=(4, 0))
-        ttkb.Label(placef, text=tr("弯头转角(°)")).grid(row=1, column=2,
+        ttkb.Label(placef, text=tr("转角(°)")).grid(row=1, column=2,
                                                        sticky=W,
                                                        padx=(10, 0),
                                                        pady=(4, 0))
-        turn_var = tk.StringVar(value="90")
-        turn_entry = ttkb.Entry(placef, textvariable=turn_var, width=9)
-        turn_entry.grid(row=1, column=3, sticky=W, padx=(4, 0), pady=(4, 0))
-        ttkb.Label(placef, text=tr("支管转角(°)")).grid(row=2, column=0,
-                                                       sticky=W, pady=(4, 0))
-        branch_var = tk.StringVar(value="0")
-        branch_entry = ttkb.Entry(placef, textvariable=branch_var, width=9)
-        branch_entry.grid(row=2, column=1, sticky=W, padx=(4, 0), pady=(4, 0))
+        # 转角共用一个输入（定稿 2026-12-27「都在一个地方填角度」）：
+        # 弯头/弯管出腿、三通/支管台支管绕主管轴旋转都在这里填——放置
+        # 时按元件落到 angle 或 branch_angle（同一 0° 基准：水平管朝上、
+        # 立管朝东，右手定则正方向）
+        angle_var = tk.StringVar(value="90")
+        angle_entry = ttkb.Entry(placef, textvariable=angle_var, width=9)
+        angle_entry.grid(row=1, column=3, sticky=W, padx=(4, 0), pady=(4, 0))
         ttkb.Label(placef, text=tr("弯管半径(mm,空=直管)")).grid(
-            row=2, column=2, sticky=W, padx=(10, 0))
+            row=2, column=0, sticky=W)
         bend_var = tk.StringVar()
         bend_entry = ttkb.Entry(placef, textvariable=bend_var, width=9)
-        bend_entry.grid(row=2, column=3, sticky=W, padx=(4, 0))
+        bend_entry.grid(row=2, column=1, sticky=W, padx=(4, 0))
         # 弯管半径填值/清空即重算放置提示（直管弯管形态要转角输入）
         bend_var.trace_add("write", lambda *_a: refresh_turn())
         # 支管台挂件模式：宿主主管段下拉（空=贴开放端点放置）
         HOST_NONE = tr("（贴端点放置）")
         host_var = tk.StringVar(value=HOST_NONE)
-        ttkb.Label(placef, text=tr("宿主主管段")).grid(row=3, column=2,
+        ttkb.Label(placef, text=tr("宿主主管段")).grid(row=2, column=2,
                                                        sticky=W,
                                                        padx=(10, 0))
         host_combo = ttkb.Combobox(placef, textvariable=host_var,
                                    state="readonly", width=22)
-        host_combo.grid(row=3, column=3, sticky=EW, padx=(4, 0), pady=(4, 0))
+        host_combo.grid(row=2, column=3, sticky=EW, padx=(4, 0))
         ttkb.Label(placef, text=tr("距段起点(mm)")).grid(row=3, column=0,
-                                                        sticky=W,
-                                                        pady=(4, 0))
+                                                        sticky=W)
         hostpos_var = tk.StringVar(value="500")
         ttkb.Entry(placef, textvariable=hostpos_var, width=9).grid(
-            row=3, column=1, sticky=W, padx=(4, 0), pady=(4, 0))
+            row=3, column=1, sticky=W, padx=(4, 0))
         # 端点装饰（管口/接图线）与「继续画管」都走预览点选：开放端口
         # 在预览画橙圈标记，单击弹动作菜单；面板只留一行操作提示
         ttkb.Label(placef,
@@ -6049,16 +6047,14 @@ class PcfApp:
         def refresh_turn():
             e, mi = sel_end(), sel_part()
             if e is None or mi is None:
-                turn_entry.config(state=DISABLED)
-                branch_entry.config(state=DISABLED)
+                angle_entry.config(state=DISABLED)
                 dir_hint_var.set("")
                 return
             cat = mi.category
             if cat == "ELBOW":
-                turn_entry.config(state=NORMAL)
-                branch_entry.config(state=DISABLED)
-                if not turn_var.get().strip():
-                    turn_var.set("90")
+                angle_entry.config(state=NORMAL)
+                if not angle_var.get().strip():
+                    angle_var.set("90")
                 ex = "  ".join(f"{deg}°={lab}" for deg, lab
                                in ortho_examples(e.vec))
                 dir_hint_var.set(
@@ -6066,10 +6062,9 @@ class PcfApp:
                        "右手定则").format(r=elbow_radius(mi))
                     + (tr("｜") + ex if ex else ""))
             elif cat in ("TEE", "OLET"):
-                turn_entry.config(state=DISABLED)
-                branch_entry.config(state=NORMAL)
-                if not branch_var.get().strip():
-                    branch_var.set("0")
+                angle_entry.config(state=NORMAL)
+                if not angle_var.get().strip():
+                    angle_var.set("0")
                 ex = "  ".join(f"{deg}°={lab}" for deg, lab
                                in ortho_examples(e.vec))
                 tip = tr("三通支管=绕主管轴旋转") if cat == "TEE" else \
@@ -6079,8 +6074,6 @@ class PcfApp:
                     tr("支距 M={m:g}mm；") .format(m=m) + tip
                     + (tr("｜") + ex if ex else ""))
             else:
-                turn_entry.config(state=DISABLED)
-                branch_entry.config(state=DISABLED)
                 # 弯管形态的直管同样要转角：填了弯管半径即启用转角输入
                 bend_r = 0.0
                 if cat == "PIPE" and bend_var.get().strip():
@@ -6089,19 +6082,21 @@ class PcfApp:
                     except ValueError:
                         bend_r = 0.0
                 if cat == "PIPE" and bend_r > 0:
-                    turn_entry.config(state=NORMAL)
-                    if not turn_var.get().strip():
-                        turn_var.set("90")
+                    angle_entry.config(state=NORMAL)
+                    if not angle_var.get().strip():
+                        angle_var.set("90")
                     dir_hint_var.set(
                         tr("弯管 R={r:g}mm（转角=绕轴弯曲角，右手定则）")
                         .format(r=bend_r))
-                elif cat == "VALVE":
-                    dir_hint_var.set(
-                        tr("方向 {d}｜阀柄：点预览阀门循环四方位，右键看属性")
-                        .format(d=vec_label(e.vec)))
                 else:
-                    dir_hint_var.set(
-                        tr("方向 {d}（顺延放置端点）").format(d=vec_label(e.vec)))
+                    angle_entry.config(state=DISABLED)
+                    if cat == "VALVE":
+                        dir_hint_var.set(
+                            tr("方向 {d}｜阀柄：点预览阀门循环四方位，右键看属性")
+                            .format(d=vec_label(e.vec)))
+                    else:
+                        dir_hint_var.set(
+                            tr("方向 {d}（顺延放置端点）").format(d=vec_label(e.vec)))
 
         def _ref_fits(e, flip, mi, mates):
             """贴点匹配预判：新件贴放置点一端的口径==目标端口径 且
@@ -6158,30 +6153,31 @@ class PcfApp:
                     messagebox.showinfo(tr("管线建模"),
                                         tr("请选择放置端点"), parent=dlg)
                     return
+            # 转角共用输入：按元件类别落到 angle（弯头/弯管）或
+            # branch_angle（三通/支管台），校验一次 -360~360
+            angle_in = 90.0
+            angle_bad = False
+            if mi.category in ("ELBOW", "TEE", "OLET") \
+                    or (mi.category == "PIPE" and bend_var.get().strip()):
+                try:
+                    angle_in = float(angle_var.get())
+                except ValueError:
+                    angle_in, angle_bad = float("nan"), True
+                if not (-360.0 <= angle_in <= 360.0):
+                    angle_bad = True
+            if angle_bad:
+                messagebox.showinfo(tr("管线建模"),
+                                    tr("转角必须是 -360~360 的度数"),
+                                    parent=dlg)
+                return
             angle = 90.0
             branch_angle = 90.0
             stem = None    # 阀柄方向：放置时不设（None=无柄），预览点阀门循环切换
             length = 0.0
             if mi.category == "ELBOW":
-                try:
-                    angle = float(turn_var.get())
-                except ValueError:
-                    angle = float("nan")
-                if not (-360.0 <= angle <= 360.0):
-                    messagebox.showinfo(tr("管线建模"),
-                                        tr("弯头转角必须是 -360~360 的度数"),
-                                        parent=dlg)
-                    return
+                angle = angle_in
             elif mi.category in ("TEE", "OLET"):
-                try:
-                    branch_angle = float(branch_var.get())
-                except ValueError:
-                    branch_angle = float("nan")
-                if not (-360.0 <= branch_angle <= 360.0):
-                    messagebox.showinfo(tr("管线建模"),
-                                        tr("支管转角必须是 -360~360 的度数"),
-                                        parent=dlg)
-                    return
+                branch_angle = angle_in
             elif mi.category == "PIPE":
                 try:
                     length = float(len_var.get())
@@ -6198,16 +6194,13 @@ class PcfApp:
                     bend_r = 0.0
                 if bend_r > 0:
                     # 弯管形态：转角启用（弯头式几何），输出 BEND 组件
-                    try:
-                        angle = float(turn_var.get())
-                    except ValueError:
-                        angle = float("nan")
-                    if not (-360.0 <= angle <= 360.0) or angle == 0:
+                    if angle_in == 0:
                         messagebox.showinfo(
                             tr("管线建模"),
-                            tr("弯管转角必须是 -360~360 的非零度数"),
+                            tr("弯管转角必须是非零度数"),
                             parent=dlg)
                         return
+                    angle = angle_in
             if hosted is not None:
                 st["items"].append(ChainItem(mi, branch_angle=branch_angle,
                                              host=hosted, host_pos=hostpos))
