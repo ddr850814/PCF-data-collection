@@ -32,10 +32,12 @@ DIRS: dict[str, tuple[int, int, int]] = {
     "+Z": (0, 0, 1), "-Z": (0, 0, -1),
 }
 
-# 类别全集（语料实测名）
+# 类别全集（语料实测名；INSTRUMENT=仪表件 313 件、MISC-COMPONENT=杂项
+# 占距件 18 件，2026-12-27 依语料统计补入——两者均为 EP=2 直通占距件，
+# 语义同 VALVE）
 CATEGORIES = ("PIPE", "ELBOW", "FLANGE", "VALVE", "GASKET",
               "REDUCER-CONCENTRIC", "REDUCER-ECCENTRIC", "FLANGE-BLIND",
-              "CAP", "TEE", "OLET")
+              "CAP", "TEE", "OLET", "INSTRUMENT", "MISC-COMPONENT")
 
 # 变径类：选料需要双管径（大端+小端）
 REDUCING_CATEGORIES = ("REDUCER-CONCENTRIC", "REDUCER-ECCENTRIC")
@@ -53,17 +55,21 @@ CATEGORY_FIELDS: dict[str, tuple[str, ...]] = {
     "CAP": ("thickness", "weight"),
     "TEE": ("bore2", "c_len", "m_len", "weight"),
     "OLET": ("bore2", "m_len", "weight"),
+    "INSTRUMENT": ("thickness", "weight"),
+    "MISC-COMPONENT": ("thickness", "weight"),
 }
 
 # 拓扑封死类别：放置后主管方向末端关闭
 END_CLOSED_CATEGORIES = ("FLANGE-BLIND", "CAP")
 
-# 新建缺省 SKEY（语料实测通配权威；阀门/支管台必填不设缺省）
+# 新建缺省 SKEY（语料实测通配权威；阀门/支管台/仪表/杂项必填不设缺省
+# ——语料符号多样（仪表 SV**/II**/CV**、杂项 NC**），放错符号比不放假
+# 提示更糟，一律从等级引用行配）
 DEFAULT_SKEYS = {
     "PIPE": "", "ELBOW": "ELBW", "FLANGE": "FLWN", "VALVE": "",
     "GASKET": "", "REDUCER-CONCENTRIC": "RC**",
     "REDUCER-ECCENTRIC": "RE**", "FLANGE-BLIND": "FLBL", "CAP": "CAP",
-    "TEE": "TE**", "OLET": "",
+    "TEE": "TE**", "OLET": "", "INSTRUMENT": "", "MISC-COMPONENT": "",
 }
 
 # 预置管径表（GB/T 1047 DN 系列 mm；用户可在元件库弹窗维护）
@@ -1535,7 +1541,8 @@ def build_chain(chain: ChainModel,
             raise ChainError(
                 f"第 {i + 1} 件（{mi.item_code}）直管长度必须大于 0")
         if cat in ("VALVE", "GASKET", "FLANGE", "FLANGE-BLIND", "CAP",
-                   "REDUCER-CONCENTRIC", "REDUCER-ECCENTRIC") \
+                   "REDUCER-CONCENTRIC", "REDUCER-ECCENTRIC",
+                   "INSTRUMENT", "MISC-COMPONENT") \
                 and mi.thickness <= 0:
             raise ChainError(
                 f"第 {i + 1} 件（{mi.item_code}）占距无效："

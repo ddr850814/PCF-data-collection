@@ -2087,7 +2087,8 @@ class PcfApp:
         else:
             rrow = 9
 
-        editable = mi.category in ("PIPE", "ELBOW", "TEE", "OLET", "VALVE")
+        editable = mi.category in ("PIPE", "ELBOW", "TEE", "OLET", "VALVE",
+                                   "INSTRUMENT", "MISC-COMPONENT")
         val_var = tk.StringVar()
         leg_var = ang2_var = None
         leg_labels = {"": tr("无出腿"), "angle": tr("角式（转向）"),
