@@ -454,6 +454,10 @@ class PcfApp:
         self.preview_canvas.bind("<Button-1>", self._on_preview_press)
         self.preview_canvas.bind("<B1-Motion>", self._on_preview_motion)
         self.preview_canvas.bind("<ButtonRelease-1>", self._on_preview_release)
+        # 右键（建模预览）：零件属性框——阀门左键已改为循环阀柄，
+        # 属性/删除入口改走右键
+        self.preview_canvas.bind("<ButtonRelease-3>",
+                                 self._on_preview_right_release)
         self.preview_canvas.bind("<Motion>", self._on_preview_hover)
         self.preview_canvas.bind(
             "<Leave>", lambda e: (self._clear_weld_hover(),
@@ -1981,6 +1985,27 @@ class PcfApp:
                  k[0] * v[1] - k[1] * v[0]]
         return out
 
+    def _on_preview_right_release(self, e):
+        """右键（建模预览）：拾取零件直开属性框（查看/替换/删除）。
+
+        阀门左键已改为循环切换阀柄方向，属性/删除不能只靠左键——
+        右键是唯一通用入口。非建模预览时右键无动作。"""
+        if getattr(self, "_layout_edit", False):
+            return
+        path = getattr(self, "_preview_path", None)
+        if not path or os.path.basename(os.path.normpath(path)) \
+                != "builder_preview.pcf":
+            return
+        item = self._pick_scene_item(e)
+        if item is None or not item.tags:
+            return
+        if item.tags[0] in ("component", "pipe") and len(item.tags) > 4:
+            try:
+                idx = int(item.tags[4])
+            except ValueError:
+                return
+            self._builder_show_props(idx)
+
     def _builder_cycle_stem(self, idx):
         """建模预览点零件：阀门=绕管线轴循环切换阀柄四方位（未设时从
         基准位起步）；其他零件弹属性框。链放置恒轴向对齐，无斜管方位。"""
@@ -2060,7 +2085,7 @@ class PcfApp:
         else:
             rrow = 9
 
-        editable = mi.category in ("PIPE", "ELBOW", "TEE", "OLET")
+        editable = mi.category in ("PIPE", "ELBOW", "TEE", "OLET", "VALVE")
         val_var = tk.StringVar()
         if editable:
             if mi.category == "PIPE" and pi.item.bend_radius > 0:
@@ -2069,6 +2094,10 @@ class PcfApp:
                 lbl, cur = tr("新长度(mm)"), f"{pi.item.length:g}"
             elif mi.category == "ELBOW":
                 lbl, cur = tr("新转角(°)"), f"{pi.item.angle:g}"
+            elif mi.category == "VALVE":
+                # 阀柄方向名（空=无阀柄）；左键点阀门循环切换是主入口，
+                # 这里可精确指定或清除
+                lbl, cur = tr("新阀柄(方向名,空=无)"), (pi.item.stem_dir or "")
             else:
                 lbl, cur = tr("新支管转角(°)"), f"{pi.item.branch_angle:g}"
             ttkb.Label(f, text=lbl).grid(row=rrow, column=0, sticky=W,
@@ -2092,8 +2121,9 @@ class PcfApp:
             ttkb.Button(btns, text=tr("替换参数"), command=on_replace,
                         bootstyle=SUCCESS).pack(side=RIGHT, padx=4)
         # 删除恒可用：delete_at 带级联（挂件/支端链）与继承修复
+        # 挂件判定取 PlacedItem.item.host（PlacedItem 本身无 host 字段）
         del_tip = (tr("删除该件（含挂件级联）")
-                   if any(x.host == idx for x in placed)
+                   if any(x.item.host == idx for x in placed)
                    else tr("删除该件"))
         ttkb.Button(btns, text=del_tip,
                     command=lambda: (api["delete"](idx), win.destroy()),
@@ -2119,6 +2149,10 @@ class PcfApp:
         elif mi.category == "OLET":
             txt = tr("支距 {m:g} mm · 支管转角 {a:g}°").format(
                 m=tee_m(mi), a=item.branch_angle)
+        elif mi.category == "VALVE":
+            sd = (item.stem_dir or "").strip().upper()
+            txt = (tr("阀柄 {d}").format(d=sd) if sd
+                   else tr("无阀柄（点预览阀门设方向）"))
         elif mi.category.startswith("REDUCER"):
             txt = tr("DN{a:g}×DN{b:g} · 长 {l:g} mm").format(
                 a=mi.bore, b=mi.bore2, l=mi.thickness)
@@ -4841,7 +4875,11 @@ class PcfApp:
                                and val else str(val or "")))
             lock_rating = False
             if item is None:
-                # 新增尺寸直接落当前等级页（tab 选中的等级，不用再填）
+                # 新增尺寸直接落当前页：类型=类型过滤选中项（（全部类型）
+                # 时用默认类别）、压力等级=当前等级 tab（不用再填）
+                cur_cat = cat_filter_var.get()
+                if cur_cat != ALL_CAT:
+                    cat_var.set(cur_cat)
                 cur = rating_filter_var.get()
                 if cur not in ("", ALL_RATING, UNASSIGNED):
                     size_vars["rating"].set(cur)
@@ -5594,15 +5632,35 @@ class PcfApp:
             if not name or name == comps.lib_name:
                 return
             self._select_lib_name("components", name)
-            comps = ComponentsLibrary(component_lib_path(name), name=name)
+            new_comps = ComponentsLibrary(component_lib_path(name), name=name)
             try:
-                comps.load()
+                new_comps.load()
             except Exception as exc:
                 messagebox.showerror(tr("管线建模"), str(exc), parent=dlg)
                 return
+            # 单位变了而链上还有零件：已放零件的口径是按旧库单位录入的，
+            # 换库后 UNITS-BORE 头会跟着新库走（MM 的 DN50 被写成 50"），
+            # 必须先清空链（同一单位换库无影响，保留）
+            if st["items"] and new_comps.unit != comps.unit:
+                unit_txt = {"MM": tr("公制 DN"), "INCH": tr("英制英寸")}
+                if not messagebox.askyesno(
+                        tr("切换元件库"),
+                        tr("元件库单位不同（{a} → {b}）：切换将清空当前已"
+                           "放置的零件，继续？").format(
+                            a=unit_txt.get(comps.unit, comps.unit),
+                            b=unit_txt.get(new_comps.unit,
+                                           new_comps.unit)),
+                        parent=dlg):
+                    self._select_lib_name("components", comps.lib_name)
+                    clib_var.set(comps.lib_name)   # 同值短路不再递归
+                    return
+                st["items"].clear()
+                st["caps"].clear()
+            comps = new_comps
             specs.comps = comps
             bind_comp_libs(specs)
             on_spec_changed()
+            refresh()
 
         def on_slib_change(*_a):
             nonlocal specs
@@ -5811,15 +5869,17 @@ class PcfApp:
         bend_var = tk.StringVar()
         bend_entry = ttkb.Entry(placef, textvariable=bend_var, width=9)
         bend_entry.grid(row=2, column=3, sticky=W, padx=(4, 0))
+        # 弯管半径填值/清空即重算放置提示（直管弯管形态要转角输入）
+        bend_var.trace_add("write", lambda *_a: refresh_turn())
         # 支管台挂件模式：宿主主管段下拉（空=贴开放端点放置）
         HOST_NONE = tr("（贴端点放置）")
         host_var = tk.StringVar(value=HOST_NONE)
-        ttkb.Label(placef, text=tr("宿主主管段")).grid(row=2, column=2,
+        ttkb.Label(placef, text=tr("宿主主管段")).grid(row=3, column=2,
                                                        sticky=W,
                                                        padx=(10, 0))
         host_combo = ttkb.Combobox(placef, textvariable=host_var,
                                    state="readonly", width=22)
-        host_combo.grid(row=2, column=3, sticky=EW, padx=(4, 0), pady=(4, 0))
+        host_combo.grid(row=3, column=3, sticky=EW, padx=(4, 0), pady=(4, 0))
         ttkb.Label(placef, text=tr("距段起点(mm)")).grid(row=3, column=0,
                                                         sticky=W,
                                                         pady=(4, 0))
@@ -5977,10 +6037,24 @@ class PcfApp:
             else:
                 turn_entry.config(state=DISABLED)
                 branch_entry.config(state=DISABLED)
-                if cat == "VALVE":
+                # 弯管形态的直管同样要转角：填了弯管半径即启用转角输入
+                bend_r = 0.0
+                if cat == "PIPE" and bend_var.get().strip():
+                    try:
+                        bend_r = float(bend_var.get())
+                    except ValueError:
+                        bend_r = 0.0
+                if cat == "PIPE" and bend_r > 0:
+                    turn_entry.config(state=NORMAL)
+                    if not turn_var.get().strip():
+                        turn_var.set("90")
                     dir_hint_var.set(
-                        tr("方向 {d}｜阀柄：放置后点预览中的阀门循环"
-                           "切换四方位").format(d=vec_label(e.vec)))
+                        tr("弯管 R={r:g}mm（转角=绕轴弯曲角，右手定则）")
+                        .format(r=bend_r))
+                elif cat == "VALVE":
+                    dir_hint_var.set(
+                        tr("方向 {d}｜阀柄：点预览阀门循环四方位，右键看属性")
+                        .format(d=vec_label(e.vec)))
                 else:
                     dir_hint_var.set(
                         tr("方向 {d}（顺延放置端点）").format(d=vec_label(e.vec)))
@@ -6123,29 +6197,8 @@ class PcfApp:
             refresh()
 
         # --- 已放置清单不进面板（链顺序是内部数据）：预览里点零件弹属性，
-        # 替换/删除经 _builder_api 由属性框操作 ---
-        def _comp_param_text(mi, item):
-            if mi.category == "PIPE":
-                return tr("长度 {l:g} mm").format(l=item.length)
-            if mi.category == "ELBOW":
-                return tr("弯径 {r:g} mm · 转角 {a:g}°").format(
-                    r=elbow_radius(mi), a=item.angle)
-            if mi.category == "TEE":
-                return tr("C距 {c:g} · 支距 {m:g} · 支管转角 {a:g}°").format(
-                    c=tee_c(mi), m=tee_m(mi), a=item.branch_angle)
-            if mi.category == "OLET":
-                return tr("支距 {m:g} mm · 支管转角 {a:g}°").format(
-                    m=tee_m(mi), a=item.branch_angle)
-            if mi.category == "VALVE":
-                sd = (item.stem_dir or "").strip().upper()
-                return (tr("阀柄 {d}（点预览阀门切换）").format(d=sd) if sd
-                        else tr("占距 {t:g} mm（点预览阀门设阀柄）").format(
-                            t=mi.thickness))
-            if mi.category.startswith("REDUCER"):
-                return tr("DN{a:g}×DN{b:g} · 长 {l:g} mm").format(
-                    a=mi.bore, b=mi.bore2, l=mi.thickness)
-            return tr("占距 {t:g} mm").format(t=mi.thickness)
-
+        # 替换/删除经 _builder_api 由属性框操作（参数文本见
+        # PcfApp._builder_param_text） ---
         def replace_at(i, value_text):
             """属性框替换：PIPE 改长度、ELBOW 改转角、TEE/OLET 改支角；
             其余类别参数在元件库维护。"""
@@ -6331,7 +6384,7 @@ class PcfApp:
                     bootstyle=(WARNING, OUTLINE)).pack(side=LEFT, padx=2)
         ttkb.Button(ops, text=tr("清空"), command=clear_all,
                     bootstyle=(DANGER, OUTLINE)).pack(side=LEFT, padx=2)
-        ttkb.Label(ops, text=tr("｜预览中点零件可查看属性/替换/删除"),
+        ttkb.Label(ops, text=tr("｜左键零件看属性（阀门=循环阀柄），右键看属性"),
                    bootstyle=SECONDARY).pack(side=LEFT, padx=6)
 
         hint_var = tk.StringVar()
