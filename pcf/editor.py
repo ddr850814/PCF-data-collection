@@ -449,6 +449,9 @@ class ChainItem:
     flip: bool = False          # 参考端=零件终点：占位/链方向不变，变径
                                 # 类大小端调换（小端贴放置点）+偏心落差
                                 # 侧反转；对称件（弯头/直管/阀法）无差异
+    stem_dir: str | None = None  # VALVE：阀柄方向名（SPINDLE-DIRECTION
+                                 # 原文 UP/DOWN/NORTH/SOUTH/EAST/WEST）；
+                                 # None=不写行（渲染不画柄）
 
 
 @dataclass
