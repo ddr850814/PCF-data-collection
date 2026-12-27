@@ -737,6 +737,8 @@ class PcfApp:
         model_menu = tk.Menu(menubar, tearoff=0)
         model_menu.add_command(label=tr("材料库..."),
                                command=self._open_material_library)
+        model_menu.add_command(label=tr("等级管理..."),
+                               command=self._open_spec_manager)
         model_menu.add_command(label=tr("管线建模..."),
                                command=self._open_pipeline_builder)
         menubar.add_cascade(label=tr("建模"), menu=model_menu)
@@ -5157,6 +5159,28 @@ class PcfApp:
         set_title()
         refresh()
 
+    def _open_spec_manager(self):
+        """等级管理（建模菜单入口）：建模弹窗开着时复用其库实例并挂
+        它的刷新钩子（改动实时联动选料），否则按当前库独立打开。"""
+        self._ensure_default_libs()
+        api = getattr(self, "_builder_api", None)
+        if api is not None and api["dlg"].winfo_exists():
+            self._spec_manager_dialog(api["dlg"], api["comps"](),
+                                      api["specs"](), api["spec_changed"])
+            return
+        from pcf.editor import (ComponentsLibrary, SpecsLibrary,
+                                component_lib_path, spec_lib_path)
+        cname = self._current_lib_name("components")
+        comps = ComponentsLibrary(component_lib_path(cname), name=cname)
+        try:
+            comps.load()
+        except Exception as exc:
+            messagebox.showerror(tr("等级管理"), str(exc), parent=self.root)
+            return
+        sname = self._current_lib_name("specs")
+        specs = SpecsLibrary(spec_lib_path(sname), name=sname)
+        self._spec_manager_dialog(self.root, comps, specs, lambda: None)
+
     def _spec_manager_dialog(self, parent, comps, specs, on_change):
         """等级管理弹窗：等级库（可建多个）+ 等级（名+描述）+ 引用行
         （元件×口径范围×端口类型，引用行带所属元件库）；操作后
@@ -5693,12 +5717,9 @@ class PcfApp:
         ttkb.Label(infof, text=tr("等级")).grid(row=0, column=2,
                                                 sticky=W, padx=(12, 0))
         # 可输入：选已有等级联动选料；输入新名=自由 spec（仅写 PIPING-SPEC）
+        # 等级管理入口在「建模」菜单（原面板「管理...」按钮移走）
         spec_combo = ttkb.Combobox(infof, textvariable=spec_var, width=18)
         spec_combo.grid(row=0, column=3, sticky=EW, padx=(4, 0))
-        ttkb.Button(infof, text=tr("管理..."),
-                    command=lambda: self._spec_manager_dialog(
-                        dlg, comps, specs, on_spec_changed)).grid(
-            row=0, column=4, sticky=W, padx=(6, 0))
         ttkb.Label(infof, text=tr("（选已有等级联动选料；输入新名=自由"
                                   " PIPING-SPEC）"),
                    bootstyle=SECONDARY).grid(row=1, column=0, columnspan=4,
@@ -6505,6 +6526,11 @@ class PcfApp:
             "dlg": dlg,
             "pick_end": pick_end,
             "chain_items": lambda: st["items"],
+            # 等级管理（建模菜单）复用活实例：库切换后 lambda 取到的是
+            # 闭包单元的当前绑定；spec_changed 供管理弹窗 on_change 联动
+            "comps": lambda: comps,
+            "specs": lambda: specs,
+            "spec_changed": on_spec_changed,
             # 可接续的端点（ends_cache 只含真正开放可放的端；已占用
             # 起点在 cap_ends_cache 里但不可「继续画管」）
             "can_pick": lambda label: any(e.label == label
