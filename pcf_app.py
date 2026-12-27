@@ -4372,17 +4372,56 @@ class PcfApp:
     # 建模（阶段1）：SQLite 材料库+等级、链式/分支放置、反向生成 PCF
     # ------------------------------------------------------------------
 
+    def _lib_names(self, kind):
+        """清单里的库名列表（kind: 'components'/'specs'）。"""
+        from pcf.editor import list_component_libs, list_spec_libs
+        pairs = list_component_libs() if kind == "components" \
+            else list_spec_libs()
+        return [n for n, _f in pairs]
+
+    def _current_lib_name(self, kind):
+        """settings 记忆的当前库名（失效回退清单第一项；空清单=''）。"""
+        names = self._lib_names(kind)
+        cur = self._settings.get("comp_lib" if kind == "components"
+                                 else "spec_lib")
+        return cur if cur in names else (names[0] if names else "")
+
+    def _select_lib_name(self, kind, name):
+        key = "comp_lib" if kind == "components" else "spec_lib"
+        if name and self._settings.get(key) != name:
+            self._settings[key] = name
+            self._persist_settings()
+
+    def _ensure_default_libs(self):
+        """全新安装（清单空）自动建「默认」库，旧单库数据不丢（首次读
+        清单时已把 components.db/specs.db 注册为默认）。"""
+        from pcf.editor import DEFAULT_LIB_NAME, create_component_lib, \
+            create_spec_lib
+        if not self._lib_names("components"):
+            create_component_lib(DEFAULT_LIB_NAME, "MM")
+        if not self._lib_names("specs"):
+            create_spec_lib(DEFAULT_LIB_NAME)
+
     def _open_material_library(self):
-        """元件库管理弹窗（components.db）：管径表、尺寸套（同型号多套）、
-        管径尺寸行；从 PCF 导入实测尺寸；口径必须取自管径表"""
-        from pcf.editor import ComponentsLibrary
+        """元件库管理弹窗：多库切换/新建（单位锁定）/删除；管径表、尺寸
+        套（同型号多套）、管径尺寸行；从 PCF 导入实测尺寸（单位不符
+        跳过）；口径必须取自管径表"""
+        from pcf.editor import (ComponentsLibrary, SpecsLibrary,
+                                bore_label, bore_value,
+                                component_lib_path, create_component_lib,
+                                list_component_libs, list_spec_libs,
+                                remove_component_lib, spec_lib_path)
+        from pcf.units import bore_unit_family
         dlg = getattr(self, "_material_dialog", None)
         if dlg is not None and dlg.winfo_exists():
             dlg.deiconify()
             dlg.lift()
             dlg.focus_set()
             return
-        lib = ComponentsLibrary()
+        self._ensure_default_libs()
+        clib_name = self._current_lib_name("components")
+        lib = ComponentsLibrary(component_lib_path(clib_name),
+                                name=clib_name)
         try:
             lib.load()
         except Exception as exc:
@@ -4390,9 +4429,125 @@ class PcfApp:
             return
         dlg = ttkb.Toplevel(self.root)
         self._material_dialog = dlg
-        dlg.title(tr("元件库"))
         dlg.transient(self.root)
-        dlg.geometry("1320x540")
+        dlg.geometry("1320x560")
+
+        # --- 库行：元件库（新建锁单位/删除）+ 等级库（导入自动建等级目标）
+        libf = ttkb.Frame(dlg)
+        libf.pack(fill=X, padx=10, pady=(8, 0))
+        clib_var = tk.StringVar(value=clib_name)
+        slib_var = tk.StringVar(value=self._current_lib_name("specs"))
+        UNIT_TEXTS = {"MM": tr("公制 DN(mm)"), "INCH": tr("英制(英寸)")}
+
+        def set_title():
+            dlg.title(tr("元件库") + f"  [{lib.lib_name}·"
+                      f"{UNIT_TEXTS.get(lib.unit, lib.unit)}]")
+
+        def refresh_lib_names():
+            clib_combo.config(values=self._lib_names("components"))
+            slib_combo.config(values=self._lib_names("specs"))
+
+        def on_clib(*_a):
+            name = clib_var.get()
+            if not name:
+                return
+            self._select_lib_name("components", name)
+            nonlocal lib
+            lib = ComponentsLibrary(component_lib_path(name), name=name)
+            try:
+                lib.load()
+            except Exception as exc:
+                messagebox.showerror(tr("元件库"), str(exc), parent=dlg)
+                return
+            set_title()
+            refresh()
+
+        def on_slib(*_a):
+            self._select_lib_name("specs", slib_var.get())
+
+        ttkb.Label(libf, text=tr("元件库")).pack(side=LEFT)
+        clib_combo = ttkb.Combobox(libf, textvariable=clib_var,
+                                   state="readonly", width=16)
+        clib_combo.pack(side=LEFT, padx=(4, 2))
+        ttkb.Button(libf, text=tr("新建库..."),
+                    command=lambda: new_lib_dialog()).pack(side=LEFT, padx=2)
+        ttkb.Button(libf, text=tr("删除库"), command=lambda: del_lib(),
+                    bootstyle=(DANGER, OUTLINE)).pack(side=LEFT, padx=2)
+        ttkb.Label(libf, text=tr("等级库")).pack(side=LEFT, padx=(16, 0))
+        slib_combo = ttkb.Combobox(libf, textvariable=slib_var,
+                                   state="readonly", width=16)
+        slib_combo.pack(side=LEFT, padx=(4, 0))
+        ttkb.Label(libf, text=tr("（导入自动建等级写入此库）"),
+                   bootstyle=SECONDARY).pack(side=LEFT, padx=4)
+        clib_var.trace_add("write", on_clib)
+        slib_var.trace_add("write", on_slib)
+
+        def new_lib_dialog():
+            w = ttkb.Toplevel(dlg)
+            w.title(tr("新建元件库"))
+            w.transient(dlg)
+            w.grab_set()
+            w.resizable(False, False)
+            name_var = tk.StringVar()
+            unit_var = tk.StringVar(value=UNIT_TEXTS["MM"])
+            f = ttkb.Frame(w)
+            f.pack(fill=BOTH, expand=True, padx=14, pady=(12, 4))
+
+            def row(i, label, widget):
+                ttkb.Label(f, text=label).grid(row=i, column=0, sticky=W,
+                                               pady=3, padx=(0, 8))
+                widget.grid(row=i, column=1, sticky=EW, pady=3)
+            row(0, tr("库名称"), ttkb.Entry(f, textvariable=name_var,
+                                            width=24))
+            row(1, tr("管径单位"), ttkb.Combobox(
+                f, textvariable=unit_var, state="readonly", width=14,
+                values=list(UNIT_TEXTS.values())))
+            ttkb.Label(f, text=tr("单位建库后锁定：同数值 50 公制=DN50mm"
+                                  "、英制=50\""),
+                       bootstyle=SECONDARY).grid(row=2, column=0,
+                                                 columnspan=2, sticky=W,
+                                                 pady=(6, 0))
+            f.columnconfigure(1, weight=1)
+
+            def on_ok():
+                name = name_var.get().strip()
+                unit = next((k for k, v in UNIT_TEXTS.items()
+                             if v == unit_var.get()), "MM")
+                try:
+                    create_component_lib(name, unit)
+                except ValueError as exc:
+                    messagebox.showwarning(tr("新建元件库"), str(exc),
+                                           parent=w)
+                    return
+                refresh_lib_names()
+                clib_var.set(name)      # 触发 on_clib 切换
+                w.destroy()
+            btns2 = ttkb.Frame(w)
+            btns2.pack(fill=X, padx=14, pady=(2, 12))
+            ttkb.Button(btns2, text=tr("确定"), command=on_ok,
+                        bootstyle=SUCCESS).pack(side=RIGHT, padx=4)
+            ttkb.Button(btns2, text=tr("取消"), command=w.destroy,
+                        bootstyle=(SECONDARY, OUTLINE)).pack(side=RIGHT)
+
+        def del_lib():
+            names = self._lib_names("components")
+            if len(names) <= 1:
+                messagebox.showinfo(tr("删除库"),
+                                    tr("至少保留一个元件库"), parent=dlg)
+                return
+            name = clib_var.get()
+            if name and messagebox.askyesno(
+                    tr("删除库"),
+                    tr("删除元件库 {n}（含全部尺寸）？等级库中引用该库"
+                       "的引用行将失效。").format(n=name), parent=dlg):
+                try:
+                    remove_component_lib(name)
+                except ValueError as exc:
+                    messagebox.showwarning(tr("删除库"), str(exc),
+                                           parent=dlg)
+                    return
+                refresh_lib_names()
+                clib_var.set(self._current_lib_name("components"))
 
         body = ttkb.Frame(dlg)
         body.pack(fill=BOTH, expand=True, padx=10, pady=(8, 0))
@@ -4438,39 +4593,69 @@ class PcfApp:
             if not paths:
                 return
             from pcf import load as pcf_load
-            from pcf.editor import SpecsLibrary
-            specs = SpecsLibrary(lib)
-            n = fail = 0
+            slib_name = slib_var.get()
+            specs = None
+            if slib_name:
+                specs = SpecsLibrary(spec_lib_path(slib_name),
+                                     name=slib_name)
+                specs.libs = {lib.lib_name: lib}
+            n = fail = skipped = 0
+            skipped_names: list[str] = []
             conflicts: list[str] = []
 
             def log(msg):
                 conflicts.append(msg)
             for p in paths:
                 try:
-                    n += lib.import_document(pcf_load(p), specs, log=log)
+                    doc = pcf_load(p)
+                except Exception:
+                    fail += 1
+                    continue
+                # 管径单位族过滤：同数值 50 公制=DN50、英制=50"——
+                # 单位不符的文件跳过（不落库），防止口径语义错配
+                if bore_unit_family(doc.units_bore) != lib.unit:
+                    skipped += 1
+                    skipped_names.append(
+                        os.path.basename(p)
+                        + tr("（UNITS-BORE {u}）").format(
+                            u=doc.units_bore or "—"))
+                    continue
+                try:
+                    n += lib.import_document(doc, specs, log=log)
                 except Exception:
                     fail += 1
             refresh()
-            msg = tr("导入处理 {n} 条，库内共 {t} 条（按 PIPING-SPEC 自动"
-                     "建等级并引用）").format(n=n, t=len(lib.items))
+            msg = tr("导入处理 {n} 条，库内共 {t} 条").format(
+                n=n, t=len(lib.items))
+            if specs is not None:
+                msg += tr("（按 PIPING-SPEC 自动建等级写入等级库 {s}）")\
+                    .format(s=slib_name)
+            if skipped:
+                msg += tr("\n\n单位不符已跳过 {n} 个文件（元件库为{unit}，"
+                          "文件管径单位不同）：\n").format(
+                    n=skipped,
+                    unit=UNIT_TEXTS.get(lib.unit, lib.unit)) \
+                    + "\n".join(skipped_names[:6]) + (
+                    tr("\n…共 {n} 个").format(n=len(skipped_names))
+                    if len(skipped_names) > 6 else "")
             if conflicts:
                 msg += "\n" + "\n".join(conflicts[:6]) + (
                     tr("\n…共 {n} 条尺寸覆盖")
                     .format(n=len(conflicts)) if len(conflicts) > 6 else "")
             if fail:
-                msg += tr("（{fail} 个文件失败）").format(fail=fail)
-            self.status_var.set(tr("元件库：") + msg)
-            if conflicts:
-                messagebox.showinfo(
-                    tr("元件库"), tr("导入完成，存在尺寸覆盖（保留最新）：\n")
-                    + msg, parent=dlg)
+                msg += tr("（{fail} 个文件解析失败）").format(fail=fail)
+            self.status_var.set(tr("元件库：") + msg.split("\n")[0])
+            if skipped or conflicts or fail:
+                messagebox.showinfo(tr("元件库"), tr("导入完成：\n") + msg,
+                                    parent=dlg)
 
         def edit_dialog(item):
             from pcf.editor import (CATEGORIES, CATEGORY_FIELDS,
-                                    MaterialItem, default_thickness)
+                                    MaterialItem, default_thickness,
+                                    bore_label)
             FIELD_LABELS = {
-                "bore": tr("主口径 DN(mm)"),
-                "bore2": tr("副口径 DN(mm)"),
+                "bore": tr("主口径(DN/英寸)"),
+                "bore2": tr("副口径(DN/英寸)"),
                 "rating": tr("压力等级(CL150/PN16…)"),
                 "thickness": tr("占距(mm)"),
                 "bend_radius": tr("弯径(mm,0=1.5×NPS)"),
@@ -4493,9 +4678,14 @@ class PcfApp:
             for f in ("bore", "bore2", "rating", "thickness", "bend_radius",
                       "c_len", "m_len", "ecc_drop", "flat_dir", "weight"):
                 val = getattr(base, f, "")
-                size_vars[f] = tk.StringVar(
-                    value=(f"{val:g}" if isinstance(val, (int, float))
-                           and val else str(val or "")))
+                if f in ("bore", "bore2") and isinstance(val, (int, float)) \
+                        and val:
+                    size_vars[f] = tk.StringVar(value=bore_label(val,
+                                                                 lib.unit))
+                else:
+                    size_vars[f] = tk.StringVar(
+                        value=(f"{val:g}" if isinstance(val, (int, float))
+                               and val else str(val or "")))
             grid = ttkb.Frame(w)
             grid.pack(fill=BOTH, expand=True, padx=14, pady=(12, 4))
 
@@ -4530,7 +4720,7 @@ class PcfApp:
                     cat, ("weight",))
                 if cat.startswith("REDUCER"):
                     fields += ("flat_dir",)
-                bore_values = [f"{b:g}" for b in lib.bores()]
+                bore_values = [bore_label(b, lib.unit) for b in lib.bores()]
                 for i, f in enumerate(fields):
                     ttkb.Label(fields_frame,
                                text=FIELD_LABELS.get(f, f)).grid(
@@ -4551,7 +4741,7 @@ class PcfApp:
 
             def on_ok():
                 try:
-                    bore = float(size_vars["bore"].get() or 0)
+                    bore = bore_value(size_vars["bore"].get())
                     if bore <= 0:
                         raise ValueError
                 except ValueError:
@@ -4561,6 +4751,8 @@ class PcfApp:
                     return
                 def num(f, default=0.0):
                     try:
+                        if f == "bore2":
+                            return bore_value(size_vars[f].get())
                         return float(size_vars[f].get() or default)
                     except ValueError:
                         return default
@@ -4633,7 +4825,8 @@ class PcfApp:
         def bore_table_dialog():
             """管径表管理：列表 + 添加/删除（元件库全部口径取自此表）"""
             w = ttkb.Toplevel(dlg)
-            w.title(tr("管径表"))
+            w.title(tr("管径表") + f"  [{lib.lib_name}·"
+                    f"{UNIT_TEXTS.get(lib.unit, lib.unit)}]")
             w.transient(dlg)
             w.grab_set()
             w.geometry("300x420")
@@ -4643,14 +4836,16 @@ class PcfApp:
             def refresh_bores():
                 lb.delete(0, END)
                 for b in lib.bores():
-                    lb.insert(END, f"DN{b:g}")
+                    lb.insert(END, bore_label(b, lib.unit))
 
             def add_bore():
-                s = simpledialog.askstring(tr("添加管径"),
-                                           tr("口径 DN 值（mm）："), parent=w)
+                s = simpledialog.askstring(
+                    tr("添加管径"),
+                    tr("口径值（mm）：") if lib.unit == "MM"
+                    else tr("口径值（英寸）："), parent=w)
                 if s:
                     try:
-                        lib.add_bore(float(s))
+                        lib.add_bore(bore_value(s))
                     except ValueError:
                         messagebox.showwarning(tr("管径表"),
                                                tr("必须是数字"), parent=w)
@@ -4756,29 +4951,135 @@ class PcfApp:
                     command=port_table_dialog).pack(side=LEFT, padx=2)
         ttkb.Button(btns, text=tr("关闭"), command=dlg.destroy,
                     bootstyle=(SECONDARY, OUTLINE)).pack(side=RIGHT, padx=2)
+        refresh_lib_names()
+        set_title()
         refresh()
 
     def _spec_manager_dialog(self, parent, comps, specs, on_change):
-        """等级管理弹窗：等级（名+描述）+ 引用行（元件库尺寸套×口径范围×
-        端口类型）；操作后经 on_change 通知建模弹窗刷新选料"""
-        from pcf.editor import CATEGORIES
+        """等级管理弹窗：等级库（可建多个）+ 等级（名+描述）+ 引用行
+        （元件库尺寸套×口径范围×端口类型，引用行带所属元件库）；操作后
+        经 on_change 通知建模弹窗刷新选料"""
+        from pcf.editor import (CATEGORIES, ComponentsLibrary,
+                                component_lib_path, create_spec_lib,
+                                list_component_libs, list_spec_libs,
+                                remove_spec_lib, spec_lib_path)
         w = ttkb.Toplevel(parent)
         w.title(tr("等级管理"))
         w.transient(parent)
         w.grab_set()
-        w.geometry("1060x520")
+        w.geometry("1120x520")
 
+        def comp_lib_map():
+            """全部元件库实例（已加载）：引用导航与跨库展开共用。"""
+            out = {}
+            for n, _f in list_component_libs():
+                try:
+                    cl = ComponentsLibrary(component_lib_path(n), name=n)
+                    cl.load()
+                    out[n] = cl
+                except Exception:
+                    pass
+            return out
+
+        def bind_all(target):
+            target.libs = comp_lib_map()
+            target.comps = comps
+        bind_all(specs)
+
+        slib_var = tk.StringVar(value=specs.lib_name)
+        clib_var = tk.StringVar(value=comps.lib_name)
         spec_var = tk.StringVar()
         desc_var = tk.StringVar()
         top = ttkb.Frame(w)
         top.pack(fill=X, padx=10, pady=(10, 4))
-        ttkb.Label(top, text=tr("等级")).pack(side=LEFT)
-        spec_combo = ttkb.Combobox(top, textvariable=spec_var,
+        ttkb.Label(top, text=tr("等级库")).pack(side=LEFT)
+        slib_combo = ttkb.Combobox(top, textvariable=slib_var,
+                                   state="readonly", width=14)
+        slib_combo.pack(side=LEFT, padx=(4, 2))
+        ttkb.Button(top, text=tr("新建等级库..."),
+                    command=lambda: new_spec_lib_dialog()).pack(
+            side=LEFT, padx=2)
+        ttkb.Button(top, text=tr("删除等级库"), command=lambda: del_spec_lib(),
+                    bootstyle=(DANGER, OUTLINE)).pack(side=LEFT, padx=2)
+        ttkb.Label(top, text=tr("元件库")).pack(side=LEFT, padx=(14, 0))
+        clib_combo = ttkb.Combobox(top, textvariable=clib_var,
+                                   state="readonly", width=14)
+        clib_combo.pack(side=LEFT, padx=(4, 0))
+        ttkb.Label(top, text=tr("（新引用默认从此库选套）"),
+                   bootstyle=SECONDARY).pack(side=LEFT, padx=4)
+        row2 = ttkb.Frame(w)
+        row2.pack(fill=X, padx=10, pady=(2, 0))
+        ttkb.Label(row2, text=tr("等级")).pack(side=LEFT)
+        spec_combo = ttkb.Combobox(row2, textvariable=spec_var,
                                    state="readonly", width=24)
         spec_combo.pack(side=LEFT, padx=6)
-        ttkb.Label(top, text=tr("描述")).pack(side=LEFT, padx=(8, 0))
-        ttkb.Entry(top, textvariable=desc_var, width=32).pack(
+        ttkb.Label(row2, text=tr("描述")).pack(side=LEFT, padx=(8, 0))
+        ttkb.Entry(row2, textvariable=desc_var, width=32).pack(
             side=LEFT, padx=4)
+
+        def refresh_lib_combo():
+            slib_combo.config(values=self._lib_names("specs"))
+            clib_combo.config(values=self._lib_names("components"))
+
+        def on_slib(*_a):
+            nonlocal specs
+            name = slib_var.get()
+            if not name or name == specs.lib_name:
+                return
+            self._select_lib_name("specs", name)
+            specs = SpecsLibrary(spec_lib_path(name), name=name)
+            bind_all(specs)
+            refresh_specs()
+
+        def on_clib(*_a):
+            nonlocal comps
+            name = clib_var.get()
+            if not name or name == comps.lib_name:
+                return
+            self._select_lib_name("components", name)
+            comps = ComponentsLibrary(component_lib_path(name), name=name)
+            try:
+                comps.load()
+            except Exception as exc:
+                messagebox.showerror(tr("等级管理"), str(exc), parent=w)
+                return
+            specs.comps = comps
+
+        def new_spec_lib_dialog():
+            name = simpledialog.askstring(
+                tr("新建等级库"),
+                tr("等级库名称："), parent=w)
+            if not name:
+                return
+            try:
+                create_spec_lib(name.strip())
+            except ValueError as exc:
+                messagebox.showwarning(tr("新建等级库"), str(exc), parent=w)
+                return
+            refresh_lib_combo()
+            slib_var.set(name.strip())      # 触发 on_slib 切换
+
+        def del_spec_lib():
+            names = self._lib_names("specs")
+            if len(names) <= 1:
+                messagebox.showinfo(tr("删除等级库"),
+                                    tr("至少保留一个等级库"), parent=w)
+                return
+            name = slib_var.get()
+            if name and messagebox.askyesno(
+                    tr("删除等级库"),
+                    tr("删除等级库 {n}（含全部等级与引用）？").format(
+                        n=name), parent=w):
+                try:
+                    remove_spec_lib(name)
+                except ValueError as exc:
+                    messagebox.showwarning(tr("删除等级库"), str(exc),
+                                           parent=w)
+                    return
+                refresh_lib_combo()
+                slib_var.set(self._current_lib_name("specs"))
+        slib_var.trace_add("write", on_slib)
+        clib_var.trace_add("write", on_clib)
 
         def notify():
             if on_change:
@@ -4787,14 +5088,16 @@ class PcfApp:
                 except Exception:
                     pass
 
-        # 引用行表：类别/料号/尺寸套/范围/端面/SKEY/描述
-        cols = ("category", "code", "set", "range", "conn", "skey", "desc")
+        # 引用行表：库/类别/料号/尺寸套/范围/端面/SKEY/描述
+        cols = ("lib", "category", "code", "set", "range", "conn",
+                "skey", "desc")
         ref_tree = ttkb.Treeview(w, columns=cols, show="headings", height=10)
         for cid, (text, wd, anchor) in zip(cols, (
-                (tr("类别"), 100, W), (tr("料号"), 110, W),
-                (tr("尺寸套"), 90, W), (tr("口径范围"), 110, CENTER),
-                (tr("端面"), 56, CENTER), ("SKEY", 70, W),
-                (tr("零件描述"), 200, W))):
+                (tr("元件库"), 80, W), (tr("类别"), 95, W),
+                (tr("料号"), 105, W),
+                (tr("尺寸套"), 85, W), (tr("口径范围"), 105, CENTER),
+                (tr("端面"), 52, CENTER), ("SKEY", 66, W),
+                (tr("零件描述"), 180, W))):
             ref_tree.heading(cid, text=text)
             ref_tree.column(cid, width=wd, anchor=anchor, stretch=False)
         ref_tree.pack(fill=BOTH, expand=True, padx=10, pady=4)
@@ -4805,7 +5108,8 @@ class PcfApp:
             refs_cache[:] = specs.spec_refs(spec_var.get())
             for i, ref in enumerate(refs_cache):
                 ref_tree.insert("", END, iid=str(i), values=(
-                    ref.category, ref.item_code, ref.set_name or "（默认套）",
+                    ref.lib, ref.category, ref.item_code,
+                    ref.set_name or "（默认套）",
                     ref.range_label, ref.connection, ref.skey,
                     ref.description))
 
@@ -4855,20 +5159,33 @@ class PcfApp:
         desc_var.trace_add("write", save_desc)
 
         def ref_dialog(ref=None):
-            """添加/编辑引用行：类型→压力等级→元件套 导航选择（不用记
-            料号）+ 口径范围 + 端口类型 + SKEY + 零件描述"""
+            """添加/编辑引用行：元件库→类型→压力等级→元件套 导航选择
+            （不用记料号）+ 口径范围 + 端口类型 + SKEY + 零件描述"""
+            libs = comp_lib_map()
+            if not libs:
+                libs[comps.lib_name] = comps
             ww = ttkb.Toplevel(w)
             ww.title(tr("编辑引用") if ref else tr("添加引用"))
             ww.transient(w)
             ww.grab_set()
             ww.resizable(False, False)
-            ref_set = next((s for s in comps.sets
-                            if s.set_id == (ref.set_id if ref else None)),
-                           None) if ref else None
+            lib_name0 = ref.lib if ref else comps.lib_name
+            if lib_name0 not in libs:
+                lib_name0 = next(iter(libs))
+            ref_lib_var = tk.StringVar(value=lib_name0)
+
+            def ref_target():
+                """当前引用目标元件库（导航/校验/提交都按它走）。"""
+                return libs.get(ref_lib_var.get()) or comps
+            tgt0 = libs.get(lib_name0) or comps
+            ref_set = next(
+                (s for s in tgt0.sets
+                 if s.set_id == (ref.set_id if ref else None)),
+                None) if ref else None
             cat_var = tk.StringVar(value=ref_set.category if ref_set else "")
             rating_var = tk.StringVar(
                 value=(next((m.rating or tr("（未分配）") for m in
-                            comps.items if m.set_id == ref_set.set_id),
+                            tgt0.items if m.set_id == ref_set.set_id),
                             tr("（未分配）")) if ref_set else tr("（全部）")))
             set_var = tk.StringVar(
                 value=ref_set.display if ref_set else "")
@@ -4890,25 +5207,27 @@ class PcfApp:
 
             def target_set():
                 disp = set_var.get()
-                return next((s for s in comps.sets if s.display == disp),
-                            None)
+                return next((s for s in ref_target().sets
+                             if s.display == disp), None)
 
             def refresh_ratings(*_a):
+                tgt = ref_target()
                 cat = cat_var.get()
                 ratings = sorted({(m.rating or tr("（未分配）"))
-                                  for m in comps.items
+                                  for m in tgt.items
                                   if m.category == cat})
                 rating_var.set(tr("（全部）"))
                 rating_combo.config(values=[tr("（全部）")] + ratings)
                 refresh_sets()
 
             def refresh_sets(*_a):
+                tgt = ref_target()
                 cat = cat_var.get()
                 rt = rating_var.get()
-                matches = [s for s in comps.sets if s.category == cat]
+                matches = [s for s in tgt.sets if s.category == cat]
                 if rt and rt != tr("（全部）"):
                     want = "" if rt == tr("（未分配）") else rt
-                    keep = {m.set_id for m in comps.items
+                    keep = {m.set_id for m in tgt.items
                             if m.category == cat
                             and (m.rating or "") == want}
                     matches = [s for s in matches if s.set_id in keep]
@@ -4917,28 +5236,36 @@ class PcfApp:
                         s.display for s in matches]:
                     set_var.set(matches[0].display)
 
-            row(0, tr("类型"), ttkb.Combobox(
+            lib_combo = ttkb.Combobox(f, textvariable=ref_lib_var,
+                                      state="readonly", width=18,
+                                      values=list(libs.keys()))
+            row(0, tr("元件库"), lib_combo)
+            row(1, tr("类型"), ttkb.Combobox(
                 f, textvariable=cat_var, state="readonly",
                 values=list(CATEGORIES)))
-            row(1, tr("压力等级"), ttkb.Combobox(
+            row(2, tr("压力等级"), ttkb.Combobox(
                 f, textvariable=rating_var, state="readonly", width=16))
-            row(2, tr("元件尺寸套"), ttkb.Combobox(
+            row(3, tr("元件尺寸套"), ttkb.Combobox(
                 f, textvariable=set_var, state="readonly", width=46))
-            row(3, tr("口径范围下限 DN"), ttkb.Entry(f, textvariable=min_var,
+            row(4, tr("口径范围下限 DN"), ttkb.Entry(f, textvariable=min_var,
                                                      width=10))
-            row(4, tr("口径范围上限 DN"), ttkb.Entry(f, textvariable=max_var,
+            row(5, tr("口径范围上限 DN"), ttkb.Entry(f, textvariable=max_var,
                                                      width=10))
-            row(5, tr("端口类型（BW/FL/SW…）"), ttkb.Entry(
+            row(6, tr("端口类型（BW/FL/SW…）"), ttkb.Entry(
                 f, textvariable=conn_var, width=10))
-            row(6, tr("SKEY（空=类别缺省）"), ttkb.Entry(
+            row(7, tr("SKEY（空=类别缺省）"), ttkb.Entry(
                 f, textvariable=skey_var, width=16))
-            row(7, tr("零件描述"), ttkb.Entry(
+            row(8, tr("零件描述"), ttkb.Entry(
                 f, textvariable=desc_var2, width=46))
             f.columnconfigure(1, weight=1)
-            rating_combo = f.grid_slaves(row=1, column=1)[0]
-            set_combo = f.grid_slaves(row=2, column=1)[0]
+            rating_combo = f.grid_slaves(row=2, column=1)[0]
+            set_combo = f.grid_slaves(row=3, column=1)[0]
             cat_var.trace_add("write", refresh_ratings)
             rating_var.trace_add("write", refresh_sets)
+            if ref:
+                lib_combo.state(["disabled"])   # 编辑不改引用归属库
+            else:
+                ref_lib_var.trace_add("write", refresh_ratings)
             if ref_set is None:
                 refresh_ratings()
             else:
@@ -4965,7 +5292,8 @@ class PcfApp:
                 elif not specs.add_ref(spec_var.get(), target.set_id, lo, hi,
                                        conn_var.get().strip().upper(),
                                        skey_var.get().strip(),
-                                       desc_var2.get().strip()):
+                                       desc_var2.get().strip(),
+                                       lib=ref_lib_var.get()):
                     messagebox.showwarning(tr("等级管理"),
                                            tr("该尺寸套已在本等级中"),
                                            parent=ww)
@@ -4985,7 +5313,7 @@ class PcfApp:
                 messagebox.showinfo(tr("等级管理"), tr("请先新建等级"),
                                     parent=w)
                 return
-            if not comps.sets:
+            if not comp_lib_map():
                 messagebox.showinfo(tr("等级管理"),
                                     tr("元件库为空：请先在元件库导入或新建"),
                                     parent=w)
@@ -5014,6 +5342,7 @@ class PcfApp:
                     command=del_ref,
                     bootstyle=(DANGER, OUTLINE)).pack(side=LEFT, padx=2)
         spec_combo.config(postcommand=refresh_specs)
+        refresh_lib_combo()
         refresh_specs()
 
     def _open_pipeline_builder(self):
@@ -5023,9 +5352,12 @@ class PcfApp:
         from pcf.render import SceneModel
         from pcf.editor import (ALL_SPEC, ChainCap, ChainError, ChainItem,
                                 ChainModel, ComponentsLibrary, OpenEnd,
-                                SpecsLibrary, build_chain, data_dir,
-                                elbow_radius, open_ends, ortho_examples,
-                                port_mates_ok, tee_c, tee_m, vec_label)
+                                SpecsLibrary, bore_label, bore_value,
+                                build_chain, component_lib_path,
+                                create_component_lib, create_spec_lib,
+                                data_dir, elbow_radius, list_component_libs,
+                                open_ends, ortho_examples, port_mates_ok,
+                                spec_lib_path, tee_c, tee_m, vec_label)
         from pcf.writer import build_document, save_chain
 
         dlg = getattr(self, "_builder_dialog", None)
@@ -5034,13 +5366,29 @@ class PcfApp:
             dlg.lift()
             dlg.focus_set()
             return
-        comps = ComponentsLibrary()
+        self._ensure_default_libs()
+        comps = ComponentsLibrary(
+            component_lib_path(self._current_lib_name("components")),
+            name=self._current_lib_name("components"))
         try:
             comps.load()
         except Exception as exc:
             messagebox.showerror(tr("管线建模"), str(exc), parent=self.root)
             return
-        specs = SpecsLibrary(comps)
+        spec_name = self._current_lib_name("specs")
+        specs = SpecsLibrary(spec_lib_path(spec_name), name=spec_name)
+
+        def bind_comp_libs(target):
+            """等级库绑全元件库映射：跨库引用展开时按名解析。"""
+            for n, _f in list_component_libs():
+                try:
+                    cl = ComponentsLibrary(component_lib_path(n), name=n)
+                    cl.load()
+                except Exception:
+                    continue
+                target.libs[n] = cl
+        bind_comp_libs(specs)
+        specs.comps = comps
         dlg = ttkb.Toplevel(self.root)
         self._builder_dialog = dlg
         dlg.title(tr("管线建模"))
@@ -5055,8 +5403,55 @@ class PcfApp:
         se_var = tk.StringVar(value="0")
         sz_var = tk.StringVar(value="0")
         spec_var = tk.StringVar(value=ALL_SPEC)
+        clib_var = tk.StringVar(value=comps.lib_name)
+        slib_var = tk.StringVar(value=specs.lib_name)
 
-        # --- 布局分区：管线 / 起点·方向 / 选料 / 放置 / 链表 ---
+        # --- 布局分区：库 / 管线 / 起点·方向 / 选料 / 放置 / 链表 ---
+        libf = ttkb.Frame(dlg)
+        libf.pack(fill=X, padx=8, pady=(8, 2))
+        ttkb.Label(libf, text=tr("元件库")).pack(side=LEFT)
+        clib_combo = ttkb.Combobox(libf, textvariable=clib_var,
+                                   state="readonly", width=12)
+        clib_combo.pack(side=LEFT, padx=(4, 0))
+        ttkb.Label(libf, text=tr("等级库")).pack(side=LEFT, padx=(10, 0))
+        slib_combo = ttkb.Combobox(libf, textvariable=slib_var,
+                                   state="readonly", width=12)
+        slib_combo.pack(side=LEFT, padx=(4, 0))
+
+        def on_clib_change(*_a):
+            nonlocal comps
+            name = clib_var.get()
+            if not name or name == comps.lib_name:
+                return
+            self._select_lib_name("components", name)
+            comps = ComponentsLibrary(component_lib_path(name), name=name)
+            try:
+                comps.load()
+            except Exception as exc:
+                messagebox.showerror(tr("管线建模"), str(exc), parent=dlg)
+                return
+            specs.comps = comps
+            bind_comp_libs(specs)
+            on_spec_changed()
+
+        def on_slib_change(*_a):
+            nonlocal specs
+            name = slib_var.get()
+            if not name or (specs.lib_name == name and specs.specs()):
+                return
+            self._select_lib_name("specs", name)
+            specs = SpecsLibrary(spec_lib_path(name), name=name)
+            bind_comp_libs(specs)
+            specs.comps = comps
+            spec_var.set(ALL_SPEC)
+            on_spec_changed()
+
+        def refresh_lib_combo():
+            clib_combo.config(values=self._lib_names("components"))
+            slib_combo.config(values=self._lib_names("specs"))
+        clib_var.trace_add("write", on_clib_change)
+        slib_var.trace_add("write", on_slib_change)
+
         infof = ttkb.Labelframe(dlg, text=tr("管线"), padding=6)
         infof.pack(fill=X, padx=8, pady=(8, 2))
         ttkb.Label(infof, text=tr("管线号")).grid(row=0, column=0, sticky=W)
@@ -5148,27 +5543,27 @@ class PcfApp:
                 bores = sorted({m.bore for m in members_now()})
             else:
                 bores = specs.allowed_bores(s)
-            bore_combo.config(values=[f"DN{b:g}" for b in bores])
-            bore_var.set(f"DN{bores[0]:g}" if bores else "")
+            bore_combo.config(
+                values=[bore_label(b, comps.unit) for b in bores])
+            bore_var.set(bore_label(bores[0], comps.unit) if bores else "")
             refresh_parts()
 
         def refresh_parts(*_):
             try:
-                b = float(bore_var.get().replace("DN", "").replace(" ", "")
-                          or 0)
+                b = bore_value(bore_var.get())
             except ValueError:
                 b = -1.0
             all_b2 = sorted({round(m.bore2, 1) for m in members_now()
                              if abs(m.bore - b) < 0.05 and m.bore2})
             sel_b2 = bore2_var.get()
-            b2_labels = [tr("全部")] + [f"DN{v:g}" for v in all_b2]
+            b2_labels = ([tr("全部")]
+                         + [bore_label(v, comps.unit) for v in all_b2])
             bore2_combo.config(values=b2_labels)
             if sel_b2 not in b2_labels:
                 bore2_var.set(tr("全部"))
                 sel_b2 = tr("全部")
             try:
-                b2 = (float(sel_b2.replace("DN", "").replace(" ", ""))
-                      if sel_b2 != tr("全部") else None)
+                b2 = (bore_value(sel_b2) if sel_b2 != tr("全部") else None)
             except ValueError:
                 b2 = None
             parts_cache[:] = [
@@ -5769,7 +6164,7 @@ class PcfApp:
                 chain = make_chain()
                 save_chain(chain, preview_tmp,
                            ref_var.get().strip() or "2105-NEW-00001",
-                           spec_out())
+                           spec_out(), units_bore=comps.unit)
             except Exception as exc:
                 self.status_var.set(
                     tr("建模预览失败：{err}").format(err=str(exc)[:120]))
@@ -5819,7 +6214,7 @@ class PcfApp:
                         chain, {frozenset(p) for p in comps.port_pairs()})
                     st["doc"] = build_document(
                         chain, ref_var.get().strip() or "2105-NEW-00001",
-                        spec_out())
+                        spec_out(), units_bore=comps.unit)
             except ChainError as exc:
                 st["placed"] = None
                 st["error"] = str(exc)
@@ -5863,7 +6258,8 @@ class PcfApp:
             if not path:
                 return
             try:
-                save_chain(make_chain(), path, ref, spec_out())
+                save_chain(make_chain(), path, ref, spec_out(),
+                           units_bore=comps.unit)
                 # 闭环对拍：写出→parse→组件数一致（实体+装饰）才交付
                 from pcf import load as pcf_load
                 back = pcf_load(path)
@@ -5899,6 +6295,7 @@ class PcfApp:
             refresh_bores(),
             debounced_refresh()))
 
+        refresh_lib_combo()
         on_spec_changed()
         refresh()
 

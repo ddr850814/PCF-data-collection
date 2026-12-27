@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
@@ -69,6 +70,28 @@ DEFAULT_BORE_TABLE = (6, 8, 10, 15, 20, 25, 32, 40, 50, 65, 80, 90, 100,
                       125, 150, 200, 250, 300, 350, 400, 450, 500, 600,
                       700, 800, 900, 1000, 1200, 1400, 1600, 1800, 2000)
 
+# 英制元件库缺省管径表（NPS 英寸数值）。库内 bore 数值语义跟随库单位：
+# 公制库 50=DN50mm（≈2 英寸），英制库 2=2 英寸、50=50 英寸——同一数值
+# 两个体系意义完全不同，故单位在建库时锁定、导入按单位族过滤
+DEFAULT_BORE_TABLE_INCH = (0.125, 0.25, 0.375, 0.5, 0.75, 1.0, 1.25, 1.5,
+                           2.0, 2.5, 3.0, 3.5, 4.0, 5.0, 6.0, 8.0, 10.0,
+                           12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 30.0, 36.0,
+                           42.0, 48.0)
+
+# 旧单库（components.db/specs.db）迁移注册名
+DEFAULT_LIB_NAME = "默认"
+
+
+def bore_label(bore: float, unit: str = "MM") -> str:
+    """管径显示：公制 DN50；英制数值即英寸（2、1/2 系以 2\" 显示）。"""
+    return f"DN{bore:g}" if unit == "MM" else f'{bore:g}"'
+
+
+def bore_value(text: str) -> float:
+    """解析 bore_label 产物或裸数值（DN50 / 2\" / 2 → 数值）。"""
+    t = (text or "").strip().replace('"', "").replace("”", "")
+    return float(t.replace("DN", "").replace("dn", "").strip())
+
 # 端口对接表缺省白名单（放置校验：两端端面声明齐全时必须在表内才可
 # 直接对接）。任一端空=未声明放行。承口(SW)只能插平端(PE)，故无 SW-SW。
 DEFAULT_PORT_MATES = (
@@ -112,6 +135,208 @@ def specs_db_path() -> str:
 # 兼容旧引用（材料库=元件库）
 def materials_db_path() -> str:
     return components_db_path()
+
+
+# ---------------------------------------------------------------------------
+# 库清单（libraries.json）：元件库/等级库各可建多个实例。
+#
+# 清单只记 名→文件；单位存各元件库 db 内 meta 表（自描述，清单丢失
+# 不丢单位）。首次读清单（json 不存在）把旧单库注册为「默认」——旧
+# 库 bore 语义恒为公制 DN，meta.unit 缺省写 MM。等级引用行记录所属
+# 元件库名（spec_refs.lib），跨库引用在展开时按名解析。
+
+
+def libraries_manifest_path() -> str:
+    return os.path.join(data_dir(), "libraries.json")
+
+
+def _lib_file_stem(name: str) -> str:
+    """库名 → 安全文件名片段（Windows 非法字符与空白转下划线）。"""
+    return re.sub(r'[\\/:*?"<>|\s]+', "_", (name or "").strip()) or "lib"
+
+
+def _load_manifest() -> tuple[dict, bool]:
+    """读清单 → ({"components":[{name,file}…], "specs":[…]}, 是否首次)。
+
+    json 不存在或损坏视为首次：扫描 data_dir 下旧单库注册「默认」。
+    条目文件丢失不剔除（打开时按空库重建，库名保留）。"""
+    path = libraries_manifest_path()
+    data: dict | None = None
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            loaded = json.load(fh)
+        if isinstance(loaded, dict):
+            data = loaded
+    except (OSError, ValueError):
+        data = None
+    fresh = data is None
+    if data is None:
+        data = {}
+    comps = data.get("components")
+    specs = data.get("specs")
+    out = {"components": comps if isinstance(comps, list) else [],
+           "specs": specs if isinstance(specs, list) else []}
+    if fresh:
+        base = data_dir()
+        # 旧单库（默认名）优先注册；清单丢失后按命名约定扫描恢复
+        # 其余库（components_库名.db / specs_库名.db，名字从文件名还原，
+        # 原名含非法字符已被文件名化，还原不精确但数据不丢）
+        names = sorted(os.listdir(base)) if os.path.isdir(base) else []
+        if os.path.exists(components_db_path()):
+            out["components"].append(
+                {"name": DEFAULT_LIB_NAME, "file": "components.db"})
+        taken = {e["name"] for e in out["components"]}
+        for fn in names:
+            m = re.fullmatch(r"components_(.+)\.db", fn)
+            if m and m.group(1) not in taken:
+                out["components"].append({"name": m.group(1), "file": fn})
+                taken.add(m.group(1))
+        if os.path.exists(specs_db_path()):
+            out["specs"].append({"name": DEFAULT_LIB_NAME,
+                                 "file": "specs.db"})
+        taken = {e["name"] for e in out["specs"]}
+        for fn in names:
+            m = re.fullmatch(r"specs_(.+)\.db", fn)
+            if m and m.group(1) not in taken:
+                out["specs"].append({"name": m.group(1), "file": fn})
+                taken.add(m.group(1))
+    return out, fresh
+
+
+def _save_manifest(data: dict) -> None:
+    path = libraries_manifest_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def _manifest_entries(kind: str) -> list[tuple[str, str]]:
+    """清单条目 → [(库名, 文件名)]。"""
+    data, fresh = _load_manifest()
+    if fresh:
+        _save_manifest(data)
+    out = []
+    for e in data.get(kind) or []:
+        if isinstance(e, dict) and e.get("name"):
+            out.append((str(e["name"]), str(e.get("file") or "")))
+    return out
+
+
+def list_component_libs() -> list[tuple[str, str]]:
+    return _manifest_entries("components")
+
+
+def list_spec_libs() -> list[tuple[str, str]]:
+    return _manifest_entries("specs")
+
+
+def component_lib_path(name: str) -> str:
+    for n, f in list_component_libs():
+        if n == name:
+            return os.path.join(data_dir(), f)
+    raise ValueError(f"元件库 {name} 不存在")
+
+
+def spec_lib_path(name: str) -> str:
+    for n, f in list_spec_libs():
+        if n == name:
+            return os.path.join(data_dir(), f)
+    raise ValueError(f"等级库 {name} 不存在")
+
+
+def _lib_filename(data: dict, kind: str, prefix: str, name: str) -> str:
+    """新库文件名：默认名复用旧单库文件，其余 prefix_库名.db，撞名加序号。"""
+    if name == DEFAULT_LIB_NAME:
+        fixed = "components.db" if kind == "components" else "specs.db"
+        return fixed
+    used = {e.get("file") for e in data.get(kind) or []}
+    base = f"{prefix}_{_lib_file_stem(name)}.db"
+    file, n = base, 1
+    while file in used or os.path.exists(os.path.join(data_dir(), file)):
+        n += 1
+        file = f"{prefix}_{_lib_file_stem(name)}-{n}.db"
+    return file
+
+
+def create_component_lib(name: str, unit: str = "MM") -> ComponentsLibrary:
+    """新建元件库：单位在建库时锁定（MM=公制 DN / INCH=英制英寸），
+    管径表按单位预置种子。重名拒绝。"""
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("元件库名称不能为空")
+    unit = (unit or "").strip().upper()
+    if unit not in ("MM", "INCH"):
+        raise ValueError(f"未知管径单位：{unit}")
+    data, fresh = _load_manifest()
+    if fresh:
+        _save_manifest(data)
+    if any(e["name"] == name for e in data["components"]):
+        raise ValueError(f"元件库 {name} 已存在")
+    file = _lib_filename(data, "components", "components", name)
+    lib = ComponentsLibrary(os.path.join(data_dir(), file),
+                            unit=unit, name=name)
+    lib.initialize()
+    data["components"].append({"name": name, "file": file})
+    _save_manifest(data)
+    return lib
+
+
+def create_spec_lib(name: str) -> SpecsLibrary:
+    """新建等级库（等级只存引用与约束，无单位语义）。"""
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("等级库名称不能为空")
+    data, fresh = _load_manifest()
+    if fresh:
+        _save_manifest(data)
+    if any(e["name"] == name for e in data["specs"]):
+        raise ValueError(f"等级库 {name} 已存在")
+    file = _lib_filename(data, "specs", "specs", name)
+    specs = SpecsLibrary(path=os.path.join(data_dir(), file), name=name)
+    specs.initialize()
+    data["specs"].append({"name": name, "file": file})
+    _save_manifest(data)
+    return specs
+
+
+def _try_remove_db(file: str) -> None:
+    """删库文件：库方法用 with 连接不显式 close，连接对象回收时机不定
+    （Windows 上未关连接锁文件）——删除前强制 GC 回收全部连接再试。"""
+    import gc
+    path = os.path.join(data_dir(), file)
+    for _ in range(3):
+        gc.collect()
+        try:
+            os.remove(path)
+            return
+        except PermissionError:
+            pass
+        except OSError:
+            return
+
+
+def remove_component_lib(name: str) -> None:
+    """从清单移除并删除元件库文件。等级库引用该库的引用行失效
+    （展开时按名解析不到即跳过），不自动清理。"""
+    data, _ = _load_manifest()
+    hit = next((e for e in data["components"] if e["name"] == name), None)
+    if hit is None:
+        raise ValueError(f"元件库 {name} 不存在")
+    data["components"].remove(hit)
+    _save_manifest(data)
+    _try_remove_db(hit.get("file") or "")
+
+
+def remove_spec_lib(name: str) -> None:
+    data, _ = _load_manifest()
+    hit = next((e for e in data["specs"] if e["name"] == name), None)
+    if hit is None:
+        raise ValueError(f"等级库 {name} 不存在")
+    data["specs"].remove(hit)
+    _save_manifest(data)
+    _try_remove_db(hit.get("file") or "")
 
 
 @dataclass
@@ -165,6 +390,7 @@ class SpecRef:
     category: str = ""
     item_code: str = ""
     set_name: str = ""
+    lib: str = ""                # 所属元件库名（跨库引用按名解析）
     bore_min: float = 0.0        # 0=不限下限
     bore_max: float = 0.0        # 0=不限上限
     connection: str = ""         # 端口类型（BW/FL/SW…）
@@ -303,25 +529,66 @@ class ChainError(ValueError):
 
 
 class ComponentsLibrary:
-    """元件库：只存尺寸。bore_table 管径表约束全部口径值合法。"""
+    """元件库：只存尺寸。bore_table 管径表约束全部口径值合法。
 
-    def __init__(self, path: str | None = None):
+    库单位（unit）在建库时锁定并存 meta 表：'MM'=公制 DN（50=DN50mm）、
+    'INCH'=英制（数值即英寸，2=2"）；管径表种子、导入过滤、显示都按
+    库单位走。旧 components.db 无 meta → 缺省 MM。"""
+
+    def __init__(self, path: str | None = None, unit: str | None = None,
+                 name: str | None = None):
         self.path = path or components_db_path()
+        self._unit = (unit or "").strip().upper() or None   # 新建显式单位
+        if name:
+            self.lib_name = name
+        else:
+            base = os.path.splitext(os.path.basename(self.path))[0]
+            self.lib_name = (DEFAULT_LIB_NAME if base == "components"
+                             else base)
         self.items: list[MaterialItem] = []
         self.sets: list[ComponentSet] = []
+
+    @property
+    def unit(self) -> str:
+        """库管径单位 'MM'/'INCH'（首次访问读 meta，旧库缺省写 MM）。"""
+        if self._unit is None:
+            with self._connect() as conn:
+                pass
+        return self._unit or "MM"
+
+    def initialize(self) -> None:
+        """建库（建表+单位+管径表种子），供 create_component_lib 使用。"""
+        with self._connect() as conn:
+            pass
 
     def _connect(self) -> sqlite3.Connection:
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         conn = sqlite3.connect(self.path)
         conn.execute("PRAGMA foreign_keys=ON")
+        # 单位自描述（先于管径表种子：英制库按英寸预置）
+        conn.execute("""CREATE TABLE IF NOT EXISTS meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL)""")
+        row = conn.execute(
+            "SELECT value FROM meta WHERE key='unit'").fetchone()
+        if row:
+            self._unit = row[0]
+        else:
+            if self._unit is None:
+                self._unit = "MM"    # 旧库/缺省：公制 DN 语义
+            conn.execute("INSERT OR IGNORE INTO meta(key,value) "
+                         "VALUES('unit',?)", (self._unit,))
+            conn.commit()
         conn.execute("""
             CREATE TABLE IF NOT EXISTS bore_table (
                 bore REAL PRIMARY KEY
             )""")
         if not conn.execute("SELECT 1 FROM bore_table LIMIT 1").fetchone():
+            seed = (DEFAULT_BORE_TABLE if self._unit == "MM"
+                    else DEFAULT_BORE_TABLE_INCH)
             conn.executemany("INSERT OR IGNORE INTO bore_table(bore) "
                              "VALUES(?)",
-                             [(float(b),) for b in DEFAULT_BORE_TABLE])
+                             [(float(b),) for b in seed])
             conn.commit()
         conn.execute("""
             CREATE TABLE IF NOT EXISTS sets (
@@ -401,8 +668,13 @@ class ComponentsLibrary:
                     "INSERT INTO sets(id,category,item_code,set_name) "
                     "VALUES(?,?,?,'')", row)
             for row in old.execute(
-                    "SELECT type_id,bore,bore2,thickness,bend_radius,"
-                    "c_len,m_len,ecc_drop,weight FROM sizes").fetchall():
+                    "SELECT type_id,bore,COALESCE(bore2,0),"
+                    "COALESCE(thickness,0),COALESCE(bend_radius,0),"
+                    "COALESCE(c_len,0),COALESCE(m_len,0),"
+                    "COALESCE(ecc_drop,0),COALESCE(weight,0) "
+                    "FROM sizes").fetchall():
+                # 旧库空列是 NULL：显式插 NULL 撞新表 NOT NULL 且被
+                # OR IGNORE 静默丢行，必须 COALESCE 归零后迁
                 conn.execute(
                     "INSERT OR IGNORE INTO sizes(set_id,bore,bore2,thickness,"
                     "bend_radius,c_len,m_len,ecc_drop,weight) "
@@ -541,6 +813,7 @@ class ComponentsLibrary:
                     (tid, item.bore, item.bore2, item.thickness,
                      item.bend_radius, item.c_len, item.m_len,
                      item.ecc_drop, item.rating or "", item.weight))
+        item.set_id = tid      # 写回（新建套时调用方立即可引用）
         self.load()
 
     def update(self, old: MaterialItem, new: MaterialItem) -> None:
@@ -716,7 +989,8 @@ class ComponentsLibrary:
                     if log:
                         log(tr("已建等级 {s}").format(s=spec))
                 specs.add_ref(spec, set_id, 0, 0, first.connection,
-                              first.skey, first.description)
+                              first.skey, first.description,
+                              lib=self.lib_name)
         return len(items)
 
 
@@ -725,11 +999,34 @@ class ComponentsLibrary:
 
 
 class SpecsLibrary:
-    """等级库：引用元件库尺寸套并配置口径范围与端口类型。"""
+    """等级库：引用元件库尺寸套并配置口径范围与端口类型。
 
-    def __init__(self, comps: ComponentsLibrary, path: str | None = None):
+    引用行带 lib 列（所属元件库名）：等级可跨元件库引用，展开时按名
+    解析——libs 映射优先，回退构造传入的 comps（旧数据空 lib=默认绑
+    定）；解析不到（库已删除）的引用行在展开时跳过。"""
+
+    def __init__(self, comps: ComponentsLibrary | None = None,
+                 path: str | None = None, name: str | None = None):
         self.comps = comps
+        self.libs: dict[str, ComponentsLibrary] = {}   # 名→元件库实例
         self.path = path or specs_db_path()
+        if name:
+            self.lib_name = name
+        else:
+            base = os.path.splitext(os.path.basename(self.path))[0]
+            self.lib_name = (DEFAULT_LIB_NAME if base == "specs" else base)
+
+    def initialize(self) -> None:
+        with self._connect() as conn:
+            pass
+
+    def _comp_lib(self, libname: str) -> ComponentsLibrary | None:
+        if libname and libname in self.libs:
+            return self.libs[libname]
+        if self.comps is not None and (not libname
+                                       or self.comps.lib_name == libname):
+            return self.comps
+        return None
 
     def _connect(self) -> sqlite3.Connection:
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
@@ -751,12 +1048,13 @@ class SpecsLibrary:
                 bore_max REAL NOT NULL DEFAULT 0,
                 connection TEXT NOT NULL DEFAULT '',
                 skey TEXT NOT NULL DEFAULT '',
-                description TEXT NOT NULL DEFAULT ''
+                description TEXT NOT NULL DEFAULT '',
+                lib TEXT NOT NULL DEFAULT ''
             )""")
-        # 旧引用行缺 skey/description 列：补齐
+        # 旧引用行缺 skey/description/lib 列：补齐
         ref_cols = {r[1] for r in conn.execute(
             "PRAGMA table_info(spec_refs)").fetchall()}
-        for col in ("skey", "description"):
+        for col in ("skey", "description", "lib"):
             if col not in ref_cols:
                 try:
                     conn.execute(
@@ -840,40 +1138,45 @@ class SpecsLibrary:
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT r.id,r.set_id,r.bore_min,r.bore_max,r.connection,"
-                "r.skey,r.description FROM spec_refs r "
+                "r.skey,r.description,r.lib FROM spec_refs r "
                 "JOIN specs s ON s.id=r.spec_id "
                 "WHERE s.name=? ORDER BY r.id", (name,)).fetchall()
         refs = []
         for r in rows:
-            meta = next((s for s in self.comps.sets if s.set_id == r[1]),
-                        None)
+            libname = r[7] or (self.comps.lib_name if self.comps else "")
+            lib = self._comp_lib(libname)
+            meta = next((s for s in lib.sets if s.set_id == r[1]),
+                        None) if lib is not None else None
             refs.append(SpecRef(
                 ref_id=r[0], set_id=r[1],
                 category=meta.category if meta else "?",
                 item_code=meta.item_code if meta else "（套已删除）",
                 set_name=meta.set_name if meta else "",
+                lib=libname,
                 bore_min=float(r[2]), bore_max=float(r[3]),
                 connection=r[4], skey=r[5], description=r[6]))
         return refs
 
     def add_ref(self, name: str, set_id: int, bore_min: float = 0.0,
                 bore_max: float = 0.0, connection: str = "",
-                skey: str = "", description: str = "") -> bool:
+                skey: str = "", description: str = "",
+                lib: str = "") -> bool:
         with self._connect() as conn:
             sid = conn.execute("SELECT id FROM specs WHERE name=?",
                                (name,)).fetchone()
             if not sid:
                 return False
             dup = conn.execute(
-                "SELECT 1 FROM spec_refs WHERE spec_id=? AND set_id=?",
-                (sid[0], set_id)).fetchone()
+                "SELECT 1 FROM spec_refs WHERE spec_id=? AND set_id=? "
+                "AND lib=?", (sid[0], set_id, (lib or "").strip())).fetchone()
             if dup:
                 return False
             conn.execute(
                 "INSERT INTO spec_refs(spec_id,set_id,bore_min,bore_max,"
-                "connection,skey,description) VALUES(?,?,?,?,?,?,?)",
+                "connection,skey,description,lib) VALUES(?,?,?,?,?,?,?,?)",
                 (sid[0], set_id, bore_min, bore_max, connection,
-                 skey.strip(), description.strip()))
+                 skey.strip(), description.strip(),
+                 (lib or "").strip()))
         return True
 
     def update_ref(self, ref_id: int, bore_min: float, bore_max: float,
@@ -894,11 +1197,17 @@ class SpecsLibrary:
 
     def members_for_spec(self, name: str) -> list[MaterialItem]:
         """等级展开：引用套的尺寸行 ∩ 口径范围；SKEY/描述/端面/规格全部
-        取自等级引用行（SKEY 空=类别缺省兜底），元件库不携带表现属性。"""
+        取自等级引用行（SKEY 空=类别缺省兜底），元件库不携带表现属性。
+        引用行按 lib 名解析元件库（可跨库），解析不到即跳过。"""
         out: list[MaterialItem] = []
         seen: set[tuple] = set()
         for ref in self.spec_refs(name):
-            for src in self.comps.items_of_set(ref.set_id):
+            lib = self._comp_lib(ref.lib)
+            if lib is None:
+                continue
+            if not lib.sets:
+                lib.load()
+            for src in lib.items_of_set(ref.set_id):
                 if not ref.covers(src.bore):
                     continue
                 mi = MaterialItem(
@@ -925,7 +1234,12 @@ class SpecsLibrary:
         """等级可选大端管径：引用套实际尺寸行的 bore ∩ 范围（去重升序）。"""
         out: set[float] = set()
         for ref in self.spec_refs(name):
-            for src in self.comps.items_of_set(ref.set_id):
+            lib = self._comp_lib(ref.lib)
+            if lib is None:
+                continue
+            if not lib.sets:
+                lib.load()
+            for src in lib.items_of_set(ref.set_id):
                 if ref.covers(src.bore):
                     out.add(round(src.bore, 1))
         return sorted(out)

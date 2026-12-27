@@ -80,6 +80,20 @@ def is_metric_units(units_coords: str) -> bool:
     return coord_to_inch_factor(units_coords) != 1.0
 
 
+def bore_unit_family(units_bore: str) -> str:
+    """UNITS-BORE 声明 → 元件库单位族（'MM'/'INCH'/''=不收）。
+
+    同一数值 50 在公制语义下是 DN50（≈2 英寸），在英制语义下是 50
+    英寸——元件库按单位族收文件，族外（INCH-SIXTEENTH 十六分制、未
+    识别声明）一律拒收，防止数值语义错配。"""
+    u = (units_bore or "").upper().rstrip(".")
+    if u in ("MM", "MILLIMETRE", "MILLIMETER"):
+        return "MM"
+    if u in ("INCH", "INCHES"):
+        return "INCH"
+    return ""
+
+
 def format_length(value: float, units_coords: str, *, force_feet: bool = False) -> str:
     """原生坐标长度 → 图面显示：跟随 UNITS-CO-ORDS（英寸 ft-in，其余 mm）。"""
     if is_metric_units(units_coords):

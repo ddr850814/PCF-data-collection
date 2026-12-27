@@ -59,13 +59,17 @@ def _attr(key: str, value: str) -> AttrLine:
 
 
 def build_document(chain: ChainModel, reference: str,
-                   piping_spec: str = "") -> PcfDocument:
-    """校验拼装链并构造完整 PcfDocument（非法链抛 editor.ChainError）。"""
+                   piping_spec: str = "",
+                   units_bore: str = "MM") -> PcfDocument:
+    """校验拼装链并构造完整 PcfDocument（非法链抛 editor.ChainError）。
+
+    ``units_bore``：UNITS-BORE 头声明（英制元件库的 bore 数值即英寸）；
+    坐标恒 mm——建模几何全部 mm 语义。"""
     placed = build_chain(chain)
     doc = PcfDocument(newline="\r\n")
     doc.header_lines = [
         "ISOGEN-FILES         ISOGEN.FLS",
-        "UNITS-BORE           MM",
+        f"UNITS-BORE           {units_bore}",
         "UNITS-CO-ORDS         MM",
         "UNITS-BOLT-LENGTH     MM",
         "UNITS-BOLT-DIA        MM",
@@ -161,7 +165,8 @@ def build_document(chain: ChainModel, reference: str,
 
 
 def save_chain(chain: ChainModel, path, reference: str,
-               piping_spec: str = ""):
+               piping_spec: str = "", units_bore: str = "MM"):
     """落盘（经 parser.save 原子写，UTF-8）。"""
     from .parser import save
-    return save(build_document(chain, reference, piping_spec), path)
+    return save(build_document(chain, reference, piping_spec, units_bore),
+                path)
