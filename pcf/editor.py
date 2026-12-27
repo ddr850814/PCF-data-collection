@@ -623,6 +623,14 @@ class ComponentsLibrary:
                              "VALUES(?)",
                              [(float(b),) for b in seed])
             conn.commit()
+        # 螺栓表：螺栓孔径→螺栓料号映射（法兰 bolt_hole_dia 查此表得
+        # 螺栓规格料号，「添加螺栓」功能的数据源）；同孔径重录即改料号
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS bolts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                hole_dia REAL NOT NULL UNIQUE,
+                item_code TEXT NOT NULL DEFAULT ''
+            )""")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS sets (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -772,6 +780,38 @@ class ComponentsLibrary:
             if v and not any(abs(v - t) < 0.05 for t in legal):
                 raise ValueError(
                     f"DN{v:g} 不在管径表中：请先在管径表添加该口径")
+
+    # -- 螺栓表 ---------------------------------------------------------------
+    # 螺栓孔径→螺栓料号映射（法兰尺寸行的 bolt_hole_dia 查此表得螺栓
+    # 规格料号，为「添加螺栓」功能的数据源）
+
+    def bolts(self) -> list[tuple[float, str]]:
+        with self._connect() as conn:
+            return [(float(r[0]), str(r[1])) for r in conn.execute(
+                "SELECT hole_dia,item_code FROM bolts "
+                "ORDER BY hole_dia").fetchall()]
+
+    def add_bolt(self, hole_dia: float, item_code: str) -> None:
+        """录入/更新螺栓：同孔径重录即改料号。料号必填。"""
+        try:
+            hole_dia = float(hole_dia)
+        except (TypeError, ValueError):
+            raise ValueError("螺栓孔径必须是数字")
+        if not math.isfinite(hole_dia) or hole_dia <= 0:
+            raise ValueError("螺栓孔径必须大于 0")
+        item_code = (item_code or "").strip()
+        if not item_code:
+            raise ValueError("螺栓料号不能为空")
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO bolts(hole_dia,item_code) VALUES(?,?) "
+                "ON CONFLICT(hole_dia) DO UPDATE SET item_code=excluded."
+                "item_code", (round(hole_dia, 1), item_code))
+
+    def remove_bolt(self, hole_dia: float) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM bolts WHERE ABS(hole_dia-?)<0.05",
+                         (round(float(hole_dia), 1),))
 
     # -- 端口对接表 -----------------------------------------------------------
 

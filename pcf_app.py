@@ -5126,6 +5126,63 @@ class PcfApp:
                         bootstyle=(SECONDARY, OUTLINE)).pack(side=RIGHT)
             refresh_bores()
 
+        def bolt_table_dialog():
+            """螺栓表：螺栓孔径→螺栓料号映射（法兰 bolt_hole_dia 查此
+            表得螺栓规格料号，「添加螺栓」功能的数据源）"""
+            w = ttkb.Toplevel(dlg)
+            w.title(tr("螺栓表") + f"  [{lib.lib_name}]")
+            w.transient(dlg)
+            w.grab_set()
+            w.geometry("420x440")
+            cols = ("dia", "code")
+            tree = ttkb.Treeview(w, columns=cols, show="headings", height=12)
+            for cid, (text, wd) in zip(cols, ((tr("螺栓孔径(mm)"), 170),
+                                              (tr("螺栓料号"), 180))):
+                tree.heading(cid, text=text)
+                tree.column(cid, width=wd, anchor=CENTER)
+            tree.pack(fill=BOTH, expand=True, padx=10, pady=(10, 4))
+
+            def refresh_bolts():
+                tree.delete(*tree.get_children())
+                for dia, code in lib.bolts():
+                    tree.insert("", END, values=(f"{dia:g}", code))
+
+            def add_bolt():
+                try:
+                    lib.add_bolt(bore_value(dia_var.get()), code_var.get())
+                except ValueError as exc:
+                    messagebox.showwarning(tr("螺栓表"), str(exc), parent=w)
+                    return
+                dia_var.set("")
+                code_var.set("")
+                refresh_bolts()
+
+            def del_bolt():
+                sel = tree.selection()
+                if sel:
+                    lib.remove_bolt(bore_value(tree.item(sel[0], "values")[0]))
+                    refresh_bolts()
+
+            form = ttkb.Frame(w)
+            form.pack(fill=X, padx=10)
+            ttkb.Label(form, text=tr("孔径")).pack(side=LEFT)
+            dia_var, code_var = tk.StringVar(), tk.StringVar()
+            ttkb.Entry(form, textvariable=dia_var, width=8).pack(
+                side=LEFT, padx=(4, 2))
+            ttkb.Label(form, text=tr("料号")).pack(side=LEFT)
+            ttkb.Entry(form, textvariable=code_var, width=14).pack(
+                side=LEFT, padx=4)
+            ttkb.Button(form, text=tr("添加"),
+                        command=add_bolt).pack(side=LEFT, padx=(8, 2))
+            btns4 = ttkb.Frame(w)
+            btns4.pack(fill=X, padx=10, pady=(4, 10))
+            ttkb.Button(btns4, text=tr("删除选中"),
+                        command=del_bolt,
+                        bootstyle=(DANGER, OUTLINE)).pack(side=LEFT, padx=2)
+            ttkb.Button(btns4, text=tr("关闭"), command=w.destroy,
+                        bootstyle=(SECONDARY, OUTLINE)).pack(side=RIGHT)
+            refresh_bolts()
+
         def port_table_dialog():
             """端口对接表：指定哪些端口类型可以直接对接（放置校验白名单）"""
             w = ttkb.Toplevel(dlg)
@@ -5200,6 +5257,8 @@ class PcfApp:
                     bootstyle=(DANGER, OUTLINE)).pack(side=LEFT, padx=2)
         ttkb.Button(btns, text=tr("管径表..."),
                     command=bore_table_dialog).pack(side=LEFT, padx=2)
+        ttkb.Button(btns, text=tr("螺栓表..."),
+                    command=bolt_table_dialog).pack(side=LEFT, padx=2)
         ttkb.Button(btns, text=tr("端口对接表..."),
                     command=port_table_dialog).pack(side=LEFT, padx=2)
         ttkb.Button(btns, text=tr("关闭"), command=dlg.destroy,
