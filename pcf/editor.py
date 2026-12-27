@@ -1069,7 +1069,22 @@ class ComponentsLibrary:
                         log=None) -> int:
         """导入并落库：尺寸入元件库（套名=PIPING-SPEC，实测口径自动补
         管径表）；同时按 PIPING-SPEC 自动建等级并引用各套（实测 SKEY/
-        描述/端面写入引用行）。返回条数；等级操作结果经 log(str) 回报。"""
+        描述/端面写入引用行）。BOLT 记录顺手补进螺栓表（孔径→料号，
+        「添加螺栓」功能的数据源随导入自动积累）。返回条数；等级操作
+        结果经 log(str) 回报。"""
+        # 螺栓表同步收集：PCF 的 BOLT 记录自带螺栓直径与料号，同孔径
+        # 重录即改料号（异文件冲突以后到为准）；脏数据跳过不中断导入
+        for c in doc.all_components():
+            if c.type != "BOLT":
+                continue
+            dia_t = c.get("BOLT-DIA")
+            code = (c.get("BOLT-ITEM-CODE") or "").strip()
+            if not dia_t or not code:
+                continue
+            try:
+                self.add_bolt(float(dia_t), code)
+            except (ValueError, TypeError):
+                continue
         items = self.from_document(doc)
         groups: dict[tuple, list[MaterialItem]] = {}
         for mi in items:
