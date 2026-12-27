@@ -455,6 +455,12 @@ class ChainItem:
     stem_dir: str | None = None  # VALVE：阀柄方向名（SPINDLE-DIRECTION
                                  # 原文 UP/DOWN/NORTH/SOUTH/EAST/WEST）；
                                  # None=不写行（渲染不画柄）
+    leg: str = ""               # VALVE 出腿形态（2026-12-27 定稿「有出腿
+                                # 的 skey 统一方法：按填的转角旋转出腿方
+                                # 向」）：""=直通；"angle"=角式（链在阀处
+                                # 转向，angle=出腿方位角，几何同弯头、占
+                                # 距=臂长）；"tee"=三通式（直通+支管，支
+                                # 方向=branch_angle，写出 BRANCH1-POINT）
 
 
 @dataclass
@@ -1522,6 +1528,33 @@ def build_chain(chain: ChainModel,
                    base[2] + bvec[2] * tee_m(mi))
             placed.append(PlacedItem(it, _q(base), _q(base),
                                      centre=_q(base),
+                                     in_vec=tuple(d), out_vec=tuple(d),
+                                     branch_vec=bvec, branch_point=_q(bpt)))
+        elif cat == "VALVE" and it.leg == "angle":
+            # 角式阀（2026-12-27 定稿）：链在阀处转向，几何同弯头——占距
+            # 即臂长（进/出端口各距拐点一个占距），CENTRE=拐点；写出双
+            # EP 垂直 + CENTRE-POINT，渲染端走通用拐点分支摆链式位
+            out = rotate_about(d, basis_for(d), it.angle)
+            centre = (base[0] + d[0] * span, base[1] + d[1] * span,
+                      base[2] + d[2] * span)
+            p2 = (centre[0] + out[0] * span, centre[1] + out[1] * span,
+                  centre[2] + out[2] * span)
+            placed.append(PlacedItem(it, _q(base), _q(p2), centre=_q(centre),
+                                     in_vec=tuple(d), out_vec=out,
+                                     turn_angle=it.angle))
+            d = out
+        elif cat == "VALVE" and it.leg == "tee":
+            # 三通式阀：直通占距 + 支管端（同 TEE 几何，支距用 tee_m——
+            # m_len 空=支径 NPS 兜底），写出 BRANCH1-POINT，支管端开放
+            bvec = rotate_about(d, basis_for(d), it.branch_angle)
+            centre = (base[0] + d[0] * span / 2, base[1] + d[1] * span / 2,
+                      base[2] + d[2] * span / 2)
+            p2 = (base[0] + d[0] * span, base[1] + d[1] * span,
+                  base[2] + d[2] * span)
+            bpt = (centre[0] + bvec[0] * tee_m(mi),
+                   centre[1] + bvec[1] * tee_m(mi),
+                   centre[2] + bvec[2] * tee_m(mi))
+            placed.append(PlacedItem(it, _q(base), _q(p2), centre=_q(centre),
                                      in_vec=tuple(d), out_vec=tuple(d),
                                      branch_vec=bvec, branch_point=_q(bpt)))
         elif cat == "REDUCER-ECCENTRIC" and mi.ecc_drop:

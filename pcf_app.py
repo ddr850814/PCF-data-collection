@@ -2089,6 +2089,9 @@ class PcfApp:
 
         editable = mi.category in ("PIPE", "ELBOW", "TEE", "OLET", "VALVE")
         val_var = tk.StringVar()
+        leg_var = ang2_var = None
+        leg_labels = {"": tr("无出腿"), "angle": tr("角式（转向）"),
+                      "tee": tr("三通式（直通+支管）")}
         if editable:
             if mi.category == "PIPE" and pi.item.bend_radius > 0:
                 lbl, cur = tr("新转角(°)"), f"{pi.item.angle:g}"
@@ -2107,6 +2110,26 @@ class PcfApp:
             ttkb.Entry(f, textvariable=val_var, width=12).grid(
                 row=rrow, column=1, sticky=W, padx=(0, 6), pady=(8, 0))
             val_var.set(cur)
+            if mi.category == "VALVE":
+                # 出腿形态 + 出腿转角（2026-12-27 定稿「有出腿的 skey 都
+                # 统一方法」）：角式=链转向（angle），三通式=直通+支管
+                # （branch_angle）；VA 前缀放置时自动预判角式
+                r1, r2 = rrow + 1, rrow + 2
+                leg_var = tk.StringVar(
+                    value=leg_labels.get(pi.item.leg, tr("无出腿")))
+                ttkb.Label(f, text=tr("出腿")).grid(row=r1, column=0,
+                                                    sticky=W, pady=(6, 0))
+                ttkb.Combobox(f, textvariable=leg_var, width=18,
+                              values=list(leg_labels.values()),
+                              state="readonly").grid(row=r1, column=1,
+                                                     sticky=W, pady=(6, 0))
+                cur_ang = (pi.item.angle if pi.item.leg == "angle"
+                           else pi.item.branch_angle)
+                ang2_var = tk.StringVar(value=f"{cur_ang:g}")
+                ttkb.Label(f, text=tr("出腿转角(°)")).grid(
+                    row=r2, column=0, sticky=W)
+                ttkb.Entry(f, textvariable=ang2_var, width=12).grid(
+                    row=r2, column=1, sticky=W)
         else:
             ttkb.Label(f, text=tr("该类别参数在元件库维护"),
                        bootstyle=SECONDARY).grid(row=rrow, column=0,
@@ -2115,6 +2138,12 @@ class PcfApp:
         f.columnconfigure(1, weight=1)
 
         def on_replace():
+            if mi.category == "VALVE":
+                # 先落出腿形态+转角，再落阀柄方向；任一失败留在弹窗
+                back = {v: k for k, v in leg_labels.items()}
+                if not api["set_leg"](idx, back.get(leg_var.get(), ""),
+                                      ang2_var.get()):
+                    return
             if editable and api["replace"](idx, val_var.get()):
                 win.destroy()
         btns = ttkb.Frame(win)
@@ -6091,9 +6120,20 @@ class PcfApp:
                 else:
                     angle_entry.config(state=DISABLED)
                     if cat == "VALVE":
-                        dir_hint_var.set(
-                            tr("方向 {d}｜阀柄：点预览阀门循环四方位，右键看属性")
-                            .format(d=vec_label(e.vec)))
+                        if (mi.skey or "").upper().startswith("VA"):
+                            # 角式阀：出腿=绕进方向轴旋转（共用转角框）
+                            angle_entry.config(state=NORMAL)
+                            if not angle_var.get().strip():
+                                angle_var.set("90")
+                            ex = "  ".join(f"{deg}°={lab}" for deg, lab
+                                           in ortho_examples(e.vec))
+                            dir_hint_var.set(
+                                tr("角式阀 VA：链在阀处转向（几何同弯头）")
+                                + (tr("｜") + ex if ex else ""))
+                        else:
+                            dir_hint_var.set(
+                                tr("方向 {d}｜阀柄：点预览阀门循环四方位，"
+                                   "右键看属性").format(d=vec_label(e.vec)))
                     else:
                         dir_hint_var.set(
                             tr("方向 {d}（顺延放置端点）").format(d=vec_label(e.vec)))
@@ -6153,12 +6193,20 @@ class PcfApp:
                     messagebox.showinfo(tr("管线建模"),
                                         tr("请选择放置端点"), parent=dlg)
                     return
-            # 转角共用输入：按元件类别落到 angle（弯头/弯管）或
-            # branch_angle（三通/支管台），校验一次 -360~360
+            # 转角共用输入：按元件类别落到 angle（弯头/弯管/角式阀）或
+            # branch_angle（三通/支管台/三通式阀），校验一次 -360~360
             angle_in = 90.0
             angle_bad = False
+            valve_leg = ""
+            if mi.category == "VALVE":
+                # 出腿形态按 SKEY 统一判定（定稿 2026-12-27「有出腿的
+                # skey 都统一方法」）：VA=角式（链转向），其余直通；
+                # 三通式在属性框手动切
+                valve_leg = "angle" \
+                    if (mi.skey or "").upper().startswith("VA") else ""
             if mi.category in ("ELBOW", "TEE", "OLET") \
-                    or (mi.category == "PIPE" and bend_var.get().strip()):
+                    or (mi.category == "PIPE" and bend_var.get().strip()) \
+                    or (mi.category == "VALVE" and valve_leg):
                 try:
                     angle_in = float(angle_var.get())
                 except ValueError:
@@ -6175,6 +6223,8 @@ class PcfApp:
             stem = None    # 阀柄方向：放置时不设（None=无柄），预览点阀门循环切换
             length = 0.0
             if mi.category == "ELBOW":
+                angle = angle_in
+            elif mi.category == "VALVE" and valve_leg:
                 angle = angle_in
             elif mi.category in ("TEE", "OLET"):
                 branch_angle = angle_in
@@ -6227,6 +6277,7 @@ class PcfApp:
                                              branch_angle=branch_angle,
                                              parent=e.owner,
                                              on_branch=e.kind == "branch",
+                                             leg=valve_leg,
                                              bend_radius=bend_r
                                              if mi.category == "PIPE" else 0,
                                              flip=flip_now,
@@ -6255,6 +6306,33 @@ class PcfApp:
                 st["items"][i] = _dc_replace(it, stem_dir=sd or None)
                 refresh()
                 return True
+
+        def set_leg(i, leg_text, ang_text):
+            """属性框改阀出腿形态（2026-12-27）：无/角式/三通式+转角；
+            角式落 angle（链转向），三通式落 branch_angle（支管方向）。"""
+            it = st["items"][i]
+            if it.material.category != "VALVE":
+                return False
+            leg = (leg_text or "").strip()
+            if leg not in ("", "angle", "tee"):
+                return False
+            try:
+                v = float(ang_text)
+            except ValueError:
+                v = 90.0
+            if not (-360.0 <= v <= 360.0):
+                messagebox.showwarning(tr("管线建模"),
+                                       tr("转角范围 -360~360"), parent=dlg)
+                return False
+            from dataclasses import replace as _dc_replace
+            kw = {"leg": leg}
+            if leg == "angle":
+                kw["angle"] = v
+            elif leg == "tee":
+                kw["branch_angle"] = v
+            st["items"][i] = _dc_replace(it, **kw)
+            refresh()
+            return True
             try:
                 v = float(value_text)
             except ValueError:
@@ -6514,8 +6592,8 @@ class PcfApp:
         self._builder_api = {
             "placed": lambda: st["placed"],
             "replace": replace_at,
-            "delete": delete_at,
-            "refresh": refresh,
+            "set_leg": set_leg,
+            "delete": delete_at,            "refresh": refresh,
             "dlg": dlg,
             "pick_end": pick_end,
             "chain_items": lambda: st["items"],

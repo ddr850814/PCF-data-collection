@@ -122,8 +122,20 @@ def build_document(chain: ChainModel, reference: str,
             if cat == "ELBOW" and pi.centre is not None:
                 comp.attributes.append(AttrLine(_centre_point_line(pi.centre)))
             if cat == "VALVE":
-                mid = tuple((a + b) / 2 for a, b in zip(pi.p1, pi.p2))
-                comp.attributes.append(AttrLine(_centre_point_line(mid)))
+                leg = pi.item.leg
+                if leg == "angle":
+                    # 角式阀：CENTRE=拐点（双 EP 垂直，链几何已算好）
+                    comp.attributes.append(
+                        AttrLine(_centre_point_line(pi.centre)))
+                else:
+                    mid = tuple((a + b) / 2 for a, b in zip(pi.p1, pi.p2))
+                    comp.attributes.append(AttrLine(_centre_point_line(mid)))
+                    if leg == "tee":
+                        # 三通式阀：直通 + 支管端（支径=bore2 or bore，
+                        # 与 TEE 同构；下游按 VALVE+BRANCH1 表达三通阀）
+                        comp.attributes.append(AttrLine(_branch1_point_line(
+                            pi.branch_point, mi.bore2 or mi.bore,
+                            mi.connection)))
                 # 阀柄方向：用户直接选 PCF 方向名（不换算）。未选（None）
                 # 不出行=渲染不画柄
                 sd = (pi.item.stem_dir or "").strip().upper()
