@@ -518,16 +518,38 @@ def _symbol_face_offsets(proj: "Projector", doc: PcfDocument,
     for comp in real:
         cls = classify(comp.type, comp.skey)
         if cls not in ("VALVE", "FLANGE", "REDUCER", "COUPLING", "FILTER",
-                       "INSTRUMENT", "MISC", "MULTIPORT"):
+                       "INSTRUMENT", "MISC", "MULTIPORT", "GASKET"):
             continue
         if len(comp.end_points) < 2:
             continue
         if reducer_is_eccentric(comp.type, comp.skey):
             continue
         natural = _natural_run_length(comp.skey)
-        if natural is None:
-            continue
         ep0, ep1 = comp.end_points[0], comp.end_points[1]
+        if natural is None:
+            # 手绘直通件（无 SKEY/符号库缺失）：没有符号自然长度可锚，但
+            # NTS 下手绘示意尺寸固定（领结 ±2.2mm，_fitting_symbol_targets
+            # 的 4.5mm 兜底同源）——端点必须同样贴到示意端面，否则符号定死
+            # 小尺寸而两端点留在 fit 铺满的投影上（孤件无 SK 阀实锤两端圈
+            # 相距 295mm）。跨轴件（弯头/三通）腿画到模型端点，不参与。
+            eps = comp.end_points
+            a, b = eps[0].xyz, eps[-1].xyz
+            if len([ax for ax in range(3)
+                    if abs(round(b[ax], 6) - round(a[ax], 6)) > 1e-9]) != 1:
+                continue
+            e0 = proj.page(ep0.xyz, apply_offset=False)
+            e1 = proj.page(ep1.xyz, apply_offset=False)
+            du = _v2_sub(e1, e0)
+            ln = _v2_len(du)
+            if ln <= 1e-9:
+                continue
+            u = (du[0] / ln, du[1] / ln)
+            # 手绘符号画在端点投影中点（对称），两端点各收到中点 ∓ 半长
+            glyph = (_GASKET_GAP_MM if cls == "GASKET" else 4.5) / 2.0
+            mid = _v2_mid(e0, e1)
+            _want(ep0.xyz, _v2_add(mid, _v2_scale(u, -glyph)))
+            _want(ep1.xyz, _v2_add(mid, _v2_scale(u, glyph)))
+            continue
         e0 = proj.page(ep0.xyz, apply_offset=False)
         e1 = proj.page(ep1.xyz, apply_offset=False)
         sp0, sp1 = e0, e1

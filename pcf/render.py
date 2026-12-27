@@ -2341,7 +2341,14 @@ def _render_document(
         # 而 warp 与 fit 互为输入还会几何发散（实测每迭代 ×4.2）。这类
         # 文档没有"段"可压伸——按示意档位把这一段定死，再用原缩放居中
         # （不放大），一次成型。
-        n_spans = max(len({round(p[ax], 6) for p in all_points}) - 1
+        # 跨度数按组件端点口径：CENTRE-POINT/支点等线内中间点不算新增跨度
+        # （孤阀中点曾把跨度数虚增到 2，错过下面的孤件档位分支，退回
+        # warp↔fit 迭代被 fit 铺满放大——符号定死 3.8mm 而两端圈拉到
+        # 295mm）。弯头/三通腿由档位 clamp 与符号通道处理。
+        end_pts = [ep.xyz for comp, _ref in comps for ep in comp.end_points]
+        if not end_pts:
+            end_pts = all_points
+        n_spans = max(len({round(p[ax], 6) for p in end_pts}) - 1
                       for ax in range(3))
         if n_spans < 2:
             rigid = _skew_rigid_spans(projector, skew_segments, tiny_world,
