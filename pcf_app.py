@@ -4568,17 +4568,29 @@ class PcfApp:
         # 压力等级 tab 标签翻页：选完类型后按等级翻页，新增直接落到
         # 当前页的等级（不用再填）
         def rating_pages():
-            """当前类型下的等级翻页序列（全部+已用等级+未分配）。"""
-            cat = cat_filter_var.get()
-            rows = lib.items
-            if cat != ALL_CAT:
-                rows = [m for m in rows if m.category == cat]
-            return [ALL_RATING] + sorted(
-                {m.rating for m in rows if m.rating}) + [UNASSIGNED]
+            """等级翻页序列（全部+声明及已用等级+未分配）。"""
+            return [ALL_RATING] + lib.ratings() + [UNASSIGNED]
 
         rating_nb = ttkb.Notebook(filt)
         rating_nb.pack(side=LEFT, padx=(4, 0))
         nb_busy = {"v": False}
+
+        def add_rating_dialog():
+            name = simpledialog.askstring(
+                tr("新增压力等级"), tr("等级名称（如 CL150 / PN16）"),
+                parent=dlg)
+            if not name:
+                return
+            try:
+                norm = lib.add_rating(name)
+            except ValueError as exc:
+                messagebox.showwarning(tr("新增压力等级"), str(exc),
+                                       parent=dlg)
+                return
+            rating_filter_var.set(norm)   # 建完直接翻到该等级页
+
+        ttkb.Button(filt, text="+", width=3, bootstyle=SECONDARY,
+                    command=add_rating_dialog).pack(side=LEFT, padx=(6, 0))
 
         def on_tab_changed(_e=None):
             # TabChanged 事件由 ttk 异步排队发出：busy 复位后才到。

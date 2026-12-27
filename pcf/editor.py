@@ -638,6 +638,11 @@ class ComponentsLibrary:
                 "INSERT OR IGNORE INTO port_mates(port_a,port_b) VALUES(?,?)",
                 [(min(a, b), max(a, b)) for a, b in DEFAULT_PORT_MATES])
             conn.commit()
+        # 压力等级声明（手动新建的空等级页；与尺寸行已用等级取并集）
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS ratings (
+                name TEXT PRIMARY KEY
+            )""")
         self._migrate_legacy(conn)
         return conn
 
@@ -748,6 +753,27 @@ class ComponentsLibrary:
         with self._connect() as conn:
             conn.execute("DELETE FROM port_mates WHERE port_a=? AND "
                          "port_b=?", (lo, hi))
+
+    # -- 压力等级声明 ---------------------------------------------------------
+
+    def ratings(self) -> list[str]:
+        """等级清单 = ratings 表声明 ∪ 尺寸行已用等级（sorted）。"""
+        with self._connect() as conn:
+            declared = {r[0] for r in conn.execute(
+                "SELECT name FROM ratings").fetchall()}
+        used = {m.rating for m in self.items if m.rating}
+        return sorted(declared | used)
+
+    def add_rating(self, name: str) -> str:
+        """登记等级声明（大写归一、重名幂等），返回归一后的名字。"""
+        name = (name or "").strip().upper()
+        if not name:
+            raise ValueError("等级名称不能为空")
+        with self._connect() as conn:
+            conn.execute("INSERT OR IGNORE INTO ratings(name) VALUES(?)",
+                         (name,))
+            conn.commit()
+        return name
 
     # -- 套与尺寸行 -----------------------------------------------------------
 
