@@ -5133,28 +5133,34 @@ class PcfApp:
             w.title(tr("螺栓表") + f"  [{lib.lib_name}]")
             w.transient(dlg)
             w.grab_set()
-            w.geometry("420x440")
-            cols = ("dia", "code")
+            w.geometry("520x440")
+            cols = ("dia", "code", "nut", "exp")
             tree = ttkb.Treeview(w, columns=cols, show="headings", height=12)
-            for cid, (text, wd) in zip(cols, ((tr("螺栓孔径(mm)"), 170),
-                                              (tr("螺栓料号"), 180))):
+            for cid, (text, wd) in zip(cols, ((tr("孔径(mm)"), 90),
+                                              (tr("螺栓料号"), 150),
+                                              (tr("螺母长度(mm)"), 110),
+                                              (tr("外露长度(mm)"), 110))):
                 tree.heading(cid, text=text)
                 tree.column(cid, width=wd, anchor=CENTER)
             tree.pack(fill=BOTH, expand=True, padx=10, pady=(10, 4))
 
             def refresh_bolts():
                 tree.delete(*tree.get_children())
-                for dia, code in lib.bolts():
-                    tree.insert("", END, values=(f"{dia:g}", code))
+                for dia, code, nut, exp in lib.bolts():
+                    tree.insert("", END, values=(f"{dia:g}", code,
+                                                 f"{nut:g}" if nut else "",
+                                                 f"{exp:g}" if exp else ""))
 
             def add_bolt():
                 try:
-                    lib.add_bolt(bore_value(dia_var.get()), code_var.get())
+                    lib.add_bolt(bore_value(dia_var.get()), code_var.get(),
+                                 bore_value(nut_var.get() or "0"),
+                                 bore_value(exp_var.get() or "0"))
                 except ValueError as exc:
                     messagebox.showwarning(tr("螺栓表"), str(exc), parent=w)
                     return
-                dia_var.set("")
-                code_var.set("")
+                for var in (dia_var, code_var, nut_var, exp_var):
+                    var.set("")
                 refresh_bolts()
 
             def del_bolt():
@@ -5165,12 +5171,19 @@ class PcfApp:
 
             form = ttkb.Frame(w)
             form.pack(fill=X, padx=10)
-            ttkb.Label(form, text=tr("孔径")).pack(side=LEFT)
             dia_var, code_var = tk.StringVar(), tk.StringVar()
-            ttkb.Entry(form, textvariable=dia_var, width=8).pack(
+            nut_var, exp_var = tk.StringVar(), tk.StringVar()
+            ttkb.Label(form, text=tr("孔径")).pack(side=LEFT)
+            ttkb.Entry(form, textvariable=dia_var, width=7).pack(
                 side=LEFT, padx=(4, 2))
             ttkb.Label(form, text=tr("料号")).pack(side=LEFT)
-            ttkb.Entry(form, textvariable=code_var, width=14).pack(
+            ttkb.Entry(form, textvariable=code_var, width=12).pack(
+                side=LEFT, padx=4)
+            ttkb.Label(form, text=tr("螺母长")).pack(side=LEFT)
+            ttkb.Entry(form, textvariable=nut_var, width=6).pack(
+                side=LEFT, padx=4)
+            ttkb.Label(form, text=tr("外露")).pack(side=LEFT)
+            ttkb.Entry(form, textvariable=exp_var, width=6).pack(
                 side=LEFT, padx=4)
             ttkb.Button(form, text=tr("添加"),
                         command=add_bolt).pack(side=LEFT, padx=(8, 2))

@@ -624,13 +624,22 @@ class ComponentsLibrary:
                              [(float(b),) for b in seed])
             conn.commit()
         # 螺栓表：螺栓孔径→螺栓料号映射（法兰 bolt_hole_dia 查此表得
-        # 螺栓规格料号，「添加螺栓」功能的数据源）；同孔径重录即改料号
+        # 螺栓规格料号，「添加螺栓」功能的数据源）；同孔径重录即改料号。
+        # 螺母长度/外露长度为螺栓长度计算参数（长度=2×法兰盘厚+垫片厚
+        # +2×螺母长+外露量）
         conn.execute("""
             CREATE TABLE IF NOT EXISTS bolts (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 hole_dia REAL NOT NULL UNIQUE,
                 item_code TEXT NOT NULL DEFAULT ''
             )""")
+        bolt_cols = {r[1] for r in conn.execute(
+            "PRAGMA table_info(bolts)").fetchall()}
+        for col in ("nut_len", "exposed_len"):
+            if col not in bolt_cols:
+                conn.execute(
+                    f"ALTER TABLE bolts ADD COLUMN {col} "
+                    f"REAL NOT NULL DEFAULT 0")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS sets (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -785,13 +794,16 @@ class ComponentsLibrary:
     # 螺栓孔径→螺栓料号映射（法兰尺寸行的 bolt_hole_dia 查此表得螺栓
     # 规格料号，为「添加螺栓」功能的数据源）
 
-    def bolts(self) -> list[tuple[float, str]]:
+    def bolts(self) -> list[tuple[float, str, float, float]]:
+        """螺栓表行：(孔径, 料号, 螺母长度, 外露长度)，按孔径排序。"""
         with self._connect() as conn:
-            return [(float(r[0]), str(r[1])) for r in conn.execute(
-                "SELECT hole_dia,item_code FROM bolts "
+            return [(float(r[0]), str(r[1]), float(r[2] or 0),
+                     float(r[3] or 0)) for r in conn.execute(
+                "SELECT hole_dia,item_code,nut_len,exposed_len FROM bolts "
                 "ORDER BY hole_dia").fetchall()]
 
-    def add_bolt(self, hole_dia: float, item_code: str) -> None:
+    def add_bolt(self, hole_dia: float, item_code: str,
+                 nut_len: float = 0.0, exposed_len: float = 0.0) -> None:
         """录入/更新螺栓：同孔径重录即改料号。料号必填。"""
         try:
             hole_dia = float(hole_dia)
@@ -802,11 +814,19 @@ class ComponentsLibrary:
         item_code = (item_code or "").strip()
         if not item_code:
             raise ValueError("螺栓料号不能为空")
+        try:
+            nut_len = float(nut_len or 0)
+            exposed_len = float(exposed_len or 0)
+        except (TypeError, ValueError):
+            raise ValueError("螺母长度/外露长度必须是数字")
         with self._connect() as conn:
             conn.execute(
-                "INSERT INTO bolts(hole_dia,item_code) VALUES(?,?) "
-                "ON CONFLICT(hole_dia) DO UPDATE SET item_code=excluded."
-                "item_code", (round(hole_dia, 1), item_code))
+                "INSERT INTO bolts(hole_dia,item_code,nut_len,exposed_len) "
+                "VALUES(?,?,?,?) ON CONFLICT(hole_dia) DO UPDATE SET "
+                "item_code=excluded.item_code,nut_len=excluded.nut_len,"
+                "exposed_len=excluded.exposed_len",
+                (round(hole_dia, 1), item_code, round(nut_len, 1),
+                 round(exposed_len, 1)))
 
     def remove_bolt(self, hole_dia: float) -> None:
         with self._connect() as conn:
