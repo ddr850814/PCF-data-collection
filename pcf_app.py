@@ -4406,7 +4406,7 @@ class PcfApp:
         """元件库管理弹窗：多库切换/新建（单位锁定）/删除；管径表、尺寸
         套（同型号多套）、管径尺寸行；从 PCF 导入实测尺寸（单位不符
         跳过）；口径必须取自管径表"""
-        from pcf.editor import (ComponentsLibrary, SpecsLibrary,
+        from pcf.editor import (CATEGORIES, ComponentsLibrary, SpecsLibrary,
                                 bore_label, bore_value,
                                 component_lib_path, create_component_lib,
                                 list_component_libs, list_spec_libs,
@@ -4551,6 +4551,47 @@ class PcfApp:
 
         body = ttkb.Frame(dlg)
         body.pack(fill=BOTH, expand=True, padx=10, pady=(8, 0))
+        # 过滤行：类型×压力等级分开预览；选中的等级即「当前压力等级」，
+        # 新增尺寸自动预填（不用再选）
+        ALL_CAT = tr("（全部类型）")
+        ALL_RATING = tr("（全部等级）")
+        UNASSIGNED = tr("（未分配）")
+        cat_filter_var = tk.StringVar(value=ALL_CAT)
+        rating_filter_var = tk.StringVar(value=ALL_RATING)
+        filt = ttkb.Frame(dlg)
+        filt.pack(fill=X, padx=10, pady=(8, 0))
+        ttkb.Label(filt, text=tr("类型")).pack(side=LEFT)
+        cat_filter_combo = ttkb.Combobox(
+            filt, textvariable=cat_filter_var, state="readonly", width=18,
+            values=[ALL_CAT] + list(CATEGORIES))
+        cat_filter_combo.pack(side=LEFT, padx=(4, 12))
+        # 压力等级 tab 标签翻页：选完类型后按等级翻页，新增直接落到
+        # 当前页的等级（不用再填）
+        def rating_pages():
+            """当前类型下的等级翻页序列（全部+已用等级+未分配）。"""
+            cat = cat_filter_var.get()
+            rows = lib.items
+            if cat != ALL_CAT:
+                rows = [m for m in rows if m.category == cat]
+            return [ALL_RATING] + sorted(
+                {m.rating for m in rows if m.rating}) + [UNASSIGNED]
+
+        rating_nb = ttkb.Notebook(filt)
+        rating_nb.pack(side=LEFT, padx=(4, 0))
+        nb_busy = {"v": False}
+
+        def on_tab_changed(_e=None):
+            # TabChanged 事件由 ttk 异步排队发出：busy 复位后才到。
+            # 同值短路（set 同值也会触发 trace → refresh → 死循环）
+            if nb_busy["v"]:
+                return
+            txt = rating_nb.tab(rating_nb.select(), "text")
+            if txt != rating_filter_var.get():
+                rating_filter_var.set(txt)
+
+        rating_nb.bind("<<NotebookTabChanged>>", on_tab_changed)
+        cat_filter_var.trace_add("write", lambda *_a: refresh())
+        rating_filter_var.trace_add("write", lambda *_a: refresh())
         cols = ("category", "code", "set", "bore", "bore2", "rating", "thk",
                 "rad", "m", "ecc", "weight")
         tree = ttkb.Treeview(body, columns=cols, show="headings")
@@ -4568,9 +4609,50 @@ class PcfApp:
         vsb.pack(side=RIGHT, fill=Y)
         tree.pack(side=LEFT, fill=BOTH, expand=True)
 
+        def refresh_filters():
+            """等级 tab 序列跟类型联动；当前选中失效回「全部」。
+
+            tab 序列未变则只校正选中页（每次 refresh 全量重建会不断
+            排队 TabChanged 事件，靠 on_tab_changed 同值短路收敛）。"""
+            vals = rating_pages()
+            cur = rating_filter_var.get()
+            if cur not in vals:
+                cur = ALL_RATING
+            if [rating_nb.tab(t, "text") for t in rating_nb.tabs()] == vals:
+                if rating_nb.tab(rating_nb.select(), "text") != cur:
+                    for t in rating_nb.tabs():
+                        if rating_nb.tab(t, "text") == cur:
+                            nb_busy["v"] = True
+                            try:
+                                rating_nb.select(t)
+                            finally:
+                                nb_busy["v"] = False
+                return
+            nb_busy["v"] = True
+            try:
+                for t in rating_nb.tabs():
+                    rating_nb.forget(t)
+                for v in vals:
+                    rating_nb.add(ttkb.Frame(rating_nb), text=v)
+                for t in rating_nb.tabs():
+                    if rating_nb.tab(t, "text") == cur:
+                        rating_nb.select(t)
+            finally:
+                nb_busy["v"] = False
+
         def refresh():
+            refresh_filters()
+            cat = cat_filter_var.get()
+            rt = rating_filter_var.get()
             tree.delete(*tree.get_children())
             for i, mi in enumerate(lib.items):
+                # iid=items 原始索引（过滤后仍与 sel_item 对齐）
+                if cat != ALL_CAT and mi.category != cat:
+                    continue
+                if rt == UNASSIGNED and mi.rating:
+                    continue
+                if rt not in (ALL_RATING, UNASSIGNED) and mi.rating != rt:
+                    continue
                 tree.insert("", END, iid=str(i), values=(
                     mi.category, mi.item_code, mi.set_name,
                     f"{mi.bore:g}" if mi.bore else "",
@@ -4686,6 +4768,13 @@ class PcfApp:
                     size_vars[f] = tk.StringVar(
                         value=(f"{val:g}" if isinstance(val, (int, float))
                                and val else str(val or "")))
+            lock_rating = False
+            if item is None:
+                # 新增尺寸直接落当前等级页（tab 选中的等级，不用再填）
+                cur = rating_filter_var.get()
+                if cur not in ("", ALL_RATING, UNASSIGNED):
+                    size_vars["rating"].set(cur)
+                    lock_rating = True
             grid = ttkb.Frame(w)
             grid.pack(fill=BOTH, expand=True, padx=14, pady=(12, 4))
 
@@ -4733,6 +4822,8 @@ class PcfApp:
                     else:
                         ent = ttkb.Entry(fields_frame,
                                          textvariable=size_vars[f], width=14)
+                        if f == "rating" and lock_rating:
+                            ent.config(state="readonly")
                     ent.grid(row=i, column=1, sticky=EW, pady=2)
                 fields_frame.columnconfigure(1, weight=1)
             cat_var.trace_add("write", rebuild_size_fields)
