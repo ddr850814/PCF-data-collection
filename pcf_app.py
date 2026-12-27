@@ -5756,9 +5756,24 @@ class PcfApp:
             except Exception:
                 pass
             s = spec_var.get()
-            # 自由输入的等级名（不在等级库）：按全元件选料，仅
-            # PIPING-SPEC 写该名——否则选料列表空、放不了件
-            if s == ALL_SPEC or s not in {n for n, _d in specs.specs()}:
+            names = {n for n, _d in specs.specs()}
+            # 选料必须经过等级库（定稿 2026-12-27「从等级库里获取全部
+            # 元件」）：SKEY 存等级引用行、元件库不存——直出元件库的件
+            # 查不到符号（无 SKEY 阀手绘领结）。「全部等级」=聚合所有
+            # 等级展开去重（料号/口径/端面/SKEY 同才并）；自由输入的新
+            # 等级名等级库还没有：仍按元件库选料过渡（仅写 PIPING-SPEC）
+            if s == ALL_SPEC:
+                seen: set = set()
+                out = []
+                for name in names:
+                    for m in specs.members_for_spec(name):
+                        key = (m.category, m.item_code, round(m.bore, 1),
+                               round(m.bore2, 1), m.connection, m.skey)
+                        if key not in seen:
+                            seen.add(key)
+                            out.append(m)
+                return out
+            if s not in names:
                 return list(comps.items)
             return specs.members_for_spec(s)
 
@@ -5803,6 +5818,9 @@ class PcfApp:
             if parts_cache:
                 parts_list.selection_set(0)
                 desc_var.set(parts_cache[0].description[:100])
+            elif spec_var.get() == ALL_SPEC and not specs.specs():
+                desc_var.set(tr("等级库还没有等级：导入 PCF 时选等级库"
+                                "自动按 PIPING-SPEC 建，或「管理...」手动配"))
             else:
                 desc_var.set("")
             refresh_turn()

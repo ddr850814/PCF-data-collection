@@ -23,6 +23,8 @@ import re
 import sqlite3
 from dataclasses import dataclass, field
 
+from .i18n import tr
+
 # 世界轴向（PCF 惯例：x 东、y 北、z 上），单位 mm
 DIRS: dict[str, tuple[int, int, int]] = {
     "+X": (1, 0, 0), "-X": (-1, 0, 0),
@@ -115,7 +117,7 @@ def port_mates_ok(a: str, b: str, port_mates) -> bool:
 ELBOW_RATIO = 1.5
 
 # 虚拟等级：不加入任何等级时按全元件库选料
-ALL_SPEC = "（全部元件）"
+ALL_SPEC = "（全部等级）"
 
 
 def data_dir() -> str:
