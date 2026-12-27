@@ -1064,6 +1064,11 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
             op_skey = _valve_operator_skey(comp.skey)
             sd3 = _FLAT_DIRECTIONS.get(
                 (comp.get("SPINDLE-DIRECTION") or "").strip().upper())
+            if op_skey is None and sd3 is not None and cls == "VALVE":
+                # 无 SKEY 的阀门（建模「全部元件」选料生成，元件库不存
+                # SKEY）但 PCF 明确声明了阀柄方向：按映射表 default 兜底
+                # 画柄——否则建模里点阀门切换方向预览毫无变化
+                op_skey = _valve_operators().get("**")
             if op_skey and sd3 is not None \
                     and proj is not None and ep3:
                 c3 = (comp.centre_points[0].xyz
@@ -1547,8 +1552,12 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
     elif cls == "VALVE":
         if len(eps) >= 2:
             mid = cps[0] if cps else _v2_mid(eps[0], eps[1])
+            # 手绘回退也画阀柄（仅示意模式）：无 SKEY 的阀门/柄符号不在
+            # 库时符号路径画不出柄，建模里点阀门切方向就毫无反馈
             _draw_valve(canvas, proj, eps, mid, comp, bore_in,
-                        widen=flange_widen)
+                        widen=flange_widen,
+                        operator=(op_kw.get("operator")
+                                  if not proj.proportional else None))
             return mid
 
     elif cls == "FLANGE":
@@ -3143,10 +3152,29 @@ def _flanged_ports(comp: Component) -> bool:
 def _draw_valve(canvas: _Canvas, proj: Projector, eps: list[Vec2],
                 mid: Vec2, comp: Component,
                 bore_in: float | None = None,
-                widen: float = 1.0) -> None:
+                widen: float = 1.0,
+                operator: tuple | None = None) -> None:
     """Programmatic bowtie valve + subtype decorations (library fallback)."""
     # 回退：程序化领结 + 子类型装饰（SKEY 符号库命中时不会走到这里，
     # 统一入口见 _draw_component 顶部的 _draw_symbol_2pt）
+    if operator:
+        # 阀柄：operator=(柄skey, 阀杆图面向量, 轮盘平面内管轴投影)。
+        # 符号库不参与（无 SKEY 阀门走不到符号路径），按固定示意尺寸画
+        # 阀杆+手轮横杆——建模里点阀门循环四方位可直接看到转动
+        sp2, spy = operator[1], operator[2]
+        dl = (sp2[0] * sp2[0] + sp2[1] * sp2[1]) ** 0.5
+        if dl > 1e-9:
+            u = (sp2[0] / dl, sp2[1] / dl)
+            vl = (spy[0] * spy[0] + spy[1] * spy[1]) ** 0.5 \
+                if spy else 0.0
+            v = ((spy[0] / vl, spy[1] / vl) if vl > 1e-9
+                 else (-u[1], u[0]))
+            tip = (mid[0] + u[0] * 4.0, mid[1] + u[1] * 4.0)
+            col = _paint_color(proj, SYMBOL_COLOR)
+            canvas.line(mid, tip, width=0.35, color=col)
+            canvas.line((tip[0] - v[0] * 1.8, tip[1] - v[1] * 1.8),
+                        (tip[0] + v[0] * 1.8, tip[1] + v[1] * 1.8),
+                        width=0.35, color=col)
     half_w = _bore_half_w(bore_in) * widen
     for end in eps[:4]:
         axis = _v2_norm(_v2_sub(mid, end))
