@@ -4885,6 +4885,7 @@ class PcfApp:
                 "flat_dir": tr("平直方向(DOWN/UP)"),
                 "weight": tr("重量(kg)"),
                 "bolt_holes": tr("螺栓孔数量(一组)"),
+                "flange_thickness": tr("法兰盘厚度(mm,算螺栓)"),
             }
             w = ttkb.Toplevel(dlg)
             w.title(tr("编辑元件尺寸") if item else tr("新增元件尺寸"))
@@ -4898,7 +4899,7 @@ class PcfApp:
             size_vars: dict[str, tk.StringVar] = {}
             for f in ("bore", "bore2", "rating", "thickness", "bend_radius",
                       "c_len", "m_len", "ecc_drop", "flat_dir", "weight",
-                      "bolt_holes"):
+                      "bolt_holes", "flange_thickness"):
                 val = getattr(base, f, "")
                 if f in ("bore", "bore2") and isinstance(val, (int, float)) \
                         and val:
@@ -4953,10 +4954,10 @@ class PcfApp:
                     cat, ("weight",))
                 if cat.startswith("REDUCER"):
                     fields += ("flat_dir",)
-                # 法兰类追加螺栓孔数量：一组螺栓有几个（「添加螺栓」
-                # 功能的计算依据；其他类别不显示）
+                # 法兰类追加螺栓数据字段：螺栓孔数量+法兰盘厚度（「添加
+                # 螺栓」功能的计算依据；其他类别不显示）
                 if cat in ("FLANGE", "FLANGE-BLIND"):
-                    fields += ("bolt_holes",)
+                    fields += ("bolt_holes", "flange_thickness")
                 bore_values = [bore_label(b, lib.unit) for b in lib.bores()]
                 for i, f in enumerate(fields):
                     ttkb.Label(fields_frame,
@@ -5011,10 +5012,13 @@ class PcfApp:
                     ecc_drop=num("ecc_drop"),
                     flat_dir=size_vars["flat_dir"].get().strip().upper(),
                     weight=num("weight"),
-                    # 螺栓孔数量只随法兰类保存（中途切走类别时清零，
-                    # 避免消失的输入框残留值写进其他类别行）
+                    # 螺栓数据只随法兰类保存（中途切走类别时清零，避免
+                    # 消失的输入框残留值写进其他类别行）
                     bolt_holes=(int(num("bolt_holes") or 0)
                                 if cat in ("FLANGE", "FLANGE-BLIND") else 0),
+                    flange_thickness=(num("flange_thickness")
+                                      if cat in ("FLANGE",
+                                                 "FLANGE-BLIND") else 0.0),
                     set_id=base.set_id,
                 )
                 try:
