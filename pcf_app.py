@@ -4697,12 +4697,14 @@ class PcfApp:
         rating_nb.bind("<<NotebookTabChanged>>", on_tab_changed)
         cat_filter_var.trace_add("write", lambda *_a: refresh())
         rating_filter_var.trace_add("write", lambda *_a: refresh())
-        cols = ("category", "code", "set", "bore", "bore2", "rating", "thk",
+        # 尺寸套列不显示（定稿 2026-12-27：套=等级名、一个元件可对应
+        # 多个等级，元件层面显示等级名无意义；分组由压力等级 tab 承担）
+        cols = ("category", "code", "bore", "bore2", "rating", "thk",
                 "rad", "m", "ecc", "weight")
         tree = ttkb.Treeview(body, columns=cols, show="headings")
         for cid, (text, w, anchor) in zip(cols, (
                 (tr("类别"), 120, W), (tr("料号"), 120, W),
-                (tr("尺寸套"), 90, W), (tr("主径"), 50, E),
+                (tr("主径"), 50, E),
                 (tr("副径"), 50, E), (tr("压力等级"), 70, CENTER),
                 (tr("占距"), 50, E), (tr("弯径"), 50, E),
                 (tr("支距M"), 50, E), (tr("落差"), 46, E),
@@ -4759,7 +4761,7 @@ class PcfApp:
                 if rt not in (ALL_RATING, UNASSIGNED) and mi.rating != rt:
                     continue
                 tree.insert("", END, iid=str(i), values=(
-                    mi.category, mi.item_code, mi.set_name,
+                    mi.category, mi.item_code,
                     f"{mi.bore:g}" if mi.bore else "",
                     f"{mi.bore2:g}" if mi.bore2 else "",
                     mi.rating,
@@ -4859,7 +4861,7 @@ class PcfApp:
             w.resizable(False, False)
             base = item or MaterialItem()
             v = {k: tk.StringVar(value=str(getattr(base, k) or ""))
-                 for k in ("item_code", "set_name")}
+                 for k in ("item_code",)}
             cat_var = tk.StringVar(value=base.category)
             size_vars: dict[str, tk.StringVar] = {}
             for f in ("bore", "bore2", "rating", "thickness", "bend_radius",
@@ -4896,10 +4898,10 @@ class PcfApp:
                 values=list(CATEGORIES)))
             row(1, tr("料号"), ttkb.Entry(grid, textvariable=v["item_code"],
                                           width=46))
-            row(2, tr("尺寸套"), ttkb.Entry(grid, textvariable=v["set_name"],
-                                            width=20))
+            # 尺寸套输入框已删（套=等级名，概念由压力等级承担）：编辑
+            # 保持原套不变，新增落空套
             ttkb.Label(grid, text=tr("SKEY/描述/端面在等级库的引用行配置"),
-                       bootstyle=SECONDARY).grid(row=3, column=0,
+                       bootstyle=SECONDARY).grid(row=2, column=0,
                                                  columnspan=2, sticky=W,
                                                  pady=(6, 0))
             # 尺寸字段区：按类别动态渲染（类别切换即刷新字段集）；
@@ -4960,7 +4962,7 @@ class PcfApp:
                 mi = MaterialItem(
                     category=cat,
                     item_code=v["item_code"].get().strip(),
-                    set_name=v["set_name"].get().strip(),
+                    set_name=base.set_name or "",
                     bore=bore,
                     bore2=num("bore2"),
                     rating=size_vars["rating"].get().strip().upper(),
@@ -5157,7 +5159,7 @@ class PcfApp:
 
     def _spec_manager_dialog(self, parent, comps, specs, on_change):
         """等级管理弹窗：等级库（可建多个）+ 等级（名+描述）+ 引用行
-        （元件库尺寸套×口径范围×端口类型，引用行带所属元件库）；操作后
+        （元件×口径范围×端口类型，引用行带所属元件库）；操作后
         经 on_change 通知建模弹窗刷新选料"""
         from pcf.editor import (CATEGORIES, ComponentsLibrary,
                                 component_lib_path, create_spec_lib,
@@ -5288,14 +5290,14 @@ class PcfApp:
                 except Exception:
                     pass
 
-        # 引用行表：库/类别/料号/尺寸套/范围/端面/SKEY/描述
-        cols = ("lib", "category", "code", "set", "range", "conn",
+        # 引用行表：库/类别/料号/范围/端面/SKEY/描述（套名=等级名，不设列）
+        cols = ("lib", "category", "code", "range", "conn",
                 "skey", "desc")
         ref_tree = ttkb.Treeview(w, columns=cols, show="headings", height=10)
         for cid, (text, wd, anchor) in zip(cols, (
                 (tr("元件库"), 80, W), (tr("类别"), 95, W),
                 (tr("料号"), 105, W),
-                (tr("尺寸套"), 85, W), (tr("口径范围"), 105, CENTER),
+                (tr("口径范围"), 105, CENTER),
                 (tr("端面"), 52, CENTER), ("SKEY", 66, W),
                 (tr("零件描述"), 180, W))):
             ref_tree.heading(cid, text=text)
@@ -5309,7 +5311,6 @@ class PcfApp:
             for i, ref in enumerate(refs_cache):
                 ref_tree.insert("", END, iid=str(i), values=(
                     ref.lib, ref.category, ref.item_code,
-                    ref.set_name or "（默认套）",
                     ref.range_label, ref.connection, ref.skey,
                     ref.description))
 
@@ -5431,10 +5432,14 @@ class PcfApp:
                             if m.category == cat
                             and (m.rating or "") == want}
                     matches = [s for s in matches if s.set_id in keep]
-                set_combo.config(values=[s.display for s in matches])
-                if matches and set_var.get() not in [
-                        s.display for s in matches]:
-                    set_var.set(matches[0].display)
+                # display 已不含套名，同料号多套显示会重复——按显示去重
+                disp_seen: list = []
+                for s in matches:
+                    if s.display not in disp_seen:
+                        disp_seen.append(s.display)
+                set_combo.config(values=disp_seen)
+                if matches and set_var.get() not in disp_seen:
+                    set_var.set(disp_seen[0])
 
             lib_combo = ttkb.Combobox(f, textvariable=ref_lib_var,
                                       state="readonly", width=18,
@@ -5445,7 +5450,7 @@ class PcfApp:
                 values=list(CATEGORIES)))
             row(2, tr("压力等级"), ttkb.Combobox(
                 f, textvariable=rating_var, state="readonly", width=16))
-            row(3, tr("元件尺寸套"), ttkb.Combobox(
+            row(3, tr("元件"), ttkb.Combobox(
                 f, textvariable=set_var, state="readonly", width=46))
             row(4, tr("口径范围下限 DN"), ttkb.Entry(f, textvariable=min_var,
                                                      width=10))
@@ -5475,7 +5480,7 @@ class PcfApp:
                 target = target_set()
                 if target is None:
                     messagebox.showwarning(tr("等级管理"),
-                                           tr("请选择元件尺寸套"), parent=ww)
+                                           tr("请选择元件"), parent=ww)
                     return
                 try:
                     lo = float(min_var.get() or 0)
@@ -5495,7 +5500,7 @@ class PcfApp:
                                        desc_var2.get().strip(),
                                        lib=ref_lib_var.get()):
                     messagebox.showwarning(tr("等级管理"),
-                                           tr("该尺寸套已在本等级中"),
+                                           tr("该元件已在本等级中"),
                                            parent=ww)
                     return
                 notify()
@@ -5812,9 +5817,9 @@ class PcfApp:
                 and (b2 is None or abs(m.bore2 - b2) < 0.05)]
             parts_list.delete(0, END)
             for mi in parts_cache:
-                parts_list.insert(END, f"[{mi.category}] {mi.item_code}"
-                                       + (f"（{mi.set_name}）"
-                                          if mi.set_name else ""))
+                # 套名不显示（定稿 2026-12-27：分组概念已由压力等级 tab
+                # 承担，套=等级名，显示纯冗余）
+                parts_list.insert(END, f"[{mi.category}] {mi.item_code}")
             if parts_cache:
                 parts_list.selection_set(0)
                 desc_var.set(parts_cache[0].description[:100])

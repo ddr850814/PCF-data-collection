@@ -368,12 +368,13 @@ class MaterialItem:
 
     @property
     def display(self) -> str:
+        # 套名不出现在显示里：套=等级名（导入定稿），分组概念由压力
+        # 等级承担
         code = self.item_code or "（无料号）"
         bore = f"DN{self.bore:g}"
         if self.bore2:
             bore += f"×DN{self.bore2:g}"
-        tail = f"（{self.set_name}）" if self.set_name else ""
-        return f"[{self.category}] {bore}{tail}  {code}"
+        return f"[{self.category}] {bore}  {code}"
 
     def to_size_row(self) -> tuple:
         return (self.bore, self.bore2, self.thickness, self.bend_radius,
@@ -424,9 +425,9 @@ class ComponentSet:
 
     @property
     def display(self) -> str:
+        # 套名不显示（=等级名，一个元件可对应多个等级，元件层面无意义）
         code = self.item_code or "（无料号）"
-        tail = f"（{self.set_name}）" if self.set_name else ""
-        return f"[{self.category}] {code}{tail}"
+        return f"[{self.category}] {code}"
 
 
 @dataclass
