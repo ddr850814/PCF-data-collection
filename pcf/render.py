@@ -2321,7 +2321,14 @@ def _render_document(
         skew_segments = _skew_segments(
             centrelines, all_points, geometry.model_tolerance(doc),
             coord_to_inch_factor(doc.units_coords))
-        for _ in range(_NTS_ITERATIONS):
+        # 单跨度内容（孤立一个阀门/一根直管）没有"段"可压伸：warp 把唯一
+        # 跨度压到档位上限、fit 又把它整体放大铺满图框，两者互为输入形成
+        # 几何发散（实测每迭代 ×4.2，四次后数百倍，图面被拉爆）。只有一个
+        # 跨度时跳过 warp，按普通 fit 出图即可。
+        n_spans = max(len({round(p[ax], 6) for p in all_points}) - 1
+                      for ax in range(3))
+        prev_scale = None
+        for _ in range(_NTS_ITERATIONS if n_spans >= 2 else 0):
             rigid = _skew_rigid_spans(projector, skew_segments, tiny_world,
                                       options.nts_min_mm, options.nts_max_mm)
             projector.warp = _build_nts_warp(
@@ -2329,6 +2336,13 @@ def _render_document(
                 options.nts_min_mm, options.nts_max_mm, tiny_world, keep,
                 rigid, sym_targets)
             projector.fit(all_points, draw_region)
+            if prev_scale is not None and projector.scale > prev_scale * 4.0:
+                # 兜底：仍有发散迹象（大于一倍档位跨度的孤立段）就彻底放弃
+                # warp，宁可图示比例失真也不让图面被放大成灾
+                projector.warp = None
+                projector.fit(all_points, draw_region)
+                break
+            prev_scale = projector.scale
 
     # Flat 45-degree runs project vertical like a riser; tilt them off vertical so the
     # sheet reads (checked through the projector as configured, warp included). 链式
