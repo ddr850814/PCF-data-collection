@@ -38,7 +38,9 @@ GAP_COUPLING_MAX_INCHES = 0.26
 PROXIMITY_INCHES = 0.05
 
 _WELDABLE_CLASSES = {"PIPE", "ELBOW", "TEE", "REDUCER", "CAP", "OLET", "VALVE", "FILTER"}
-_NON_WELD_CONNECTIONS = {"FL", "SC", "CP"}
+# WA=对夹端（一组螺栓贯穿夹持，永不可焊）：不进黑名单会让 WA-WA 背靠背
+# 的双对夹阀在近距探测里误出 FFW 候选（两端都是可焊类别且 <0.05"）
+_NON_WELD_CONNECTIONS = {"FL", "SC", "CP", "WA"}
 
 
 @dataclass

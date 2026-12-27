@@ -5146,7 +5146,7 @@ class PcfApp:
 
             form = ttkb.Frame(w)
             form.pack(fill=X, padx=10)
-            known = ["FL", "BW", "SW", "THD", "PE", "RF"]
+            known = ["FL", "BW", "SW", "THD", "PE", "RF", "WA"]
             va_var, vb_var = tk.StringVar(), tk.StringVar()
             ttkb.Label(form, text=tr("端口")).pack(side=LEFT)
             ttkb.Combobox(form, textvariable=va_var, width=8,

@@ -37,11 +37,11 @@ def joint_from_skey(skey: str | None) -> str | None:
 
 
 def connection_from_skey(skey: str | None) -> str | None:
-    """End-connection code (BW/SW/SC/FL/PL/CP/PF) implied by a SKEY."""
+    """End-connection code (BW/SW/SC/FL/PL/CP/PF/WA) implied by a SKEY."""
     if not skey or len(skey) < 2:
         return None
     suffix = skey[-2:].upper()
-    if suffix in ("BW", "SW", "SC", "FL", "PL", "CP", "PF"):
+    if suffix in ("BW", "SW", "SC", "FL", "PL", "CP", "PF", "WA"):
         return suffix
     if suffix == "WN":
         return "BW"
