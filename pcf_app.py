@@ -5509,9 +5509,17 @@ class PcfApp:
         clib_var = tk.StringVar(value=comps.lib_name)
         slib_var = tk.StringVar(value=specs.lib_name)
 
-        # --- 布局分区：库 / 管线 / 起点·方向 / 选料 / 放置 / 链表 ---
-        libf = ttkb.Frame(dlg)
-        libf.pack(fill=X, padx=8, pady=(8, 2))
+        # --- 布局分区：Notebook 两页——建图面板（选料/放置/操作，常改）
+        # + 建图设置（库/管线/起点方向，一条管线设一次） ---
+        nb = ttkb.Notebook(dlg)
+        nb.pack(fill=BOTH, expand=True, padx=8, pady=(8, 0))
+        page_panel = ttkb.Frame(nb)
+        page_setup = ttkb.Frame(nb)
+        nb.add(page_panel, text=tr("建图面板"))
+        nb.add(page_setup, text=tr("建图设置"))
+
+        libf = ttkb.Frame(page_setup)
+        libf.pack(fill=X, padx=4, pady=(8, 2))
         ttkb.Label(libf, text=tr("元件库")).pack(side=LEFT)
         clib_combo = ttkb.Combobox(libf, textvariable=clib_var,
                                    state="readonly", width=12)
@@ -5555,8 +5563,8 @@ class PcfApp:
         clib_var.trace_add("write", on_clib_change)
         slib_var.trace_add("write", on_slib_change)
 
-        infof = ttkb.Labelframe(dlg, text=tr("管线"), padding=6)
-        infof.pack(fill=X, padx=8, pady=(8, 2))
+        infof = ttkb.Labelframe(page_setup, text=tr("管线"), padding=6)
+        infof.pack(fill=X, padx=4, pady=(8, 2))
         ttkb.Label(infof, text=tr("管线号")).grid(row=0, column=0, sticky=W)
         ttkb.Entry(infof, textvariable=ref_var, width=20).grid(
             row=0, column=1, sticky=EW, padx=(4, 0))
@@ -5576,8 +5584,9 @@ class PcfApp:
         infof.columnconfigure(1, weight=1)
         infof.columnconfigure(3, weight=1)
 
-        startf = ttkb.Labelframe(dlg, text=tr("起点与首段方向"), padding=6)
-        startf.pack(fill=X, padx=8, pady=2)
+        startf = ttkb.Labelframe(page_setup, text=tr("起点与首段方向"),
+                                 padding=6)
+        startf.pack(fill=X, padx=4, pady=2)
         for j, (lbl, var, w) in enumerate((("N", sn_var, 9), ("E", se_var, 9),
                                            ("EL", sz_var, 9))):
             ttkb.Label(startf, text=lbl).grid(row=0, column=j * 2,
@@ -5598,15 +5607,11 @@ class PcfApp:
                    bootstyle=SECONDARY).grid(row=1, column=6, padx=(8, 0),
                                              sticky=W)
 
-        body = ttkb.Frame(dlg)
-        body.pack(fill=BOTH, expand=True, padx=8, pady=4)
-        left = ttkb.Frame(body)
-        left.pack(fill=BOTH, expand=True)
-
         # --- 选料：等级 → 管径 → 零件（纵向单列，面板窄） ---
-        matf = ttkb.Labelframe(dlg, text=tr("选料（等级 → 管径 → 零件）"),
+        matf = ttkb.Labelframe(page_panel,
+                               text=tr("选料（等级 → 管径 → 零件）"),
                                padding=6)
-        matf.pack(fill=X, padx=8, pady=2)
+        matf.pack(fill=X, padx=4, pady=(8, 2))
         bore_var = tk.StringVar()
         ttkb.Label(matf, text=tr("管径")).grid(row=0, column=0, sticky=W)
         bore_combo = ttkb.Combobox(matf, textvariable=bore_var,
@@ -5703,8 +5708,8 @@ class PcfApp:
             refresh_bores()
 
         # --- 放置：端点 + 方向/长度 ---
-        placef = ttkb.Labelframe(dlg, text=tr("放置"), padding=6)
-        placef.pack(fill=X, padx=8, pady=2)
+        placef = ttkb.Labelframe(page_panel, text=tr("放置"), padding=6)
+        placef.pack(fill=X, padx=4, pady=2)
         # 放置目标不用下拉：在预览里点零件端点的橙色 ○ 标记选
         # 「继续画管」切换；这里只读显示当前目标
         end_var = tk.StringVar()
@@ -6234,8 +6239,8 @@ class PcfApp:
                 st["caps"].clear()
                 refresh()
 
-        ops = ttkb.Frame(dlg)
-        ops.pack(fill=X, padx=8, pady=(6, 0))
+        ops = ttkb.Frame(page_panel)
+        ops.pack(fill=X, padx=4, pady=(6, 0))
         ttkb.Button(ops, text=tr("放置所选零件"), command=place_part,
                     bootstyle=SUCCESS).pack(side=LEFT, padx=2)
         ttkb.Button(ops, text=tr("删除链尾"), command=drop_tail,
@@ -6246,8 +6251,9 @@ class PcfApp:
                    bootstyle=SECONDARY).pack(side=LEFT, padx=6)
 
         hint_var = tk.StringVar()
-        hint_lbl = ttkb.Label(dlg, textvariable=hint_var, wraplength=500)
-        hint_lbl.pack(fill=X, padx=8, pady=(6, 0))
+        hint_lbl = ttkb.Label(page_panel, textvariable=hint_var,
+                              wraplength=440)
+        hint_lbl.pack(fill=X, padx=4, pady=(6, 0))
         ttkb.Button(dlg, text=tr("生成 PCF..."), command=lambda: generate(),
                     bootstyle=PRIMARY).pack(fill=X, padx=8, pady=(6, 8))
 
