@@ -4884,6 +4884,7 @@ class PcfApp:
                 "ecc_drop": tr("偏心落差(mm)"),
                 "flat_dir": tr("平直方向(DOWN/UP)"),
                 "weight": tr("重量(kg)"),
+                "bolt_holes": tr("螺栓孔数量(一组)"),
             }
             w = ttkb.Toplevel(dlg)
             w.title(tr("编辑元件尺寸") if item else tr("新增元件尺寸"))
@@ -4896,7 +4897,8 @@ class PcfApp:
             cat_var = tk.StringVar(value=base.category)
             size_vars: dict[str, tk.StringVar] = {}
             for f in ("bore", "bore2", "rating", "thickness", "bend_radius",
-                      "c_len", "m_len", "ecc_drop", "flat_dir", "weight"):
+                      "c_len", "m_len", "ecc_drop", "flat_dir", "weight",
+                      "bolt_holes"):
                 val = getattr(base, f, "")
                 if f in ("bore", "bore2") and isinstance(val, (int, float)) \
                         and val:
@@ -4951,6 +4953,10 @@ class PcfApp:
                     cat, ("weight",))
                 if cat.startswith("REDUCER"):
                     fields += ("flat_dir",)
+                # 法兰类追加螺栓孔数量：一组螺栓有几个（「添加螺栓」
+                # 功能的计算依据；其他类别不显示）
+                if cat in ("FLANGE", "FLANGE-BLIND"):
+                    fields += ("bolt_holes",)
                 bore_values = [bore_label(b, lib.unit) for b in lib.bores()]
                 for i, f in enumerate(fields):
                     ttkb.Label(fields_frame,
@@ -5005,6 +5011,10 @@ class PcfApp:
                     ecc_drop=num("ecc_drop"),
                     flat_dir=size_vars["flat_dir"].get().strip().upper(),
                     weight=num("weight"),
+                    # 螺栓孔数量只随法兰类保存（中途切走类别时清零，
+                    # 避免消失的输入框残留值写进其他类别行）
+                    bolt_holes=(int(num("bolt_holes") or 0)
+                                if cat in ("FLANGE", "FLANGE-BLIND") else 0),
                     set_id=base.set_id,
                 )
                 try:
@@ -5344,14 +5354,15 @@ class PcfApp:
                     pass
 
         # 引用行表：库/类别/料号/范围/端面/SKEY/描述（套名=等级名，不设列）
-        cols = ("lib", "category", "code", "range", "conn",
+        cols = ("lib", "category", "code", "range", "conn", "bolt",
                 "skey", "desc")
         ref_tree = ttkb.Treeview(w, columns=cols, show="headings", height=10)
         for cid, (text, wd, anchor) in zip(cols, (
                 (tr("元件库"), 80, W), (tr("类别"), 95, W),
                 (tr("料号"), 105, W),
                 (tr("口径范围"), 105, CENTER),
-                (tr("端面"), 52, CENTER), ("SKEY", 66, W),
+                (tr("端面"), 52, CENTER),
+                (tr("参照等级"), 70, CENTER), ("SKEY", 66, W),
                 (tr("零件描述"), 180, W))):
             ref_tree.heading(cid, text=text)
             ref_tree.column(cid, width=wd, anchor=anchor, stretch=False)
@@ -5364,8 +5375,8 @@ class PcfApp:
             for i, ref in enumerate(refs_cache):
                 ref_tree.insert("", END, iid=str(i), values=(
                     ref.lib, ref.category, ref.item_code,
-                    ref.range_label, ref.connection, ref.skey,
-                    ref.description))
+                    ref.range_label, ref.connection, ref.bolt_ref,
+                    ref.skey, ref.description))
 
         def save_desc(*_a):
             name = spec_var.get()
@@ -5451,6 +5462,9 @@ class PcfApp:
                 value=ref.connection if ref else "")
             skey_var = tk.StringVar(value=ref.skey if ref else "")
             desc_var2 = tk.StringVar(value=ref.description if ref else "")
+            # 参照法兰等级：端面 FL/WA 的引用按某压力等级法兰的螺栓孔
+            # 数量计算（「添加螺栓」功能的计算依据；空=不指定）
+            bolt_ref_var = tk.StringVar(value=ref.bolt_ref if ref else "")
             f = ttkb.Frame(ww)
             f.pack(fill=BOTH, expand=True, padx=14, pady=(12, 4))
 
@@ -5515,9 +5529,24 @@ class PcfApp:
                 f, textvariable=skey_var, width=16))
             row(8, tr("零件描述"), ttkb.Entry(
                 f, textvariable=desc_var2, width=46))
+            row(9, tr("参照法兰等级（FL/WA 端面）"), ttkb.Combobox(
+                f, textvariable=bolt_ref_var, width=16))
             f.columnconfigure(1, weight=1)
             rating_combo = f.grid_slaves(row=2, column=1)[0]
             set_combo = f.grid_slaves(row=3, column=1)[0]
+            bolt_combo = f.grid_slaves(row=9, column=1)[0]
+
+            def refresh_bolt_ref(*_a):
+                """参照法兰等级下拉：值=目标库压力等级全集（声明∪已用，
+                法兰行等级必在其中）；端面 FL/WA 才启用，否则禁用置空。"""
+                bolt_combo.config(values=[""] + ref_target().ratings())
+                if conn_var.get().strip().upper() in ("FL", "WA"):
+                    bolt_combo.state(["!disabled"])
+                else:
+                    bolt_combo.state(["disabled"])
+                    bolt_ref_var.set("")
+            conn_var.trace_add("write", refresh_bolt_ref)
+            ref_lib_var.trace_add("write", refresh_bolt_ref)
             cat_var.trace_add("write", refresh_ratings)
             rating_var.trace_add("write", refresh_sets)
             if ref:
@@ -5528,6 +5557,7 @@ class PcfApp:
                 refresh_ratings()
             else:
                 refresh_sets()
+            refresh_bolt_ref()
 
             def on_ok():
                 target = target_set()
@@ -5546,12 +5576,15 @@ class PcfApp:
                     specs.update_ref(ref.ref_id, lo, hi,
                                      conn_var.get().strip().upper(),
                                      skey_var.get().strip(),
-                                     desc_var2.get().strip())
+                                     desc_var2.get().strip(),
+                                     bolt_ref_var.get().strip().upper())
                 elif not specs.add_ref(spec_var.get(), target.set_id, lo, hi,
                                        conn_var.get().strip().upper(),
                                        skey_var.get().strip(),
                                        desc_var2.get().strip(),
-                                       lib=ref_lib_var.get()):
+                                       lib=ref_lib_var.get(),
+                                       bolt_ref=bolt_ref_var.get()
+                                       .strip().upper()):
                     messagebox.showwarning(tr("等级管理"),
                                            tr("该元件已在本等级中"),
                                            parent=ww)

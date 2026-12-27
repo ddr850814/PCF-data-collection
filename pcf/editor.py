@@ -368,6 +368,11 @@ class MaterialItem:
     rating: str = ""             # 压力等级（CL150/PN16/3000#…；导入后人工
                                  # 分配，新建必填；同口径不同压力等级并存）
     weight: float = 0.0
+    bolt_holes: int = 0          # 法兰螺栓孔数量：一组螺栓有几个（仅法兰
+                                 # 类尺寸行维护；WA 对夹阀按参照法兰计算）
+    bolt_ref_rating: str = ""    # 参照法兰压力等级：端面 FL/WA 的元件按某
+                                 # 压力等级法兰的螺栓孔数量计算（等级引用
+                                 # 行配；为「添加螺栓」功能做数据准备）
     set_id: int = 0              # 元件库 sets.id（入库定位）
 
     @property
@@ -403,6 +408,8 @@ class SpecRef:
     connection: str = ""         # 端口类型（BW/FL/SW…）
     skey: str = ""               # 等级级 SKEY（空=DEFAULT_SKEYS 类别兜底）
     description: str = ""        # 等级级零件描述（空=无）
+    bolt_ref: str = ""           # 参照法兰压力等级：端面 FL/WA 的引用按某
+                                 # 压力等级法兰算螺栓孔数（空=按自身）
 
     @property
     def range_label(self) -> str:
@@ -630,19 +637,24 @@ class ComponentsLibrary:
                 m_len REAL NOT NULL DEFAULT 0,
                 ecc_drop REAL NOT NULL DEFAULT 0,
                 rating TEXT NOT NULL DEFAULT '',
-                weight REAL NOT NULL DEFAULT 0
+                weight REAL NOT NULL DEFAULT 0,
+                bolt_holes INTEGER NOT NULL DEFAULT 0,
+                bolt_ref_rating TEXT NOT NULL DEFAULT ''
             )""")
-        # 旧 sizes 表缺 rating 列：补齐（压力等级显式字段，同口径不同
-        # 压力等级并存为不同行，不覆盖）
+        # 旧 sizes 表缺 rating/bolt_holes/bolt_ref_rating 列：补齐（压力
+        # 等级显式字段，同口径不同压力等级并存为不同行，不覆盖；螺栓
+        # 孔数量+参照法兰等级为「添加螺栓」功能的数据准备）
         size_cols = {r[1] for r in conn.execute(
             "PRAGMA table_info(sizes)").fetchall()}
-        if "rating" not in size_cols:
-            try:
-                conn.execute("ALTER TABLE sizes ADD COLUMN rating "
-                             "TEXT NOT NULL DEFAULT ''")
-                conn.commit()
-            except sqlite3.OperationalError:
-                pass
+        for col, ddl in (("rating", "TEXT NOT NULL DEFAULT ''"),
+                         ("bolt_holes", "INTEGER NOT NULL DEFAULT 0"),
+                         ("bolt_ref_rating", "TEXT NOT NULL DEFAULT ''")):
+            if col not in size_cols:
+                try:
+                    conn.execute(f"ALTER TABLE sizes ADD COLUMN {col} {ddl}")
+                    conn.commit()
+                except sqlite3.OperationalError:
+                    pass
         conn.execute("""
             CREATE TABLE IF NOT EXISTS port_mates (
                 port_a TEXT NOT NULL,
@@ -805,10 +817,13 @@ class ComponentsLibrary:
                 bore=float(r[4]), bore2=float(r[5]), thickness=float(r[6]),
                 bend_radius=float(r[7]), c_len=float(r[8]),
                 m_len=float(r[9]), ecc_drop=float(r[10]),
-                rating=r[11], weight=float(r[12])) for r in conn.execute(
+                rating=r[11], weight=float(r[12]),
+                bolt_holes=int(r[13] or 0), bolt_ref_rating=r[14] or "")
+                for r in conn.execute(
                 "SELECT s.set_id,t.category,t.item_code,t.set_name,"
                 "s.bore,s.bore2,s.thickness,s.bend_radius,s.c_len,s.m_len,"
-                "s.ecc_drop,s.rating,s.weight FROM sizes s "
+                "s.ecc_drop,s.rating,s.weight,s.bolt_holes,"
+                "s.bolt_ref_rating FROM sizes s "
                 "JOIN sets t ON t.id=s.set_id "
                 "ORDER BY t.category,t.item_code,t.set_name,s.bore,s.bore2,"
                 "s.rating"
@@ -844,17 +859,21 @@ class ComponentsLibrary:
             if existing:
                 conn.execute(
                     "UPDATE sizes SET thickness=?,bend_radius=?,c_len=?,"
-                    "m_len=?,ecc_drop=?,weight=? WHERE id=?",
+                    "m_len=?,ecc_drop=?,weight=?,bolt_holes=?,"
+                    "bolt_ref_rating=? WHERE id=?",
                     (item.thickness, item.bend_radius, item.c_len,
-                     item.m_len, item.ecc_drop, item.weight, existing[0]))
+                     item.m_len, item.ecc_drop, item.weight,
+                     int(item.bolt_holes or 0), item.bolt_ref_rating or "",
+                     existing[0]))
             else:
                 conn.execute(
                     "INSERT INTO sizes(set_id,bore,bore2,thickness,"
-                    "bend_radius,c_len,m_len,ecc_drop,rating,weight) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    "bend_radius,c_len,m_len,ecc_drop,rating,weight,"
+                    "bolt_holes,bolt_ref_rating) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                     (tid, item.bore, item.bore2, item.thickness,
                      item.bend_radius, item.c_len, item.m_len,
-                     item.ecc_drop, item.rating or "", item.weight))
+                     item.ecc_drop, item.rating or "", item.weight,
+                     int(item.bolt_holes or 0), item.bolt_ref_rating or ""))
         item.set_id = tid      # 写回（新建套时调用方立即可引用）
         self.load()
 
@@ -1091,12 +1110,13 @@ class SpecsLibrary:
                 connection TEXT NOT NULL DEFAULT '',
                 skey TEXT NOT NULL DEFAULT '',
                 description TEXT NOT NULL DEFAULT '',
-                lib TEXT NOT NULL DEFAULT ''
+                lib TEXT NOT NULL DEFAULT '',
+                bolt_ref TEXT NOT NULL DEFAULT ''
             )""")
-        # 旧引用行缺 skey/description/lib 列：补齐
+        # 旧引用行缺 skey/description/lib/bolt_ref 列：补齐
         ref_cols = {r[1] for r in conn.execute(
             "PRAGMA table_info(spec_refs)").fetchall()}
-        for col in ("skey", "description", "lib"):
+        for col in ("skey", "description", "lib", "bolt_ref"):
             if col not in ref_cols:
                 try:
                     conn.execute(
@@ -1180,7 +1200,7 @@ class SpecsLibrary:
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT r.id,r.set_id,r.bore_min,r.bore_max,r.connection,"
-                "r.skey,r.description,r.lib FROM spec_refs r "
+                "r.skey,r.description,r.lib,r.bolt_ref FROM spec_refs r "
                 "JOIN specs s ON s.id=r.spec_id "
                 "WHERE s.name=? ORDER BY r.id", (name,)).fetchall()
         refs = []
@@ -1196,13 +1216,14 @@ class SpecsLibrary:
                 set_name=meta.set_name if meta else "",
                 lib=libname,
                 bore_min=float(r[2]), bore_max=float(r[3]),
-                connection=r[4], skey=r[5], description=r[6]))
+                connection=r[4], skey=r[5], description=r[6],
+                bolt_ref=r[8] or ""))
         return refs
 
     def add_ref(self, name: str, set_id: int, bore_min: float = 0.0,
                 bore_max: float = 0.0, connection: str = "",
                 skey: str = "", description: str = "",
-                lib: str = "") -> bool:
+                lib: str = "", bolt_ref: str = "") -> bool:
         with self._connect() as conn:
             sid = conn.execute("SELECT id FROM specs WHERE name=?",
                                (name,)).fetchone()
@@ -1215,21 +1236,22 @@ class SpecsLibrary:
                 return False
             conn.execute(
                 "INSERT INTO spec_refs(spec_id,set_id,bore_min,bore_max,"
-                "connection,skey,description,lib) VALUES(?,?,?,?,?,?,?,?)",
+                "connection,skey,description,lib,bolt_ref) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
                 (sid[0], set_id, bore_min, bore_max, connection,
                  skey.strip(), description.strip(),
-                 (lib or "").strip()))
+                 (lib or "").strip(), (bolt_ref or "").strip()))
         return True
 
     def update_ref(self, ref_id: int, bore_min: float, bore_max: float,
                    connection: str, skey: str = "",
-                   description: str = "") -> None:
+                   description: str = "", bolt_ref: str = "") -> None:
         with self._connect() as conn:
             conn.execute(
                 "UPDATE spec_refs SET bore_min=?,bore_max=?,connection=?,"
-                "skey=?,description=? WHERE id=?",
+                "skey=?,description=?,bolt_ref=? WHERE id=?",
                 (bore_min, bore_max, connection, skey.strip(),
-                 description.strip(), ref_id))
+                 description.strip(), (bolt_ref or "").strip(), ref_id))
 
     def remove_ref(self, ref_id: int) -> None:
         with self._connect() as conn:
@@ -1264,7 +1286,9 @@ class SpecsLibrary:
                     c_len=src.c_len, m_len=src.m_len,
                     ecc_drop=src.ecc_drop, flat_dir=src.flat_dir,
                     rating=src.rating,
-                    weight=src.weight, set_id=src.set_id)
+                    weight=src.weight, set_id=src.set_id,
+                    bolt_holes=src.bolt_holes,
+                    bolt_ref_rating=ref.bolt_ref)
                 key = (mi.category, mi.item_code, mi.set_name, mi.bore,
                        mi.bore2, mi.rating)
                 if key not in seen:
