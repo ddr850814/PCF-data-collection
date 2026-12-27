@@ -4952,7 +4952,7 @@ class PcfApp:
                 # 压力等级恒显示（PCF 无专门字段，导入留空人工分配）
                 fields = ("bore", "rating") + CATEGORY_FIELDS.get(
                     cat, ("weight",))
-                if cat.startswith("REDUCER"):
+                if cat.startswith("REDUCER") and "flat_dir" not in fields:
                     fields += ("flat_dir",)
                 # 法兰类追加螺栓数据字段：螺栓孔数量+法兰盘厚度（「添加
                 # 螺栓」功能的计算依据；其他类别不显示）
