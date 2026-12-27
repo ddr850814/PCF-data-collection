@@ -518,38 +518,16 @@ def _symbol_face_offsets(proj: "Projector", doc: PcfDocument,
     for comp in real:
         cls = classify(comp.type, comp.skey)
         if cls not in ("VALVE", "FLANGE", "REDUCER", "COUPLING", "FILTER",
-                       "INSTRUMENT", "MISC", "MULTIPORT", "GASKET"):
+                       "INSTRUMENT", "MISC", "MULTIPORT"):
             continue
         if len(comp.end_points) < 2:
             continue
         if reducer_is_eccentric(comp.type, comp.skey):
             continue
         natural = _natural_run_length(comp.skey)
-        ep0, ep1 = comp.end_points[0], comp.end_points[1]
         if natural is None:
-            # 手绘直通件（无 SKEY/符号库缺失）：没有符号自然长度可锚，但
-            # NTS 下手绘示意尺寸固定（领结 ±2.2mm，_fitting_symbol_targets
-            # 的 4.5mm 兜底同源）——端点必须同样贴到示意端面，否则符号定死
-            # 小尺寸而两端点留在 fit 铺满的投影上（孤件无 SK 阀实锤两端圈
-            # 相距 295mm）。跨轴件（弯头/三通）腿画到模型端点，不参与。
-            eps = comp.end_points
-            a, b = eps[0].xyz, eps[-1].xyz
-            if len([ax for ax in range(3)
-                    if abs(round(b[ax], 6) - round(a[ax], 6)) > 1e-9]) != 1:
-                continue
-            e0 = proj.page(ep0.xyz, apply_offset=False)
-            e1 = proj.page(ep1.xyz, apply_offset=False)
-            du = _v2_sub(e1, e0)
-            ln = _v2_len(du)
-            if ln <= 1e-9:
-                continue
-            u = (du[0] / ln, du[1] / ln)
-            # 手绘符号画在端点投影中点（对称），两端点各收到中点 ∓ 半长
-            glyph = (_GASKET_GAP_MM if cls == "GASKET" else 4.5) / 2.0
-            mid = _v2_mid(e0, e1)
-            _want(ep0.xyz, _v2_add(mid, _v2_scale(u, -glyph)))
-            _want(ep1.xyz, _v2_add(mid, _v2_scale(u, glyph)))
             continue
+        ep0, ep1 = comp.end_points[0], comp.end_points[1]
         e0 = proj.page(ep0.xyz, apply_offset=False)
         e1 = proj.page(ep1.xyz, apply_offset=False)
         sp0, sp1 = e0, e1
@@ -656,10 +634,6 @@ def _fitting_symbol_targets(comps: list[tuple[Component, str]],
             continue
         found = find_symbol_full(comp.skey or "")
         if not found:
-            # 符号库查不到（建模「全部元件」选料的无 SKEY 阀门等）：没有
-            # 自然长度可锚，按示意高度定一个——否则该区间落到档位上限
-            # 70mm，孤件图上两端点被拉得离符号很远
-            out[ax].append((lo, hi, height_mm))
             continue
         sym = found[0]
         xs = [c for seg in sym for c in (seg[0], seg[2])]
@@ -1090,11 +1064,6 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
             op_skey = _valve_operator_skey(comp.skey)
             sd3 = _FLAT_DIRECTIONS.get(
                 (comp.get("SPINDLE-DIRECTION") or "").strip().upper())
-            if op_skey is None and sd3 is not None and cls == "VALVE":
-                # 无 SKEY 的阀门（建模「全部元件」选料生成，元件库不存
-                # SKEY）但 PCF 明确声明了阀柄方向：按映射表 default 兜底
-                # 画柄——否则建模里点阀门切换方向预览毫无变化
-                op_skey = _valve_operators().get("**")
             if op_skey and sd3 is not None \
                     and proj is not None and ep3:
                 c3 = (comp.centre_points[0].xyz
@@ -1578,12 +1547,8 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
     elif cls == "VALVE":
         if len(eps) >= 2:
             mid = cps[0] if cps else _v2_mid(eps[0], eps[1])
-            # 手绘回退也画阀柄（仅示意模式）：无 SKEY 的阀门/柄符号不在
-            # 库时符号路径画不出柄，建模里点阀门切方向就毫无反馈
             _draw_valve(canvas, proj, eps, mid, comp, bore_in,
-                        widen=flange_widen,
-                        operator=(op_kw.get("operator")
-                                  if not proj.proportional else None))
+                        widen=flange_widen)
             return mid
 
     elif cls == "FLANGE":
@@ -3178,44 +3143,12 @@ def _flanged_ports(comp: Component) -> bool:
 def _draw_valve(canvas: _Canvas, proj: Projector, eps: list[Vec2],
                 mid: Vec2, comp: Component,
                 bore_in: float | None = None,
-                widen: float = 1.0,
-                operator: tuple | None = None) -> None:
+                widen: float = 1.0) -> None:
     """Programmatic bowtie valve + subtype decorations (library fallback)."""
     # 回退：程序化领结 + 子类型装饰（SKEY 符号库命中时不会走到这里，
     # 统一入口见 _draw_component 顶部的 _draw_symbol_2pt）
-    if operator:
-        # 阀柄：operator=(柄skey, 阀杆图面向量, 轮盘平面内管轴投影)。
-        # 符号库不参与（无 SKEY 阀门走不到符号路径），按固定示意尺寸画
-        # 阀杆+手轮横杆——建模里点阀门循环四方位可直接看到转动
-        sp2, spy = operator[1], operator[2]
-        dl = (sp2[0] * sp2[0] + sp2[1] * sp2[1]) ** 0.5
-        if dl > 1e-9:
-            u = (sp2[0] / dl, sp2[1] / dl)
-            vl = (spy[0] * spy[0] + spy[1] * spy[1]) ** 0.5 \
-                if spy else 0.0
-            v = ((spy[0] / vl, spy[1] / vl) if vl > 1e-9
-                 else (-u[1], u[0]))
-            tip = (mid[0] + u[0] * 4.0, mid[1] + u[1] * 4.0)
-            col = _paint_color(proj, SYMBOL_COLOR)
-            canvas.line(mid, tip, width=0.35, color=col)
-            canvas.line((tip[0] - v[0] * 1.8, tip[1] - v[1] * 1.8),
-                        (tip[0] + v[0] * 1.8, tip[1] + v[1] * 1.8),
-                        width=0.35, color=col)
     half_w = _bore_half_w(bore_in) * widen
-    # 示意（NTS）模式按符号固定长度画：布局 fit 会把单体/短链放大铺满图框，
-    # 直接用页面端点（可能相距几百 mm）会把领结拉成细长菱形（只放一个
-    # 阀门时最明显）；符号库路径本来就是固定尺寸，这里与之一致
-    drawn_eps = list(eps[:4])
-    if proj is not None and not getattr(proj, "proportional", False) \
-            and len(drawn_eps) >= 2:
-        du = _v2_sub(drawn_eps[1], drawn_eps[0])
-        dl = (du[0] * du[0] + du[1] * du[1]) ** 0.5
-        if dl > 1e-9:
-            u = (du[0] / dl, du[1] / dl)
-            half_len = 2.2
-            drawn_eps = [(mid[0] - u[0] * half_len, mid[1] - u[1] * half_len),
-                         (mid[0] + u[0] * half_len, mid[1] + u[1] * half_len)]
-    for end in drawn_eps:
+    for end in eps[:4]:
         axis = _v2_norm(_v2_sub(mid, end))
         # 底边沿轴测平面横轴（与法兰面杠/变径端面同族），不用页面垂直
         # ——页面垂直不在任何轴测平面上，按比例长阀读起来像贴上去的贴纸
