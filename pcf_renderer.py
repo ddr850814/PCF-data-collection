@@ -374,7 +374,8 @@ def render_preview_scene(pcf_path, north_axis=None, quadrant=None, paper=None,
                          bom_col_ratios=None, cut_col_ratios=None,
                          layout=None, show_bom=None, show_cut_table=None,
                          full_furniture=False,
-                         weld_number_overrides=None, open_marks=None):
+                         weld_number_overrides=None, open_marks=None,
+                         bolt_marks=False):
     """实时预览（全矢量）：渲染单条管线的纯图面，返回 (SceneModel, RenderResult)。
 
     走矢量场景后端——不经临时 PDF/PyMuPDF 栅格化，GUI 主线程直接回
@@ -383,6 +384,7 @@ def render_preview_scene(pcf_path, north_axis=None, quadrant=None, paper=None,
     显隐开关；full_furniture=True 时 preview=False——连同图框/BOM 面板/
     标题栏一起画进场景（图幅设置预览编辑模式用），普通预览保持纯图面。
     标题栏活动字段（layout.title_fields）按显隐/自填值/拖位逐字段画。
+    bolt_marks=True：建模预览画螺栓组字母 B 标记（出图路径不传不画）。
     """
     from pcf import RenderOptions, load, render_scene
 
@@ -423,6 +425,8 @@ def render_preview_scene(pcf_path, north_axis=None, quadrant=None, paper=None,
     options.weld_number_overrides = weld_number_overrides or None
     # 建模预览开放端口标记：GUI 点选弹动作菜单（继续画管/挂装饰）
     options.open_marks = open_marks or None
+    # 建模预览螺栓组标记（字母 B）：出图路径不传不画
+    options.bolt_marks = bool(bolt_marks)
 
     docs, cont_map = render_set(pcf_path, encoding=encoding)
     stem = Path(pcf_path).stem

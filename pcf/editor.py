@@ -383,6 +383,10 @@ class MaterialItem:
     bolt_ref_rating: str = ""    # 参照法兰压力等级：端面 FL/WA 的元件按某
                                  # 压力等级法兰的螺栓孔数量计算（等级引用
                                  # 行配；为「添加螺栓」功能做数据准备）
+    root_conn: str = ""          # 法兰根部端面（接管端连接码 BW/SW；存元
+                                 # 件库尺寸行——等级引用行端面留空，密封面
+                                 # FL 语义固定在类别里；导入时从 SKEY 尾码
+                                 # 提取，同料号不同根端面拆套）
     set_id: int = 0              # 元件库 sets.id（入库定位）
 
     @property
@@ -436,6 +440,71 @@ class SpecRef:
 
 
 @dataclass
+class SpecBoltRef:
+    """等级的螺栓表引用行：元件库某张螺栓表 + 口径范围。
+
+    螺栓不参与端口匹配（无端面/SKEY 概念）：管径落在范围内的法兰，
+    其螺栓规格由命中的螺栓表给出，长度按该表的圆整值向上圆整。"""
+
+    ref_id: int = 0
+    table_name: str = ""         # 螺栓表名（元件库 bolt_tables）
+    lib: str = ""                # 所属元件库名（跨库引用按名解析）
+    bore_min: float = 0.0        # 0=不限下限
+    bore_max: float = 0.0        # 0=不限上限
+
+    @property
+    def range_label(self) -> str:
+        lo = f"DN{self.bore_min:g}" if self.bore_min else "—"
+        hi = f"DN{self.bore_max:g}" if self.bore_max else "—"
+        return f"{lo}~{hi}"
+
+    def covers(self, bore: float) -> bool:
+        if self.bore_min and bore < self.bore_min - 0.05:
+            return False
+        if self.bore_max and bore > self.bore_max + 0.05:
+            return False
+        return True
+
+
+def round_up_len(value: float, step: float) -> float:
+    """螺栓长度向上圆整到 step 的倍数（工程惯例：宁长勿短；step<=0
+    不圆整原样返回）。浮点先收敛再除，避免 84.000000004/5 误入上档。"""
+    if step <= 0:
+        return value
+    return math.ceil(round(value / step, 9)) * step
+
+
+_BOLT_LEN_TAIL = re.compile(
+    r"\s*[-—]\s*\d+(?:\.\d+)?\s*mm\s*Length\s*$", re.I)
+
+
+def strip_bolt_len_tail(desc: str) -> str:
+    """截掉螺栓描述尾部的长度声明（"… -  120 mm Length"）：长度随对接
+    几何现算，描述库存主干，写出时再按当下长度拼回（对齐语料形态）。"""
+    return _BOLT_LEN_TAIL.sub("", (desc or "").strip()).strip()
+
+
+def bolt_len_description(desc: str, length: float) -> str:
+    """拼语料形态的螺栓描述："… -  120 mm Length"（主干非空才拼）。"""
+    desc = (desc or "").strip()
+    return f"{desc} -  {length:g} mm Length" if desc else ""
+
+
+# 法兰根端面提取（SKEY 尾码→连接码，2026-12-28 定稿「根部端面入元件库」）：
+# FLSW 承插焊→SW、FLSO 套焊→SW（也是焊）、FLWN/FLBW 对焊→BW；FLBL 盲板
+# 无根部（尾码 BL 不映射→空）。非法兰 SKEY 或无尾码 → 空。
+_FLANGE_ROOT_CONN = {"SW": "SW", "SO": "SW", "BW": "BW", "WN": "BW"}
+
+
+def flange_root_conn(skey: str) -> str:
+    """法兰 SKEY → 根部端面码（BW/SW；非焊接法兰/盲板/无尾码 → 空）。"""
+    sk = (skey or "").strip().upper()
+    if not sk.startswith("FL") or len(sk) < 4:
+        return ""
+    return _FLANGE_ROOT_CONN.get(sk[-2:], "")
+
+
+@dataclass
 class ComponentSet:
     """元件库型号档案（纯身份：料号+套名，尺寸全在管径行）。"""
 
@@ -470,9 +539,6 @@ class ChainItem:
     host_pos: float = 0.0       # 挂点距宿主段起点 mm
     bend_radius: float = 0.0    # PIPE 弯管：>0=弯制（BEND），R mm 现场
                                 # 定；angle 即弯角
-    flip: bool = False          # 参考端=零件终点：占位/链方向不变，变径
-                                # 类大小端调换（小端贴放置点）+偏心落差
-                                # 侧反转；对称件（弯头/直管/阀法）无差异
     stem_dir: str | None = None  # VALVE：阀柄方向名（SPINDLE-DIRECTION
                                  # 原文 UP/DOWN/NORTH/SOUTH/EAST/WEST）；
                                  # None=不写行（渲染不画柄）
@@ -482,6 +548,20 @@ class ChainItem:
                                 # 转向，angle=出腿方位角，几何同弯头、占
                                 # 距=臂长）；"tee"=三通式（直通+支管，支
                                 # 方向=branch_angle，写出 BRANCH1-POINT）
+    ref_leg: int = 1            # 参考端=哪条腿贴放置点（2026-12-28 定稿
+                                 # 「有腿零件腿1/腿2/腿3 三选」）：1=起端/
+                                 # 腿1（默认）、2=末端/腿2（TEE/三通式阀
+                                 # 主管轴反转，链沿腿1 反向延续）、3=腿3
+                                 # （支管口贴点，主管垂直延伸，链沿腿2 延
+                                 # 续、腿1 复用支端字段开放）。非多腿零件
+                                 # 只有 1/2 两态
+
+    @property
+    def flip(self) -> bool:
+        """参考端=腿2/零件终点：占位/链方向不变，变径类大小端调换（小
+        端贴放置点）+偏心落差侧反转；对称件（弯头/直管/阀法）无差异。
+        旧字段名保留为 ref_leg==2 的派生属性（只读），既有读点零改。"""
+        return self.ref_leg == 2
 
 
 @dataclass
@@ -623,23 +703,69 @@ class ComponentsLibrary:
                              "VALUES(?)",
                              [(float(b),) for b in seed])
             conn.commit()
-        # 螺栓表：螺栓孔径→螺栓料号映射（法兰 bolt_hole_dia 查此表得
-        # 螺栓规格料号，「添加螺栓」功能的数据源）；同孔径重录即改料号。
+        # 螺栓表：多张命名螺栓表（等级库按管径范围引用，每张表一个
+        # 圆整值），行=螺栓孔径→螺栓料号（法兰 bolt_hole_dia 查此表得
+        # 螺栓规格料号，「添加螺栓」功能的数据源）；同表内孔径唯一。
         # 螺母长度/外露长度为螺栓长度计算参数（长度=2×法兰盘厚+垫片厚
-        # +2×螺母长+外露量）
+        # +2×螺母长+外露量，按所在表的圆整值向上圆整）
         conn.execute("""
-            CREATE TABLE IF NOT EXISTS bolts (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                hole_dia REAL NOT NULL UNIQUE,
-                item_code TEXT NOT NULL DEFAULT ''
+            CREATE TABLE IF NOT EXISTS bolt_tables (
+                name TEXT PRIMARY KEY,
+                rounding REAL NOT NULL DEFAULT 5
             )""")
         bolt_cols = {r[1] for r in conn.execute(
             "PRAGMA table_info(bolts)").fetchall()}
-        for col in ("nut_len", "exposed_len"):
+        if bolt_cols and "set_name" not in bolt_cols:
+            # 旧单表结构（孔径全局唯一）：重建为按表分组，旧行归入空表
+            # 名（bolts 无外键引用，RENAME 重建安全；同孔径重复行只在
+            # INSERT OR REPLACE 下保留一条）
+            conn.execute("ALTER TABLE bolts RENAME TO bolts_old")
+            conn.execute("""
+                CREATE TABLE bolts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    set_name TEXT NOT NULL DEFAULT '',
+                    hole_dia REAL NOT NULL,
+                    item_code TEXT NOT NULL DEFAULT '',
+                    description TEXT NOT NULL DEFAULT '',
+                    nut_len REAL NOT NULL DEFAULT 0,
+                    exposed_len REAL NOT NULL DEFAULT 0,
+                    UNIQUE(set_name, hole_dia)
+                )""")
+            # 旧表缺 nut_len/exposed_len/description 列时（更早结构）按
+            # 空/0 迁
+            old_cols = {r[1] for r in conn.execute(
+                "PRAGMA table_info(bolts_old)").fetchall()}
+            nut = "COALESCE(nut_len,0)" if "nut_len" in old_cols else "0"
+            exp = ("COALESCE(exposed_len,0)"
+                   if "exposed_len" in old_cols else "0")
+            desc = ("COALESCE(description,'')"
+                    if "description" in old_cols else "''")
+            conn.execute(f"""
+                INSERT OR REPLACE INTO bolts
+                (set_name,hole_dia,item_code,description,nut_len,exposed_len)
+                SELECT '',hole_dia,item_code,{desc},{nut},{exp}
+                FROM bolts_old""")
+            conn.execute("DROP TABLE bolts_old")
+        elif not bolt_cols:
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS bolts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    set_name TEXT NOT NULL DEFAULT '',
+                    hole_dia REAL NOT NULL,
+                    item_code TEXT NOT NULL DEFAULT '',
+                    description TEXT NOT NULL DEFAULT '',
+                    nut_len REAL NOT NULL DEFAULT 0,
+                    exposed_len REAL NOT NULL DEFAULT 0,
+                    UNIQUE(set_name, hole_dia)
+                )""")
+        bolt_cols = {r[1] for r in conn.execute(
+            "PRAGMA table_info(bolts)").fetchall()}
+        for col, ddl in (("nut_len", "REAL NOT NULL DEFAULT 0"),
+                         ("exposed_len", "REAL NOT NULL DEFAULT 0"),
+                         ("description", "TEXT NOT NULL DEFAULT ''")):
             if col not in bolt_cols:
                 conn.execute(
-                    f"ALTER TABLE bolts ADD COLUMN {col} "
-                    f"REAL NOT NULL DEFAULT 0")
+                    f"ALTER TABLE bolts ADD COLUMN {col} {ddl}")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS sets (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -681,7 +807,8 @@ class ComponentsLibrary:
                          ("flange_thickness",
                           "REAL NOT NULL DEFAULT 0"),
                          ("bolt_hole_dia", "REAL NOT NULL DEFAULT 0"),
-                         ("bolt_ref_rating", "TEXT NOT NULL DEFAULT ''")):
+                         ("bolt_ref_rating", "TEXT NOT NULL DEFAULT ''"),
+                         ("root_conn", "TEXT NOT NULL DEFAULT ''")):
             if col not in size_cols:
                 try:
                     conn.execute(f"ALTER TABLE sizes ADD COLUMN {col} {ddl}")
@@ -791,20 +918,75 @@ class ComponentsLibrary:
                     f"DN{v:g} 不在管径表中：请先在管径表添加该口径")
 
     # -- 螺栓表 ---------------------------------------------------------------
-    # 螺栓孔径→螺栓料号映射（法兰尺寸行的 bolt_hole_dia 查此表得螺栓
-    # 规格料号，为「添加螺栓」功能的数据源）
+    # 螺栓表（按表名分组）：法兰尺寸行的 bolt_hole_dia 查所属表得螺栓
+    # 规格料号，为「添加螺栓」功能的数据源；等级库按管径范围引用表。
 
-    def bolts(self) -> list[tuple[float, str, float, float]]:
-        """螺栓表行：(孔径, 料号, 螺母长度, 外露长度)，按孔径排序。"""
+    def bolt_tables(self) -> list[tuple[str, float]]:
+        """全部螺栓表：(表名, 圆整值)，按表名排序。"""
         with self._connect() as conn:
-            return [(float(r[0]), str(r[1]), float(r[2] or 0),
-                     float(r[3] or 0)) for r in conn.execute(
-                "SELECT hole_dia,item_code,nut_len,exposed_len FROM bolts "
-                "ORDER BY hole_dia").fetchall()]
+            return [(str(r[0]), float(r[1])) for r in conn.execute(
+                "SELECT name,rounding FROM bolt_tables "
+                "ORDER BY name").fetchall()]
+
+    def add_bolt_table(self, name: str, rounding: float = 5.0) -> bool:
+        """新建螺栓表（重名返回 False）。圆整值=长度向上圆整的步进。"""
+        name = (name or "").strip()
+        if not name:
+            raise ValueError("螺栓表名不能为空")
+        try:
+            rounding = float(rounding)
+        except (TypeError, ValueError):
+            raise ValueError("圆整值必须是数字")
+        if rounding < 0 or not math.isfinite(rounding):
+            raise ValueError("圆整值必须不小于 0")
+        with self._connect() as conn:
+            try:
+                conn.execute(
+                    "INSERT INTO bolt_tables(name,rounding) VALUES(?,?)",
+                    (name, round(float(rounding), 2)))
+            except sqlite3.IntegrityError:
+                return False
+        return True
+
+    def remove_bolt_table(self, name: str) -> None:
+        """删除螺栓表：表下仍有行时拒绝（防误删整表料号）。"""
+        with self._connect() as conn:
+            used = conn.execute(
+                "SELECT 1 FROM bolts WHERE set_name=? LIMIT 1",
+                (name,)).fetchone()
+            if used:
+                raise ValueError("螺栓表下仍有螺栓行，请先清空")
+            conn.execute("DELETE FROM bolt_tables WHERE name=?", (name,))
+
+    def update_bolt_table(self, name: str, rounding: float) -> None:
+        """修改螺栓表圆整值（只影响此后计算的长度，不改已录行）。"""
+        try:
+            rounding = float(rounding)
+        except (TypeError, ValueError):
+            raise ValueError("圆整值必须是数字")
+        if rounding < 0 or not math.isfinite(rounding):
+            raise ValueError("圆整值必须不小于 0")
+        with self._connect() as conn:
+            conn.execute("UPDATE bolt_tables SET rounding=? WHERE name=?",
+                         (round(float(rounding), 2), name))
+
+    def bolts(self, table: str = "") -> list[tuple[float, str, str,
+                                                  float, float]]:
+        """螺栓行：(孔径, 料号, 描述, 螺母长度, 外露长度)，按孔径排序；
+        table 空串=未分组的旧行。描述存主干（导入时已截掉长度尾巴）。"""
+        with self._connect() as conn:
+            return [(float(r[0]), str(r[1]), str(r[2] or ""),
+                     float(r[3] or 0), float(r[4] or 0)) for r in
+                    conn.execute(
+                "SELECT hole_dia,item_code,description,nut_len,exposed_len "
+                "FROM bolts WHERE set_name=? ORDER BY hole_dia",
+                (table,)).fetchall()]
 
     def add_bolt(self, hole_dia: float, item_code: str,
-                 nut_len: float = 0.0, exposed_len: float = 0.0) -> None:
-        """录入/更新螺栓：同孔径重录即改料号。料号必填。"""
+                 nut_len: float = 0.0, exposed_len: float = 0.0,
+                 table: str = "", description: str = "") -> None:
+        """录入/更新螺栓：同表内同孔径重录即改料号。料号必填。
+        表不存在时自动建（圆整值取默认 5）。描述存主干（不带长度尾巴）。"""
         try:
             hole_dia = float(hole_dia)
         except (TypeError, ValueError):
@@ -820,18 +1002,28 @@ class ComponentsLibrary:
         except (TypeError, ValueError):
             raise ValueError("螺母长度/外露长度必须是数字")
         with self._connect() as conn:
+            if table and not conn.execute(
+                    "SELECT 1 FROM bolt_tables WHERE name=?",
+                    (table,)).fetchone():
+                conn.execute(
+                    "INSERT INTO bolt_tables(name,rounding) VALUES(?,5)",
+                    (table,))
             conn.execute(
-                "INSERT INTO bolts(hole_dia,item_code,nut_len,exposed_len) "
-                "VALUES(?,?,?,?) ON CONFLICT(hole_dia) DO UPDATE SET "
-                "item_code=excluded.item_code,nut_len=excluded.nut_len,"
-                "exposed_len=excluded.exposed_len",
-                (round(hole_dia, 1), item_code, round(nut_len, 1),
+                "INSERT INTO bolts(set_name,hole_dia,item_code,description,"
+                "nut_len,exposed_len) VALUES(?,?,?,?,?,?) "
+                "ON CONFLICT(set_name,hole_dia) DO UPDATE SET "
+                "item_code=excluded.item_code,"
+                "description=excluded.description,"
+                "nut_len=excluded.nut_len,exposed_len=excluded.exposed_len",
+                (table, round(hole_dia, 1), item_code,
+                 strip_bolt_len_tail(description), round(nut_len, 1),
                  round(exposed_len, 1)))
 
-    def remove_bolt(self, hole_dia: float) -> None:
+    def remove_bolt(self, hole_dia: float, table: str = "") -> None:
         with self._connect() as conn:
-            conn.execute("DELETE FROM bolts WHERE ABS(hole_dia-?)<0.05",
-                         (round(float(hole_dia), 1),))
+            conn.execute(
+                "DELETE FROM bolts WHERE set_name=? AND ABS(hole_dia-?)<0.05",
+                (table, round(float(hole_dia), 1)))
 
     # -- 端口对接表 -----------------------------------------------------------
 
@@ -897,12 +1089,14 @@ class ComponentsLibrary:
                 bolt_holes=int(r[13] or 0),
                 flange_thickness=float(r[14] or 0),
                 bolt_hole_dia=float(r[15] or 0),
-                bolt_ref_rating=r[16] or "")
+                bolt_ref_rating=r[16] or "",
+                root_conn=r[17] or "")
                 for r in conn.execute(
                 "SELECT s.set_id,t.category,t.item_code,t.set_name,"
                 "s.bore,s.bore2,s.thickness,s.bend_radius,s.c_len,s.m_len,"
                 "s.ecc_drop,s.rating,s.weight,s.bolt_holes,"
-                "s.flange_thickness,s.bolt_hole_dia,s.bolt_ref_rating "
+                "s.flange_thickness,s.bolt_hole_dia,s.bolt_ref_rating,"
+                "s.root_conn "
                 "FROM sizes s JOIN sets t ON t.id=s.set_id "
                 "ORDER BY t.category,t.item_code,t.set_name,s.bore,s.bore2,"
                 "s.rating"
@@ -939,7 +1133,8 @@ class ComponentsLibrary:
                 conn.execute(
                     "UPDATE sizes SET thickness=?,bend_radius=?,c_len=?,"
                     "m_len=?,ecc_drop=?,weight=?,bolt_holes=?,"
-                    "flange_thickness=?,bolt_hole_dia=?,bolt_ref_rating=? "
+                    "flange_thickness=?,bolt_hole_dia=?,bolt_ref_rating=?,"
+                    "root_conn=? "
                     "WHERE id=?",
                     (item.thickness, item.bend_radius, item.c_len,
                      item.m_len, item.ecc_drop, item.weight,
@@ -947,20 +1142,23 @@ class ComponentsLibrary:
                      float(item.flange_thickness or 0),
                      float(item.bolt_hole_dia or 0),
                      item.bolt_ref_rating or "",
+                     (item.root_conn or "").strip().upper(),
                      existing[0]))
             else:
                 conn.execute(
                     "INSERT INTO sizes(set_id,bore,bore2,thickness,"
                     "bend_radius,c_len,m_len,ecc_drop,rating,weight,"
                     "bolt_holes,flange_thickness,bolt_hole_dia,"
-                    "bolt_ref_rating) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "bolt_ref_rating,root_conn) VALUES(?,?,?,?,?,?,?,?,?,?,"
+                    "?,?,?,?,?)",
                     (tid, item.bore, item.bore2, item.thickness,
                      item.bend_radius, item.c_len, item.m_len,
                      item.ecc_drop, item.rating or "", item.weight,
                      int(item.bolt_holes or 0),
                      float(item.flange_thickness or 0),
                      float(item.bolt_hole_dia or 0),
-                     item.bolt_ref_rating or ""))
+                     item.bolt_ref_rating or "",
+                     (item.root_conn or "").strip().upper()))
         item.set_id = tid      # 写回（新建套时调用方立即可引用）
         self.load()
 
@@ -1065,24 +1263,37 @@ class ComponentsLibrary:
                 if cat == "REDUCER-ECCENTRIC" and len(eps) >= 2:
                     ecc = round(abs(eps[1].z - eps[0].z))
                 spec = (c.get("PIPING-SPEC") or "").strip()
-                key = (cat, code, spec, round(bore, 1), round(bore2, 1))
+                # 法兰根端面（2026-12-28 定稿「根部端面入元件库」）：从
+                # SKEY 尾码提取；同料号不同根端面拆套（套名后缀 /SW、
+                # /BW），一个套内根端面恒定
+                root = (flange_root_conn(c.get("SKEY") or "")
+                        if cat in ("FLANGE", "FLANGE-BLIND") else "")
+                set_name = spec if spec else ""
+                if root:
+                    set_name = f"{set_name}/{root}" if set_name else root
+                key = (cat, code, spec, round(bore, 1), round(bore2, 1),
+                       root)
                 if key not in out:
                     out[key] = MaterialItem(
                         category=cat, item_code=code,
-                        set_name=spec if spec else "",
+                        set_name=set_name,
                         bore=bore, bore2=bore2,
                         connection=(eps[0].connection_type if eps else
                                     (branches[0].connection_type
                                      if branches else "")) or "",
                         piping_spec=spec,
                         skey=c.get("SKEY") or "",
-                        description=c.get("ITEM-DESCRIPTION") or "",
+                        # 描述兜底 TAG（2026-12-28 定稿「仪表改用 tag
+                        # 辨识」）：语料仪表不带 ITEM-DESCRIPTION、只有
+                        # TAG（$=ISOGEN 显示换行，落库转 "-"）
+                        description=c.get("ITEM-DESCRIPTION")
+                        or (c.get("TAG") or "").replace("$", "-") or "",
                         thickness=thk,
                         bend_radius=(c_len if cat == "ELBOW" else 0.0),
                         c_len=(c_len if cat == "TEE" else 0.0),
                         m_len=m_len, ecc_drop=ecc,
                         flat_dir=(c.get("FLAT-DIRECTION") or ""),
-                        weight=weight)
+                        weight=weight, root_conn=root)
         return list(out.values())
 
     def import_document(self, doc, specs: "SpecsLibrary | None" = None,
@@ -1093,7 +1304,8 @@ class ComponentsLibrary:
         「添加螺栓」功能的数据源随导入自动积累）。返回条数；等级操作
         结果经 log(str) 回报。"""
         # 螺栓表同步收集：PCF 的 BOLT 记录自带螺栓直径与料号，同孔径
-        # 重录即改料号（异文件冲突以后到为准）；脏数据跳过不中断导入
+        # 重录即改料号（异文件冲突以后到为准）；脏数据跳过不中断导入。
+        # 描述存主干（长度尾巴截掉——长度随对接几何现算）
         for c in doc.all_components():
             if c.type != "BOLT":
                 continue
@@ -1102,7 +1314,8 @@ class ComponentsLibrary:
             if not dia_t or not code:
                 continue
             try:
-                self.add_bolt(float(dia_t), code)
+                self.add_bolt(float(dia_t), code,
+                              description=c.get("BOLT-ITEM-DESCRIPTION") or "")
             except (ValueError, TypeError):
                 continue
         items = self.from_document(doc)
@@ -1226,6 +1439,19 @@ class SpecsLibrary:
                         "TEXT NOT NULL DEFAULT ''")
                 except sqlite3.OperationalError:
                     pass
+        # 螺栓表引用行：等级按管径范围圈定可用螺栓表（无端面/SKEY——
+        # 螺栓不参与端口匹配），lib 跨库按名解析，同 spec 同库同表唯一
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS spec_bolts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                spec_id INTEGER NOT NULL REFERENCES specs(id)
+                    ON DELETE CASCADE,
+                table_name TEXT NOT NULL,
+                lib TEXT NOT NULL DEFAULT '',
+                bore_min REAL NOT NULL DEFAULT 0,
+                bore_max REAL NOT NULL DEFAULT 0,
+                UNIQUE(spec_id, table_name, lib)
+            )""")
         self._migrate_legacy(conn)
         return conn
 
@@ -1332,9 +1558,21 @@ class SpecsLibrary:
             if not sid:
                 return False
             dup = conn.execute(
-                "SELECT 1 FROM spec_refs WHERE spec_id=? AND set_id=? "
-                "AND lib=?", (sid[0], set_id, (lib or "").strip())).fetchone()
+                "SELECT id,connection,skey,description FROM spec_refs "
+                "WHERE spec_id=? AND set_id=? AND lib=?",
+                (sid[0], set_id, (lib or "").strip())).fetchone()
             if dup:
+                # 重导入自愈（2026-12-28）：引用行已在时仅补空字段——手
+                # 工维护过的值不被导入覆盖，旧行缺描述/SKEY（如仪表 TAG
+                # 兜底前导入的）重导入即自动补齐
+                rid, rconn, rskey, rdesc = dup
+                merged = (rconn or connection.strip(),
+                          rskey or skey.strip(),
+                          rdesc or description.strip())
+                if merged != (rconn, rskey, rdesc):
+                    conn.execute(
+                        "UPDATE spec_refs SET connection=?,skey=?,"
+                        "description=? WHERE id=?", (*merged, rid))
                 return False
             conn.execute(
                 "INSERT INTO spec_refs(spec_id,set_id,bore_min,bore_max,"
@@ -1358,6 +1596,60 @@ class SpecsLibrary:
     def remove_ref(self, ref_id: int) -> None:
         with self._connect() as conn:
             conn.execute("DELETE FROM spec_refs WHERE id=?", (ref_id,))
+
+    # -- 螺栓表引用行 ---------------------------------------------------------
+
+    def bolt_refs(self, name: str) -> list[SpecBoltRef]:
+        """等级的螺栓表引用行（管径范围圈定可用螺栓表，无端口概念）。"""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT b.id,b.table_name,b.lib,b.bore_min,b.bore_max "
+                "FROM spec_bolts b JOIN specs s ON s.id=b.spec_id "
+                "WHERE s.name=? ORDER BY b.id", (name,)).fetchall()
+        return [SpecBoltRef(ref_id=r[0], table_name=r[1], lib=r[2],
+                            bore_min=float(r[3]), bore_max=float(r[4]))
+                for r in rows]
+
+    def add_bolt_ref(self, name: str, table_name: str,
+                     bore_min: float = 0.0, bore_max: float = 0.0,
+                     lib: str = "") -> bool:
+        """等级里登记一张螺栓表的适用管径范围；同表同库重复返回 False。"""
+        table_name = (table_name or "").strip()
+        if not table_name:
+            return False
+        with self._connect() as conn:
+            sid = conn.execute("SELECT id FROM specs WHERE name=?",
+                               (name,)).fetchone()
+            if not sid:
+                return False
+            dup = conn.execute(
+                "SELECT 1 FROM spec_bolts WHERE spec_id=? AND table_name=? "
+                "AND lib=?", (sid[0], table_name,
+                              (lib or "").strip())).fetchone()
+            if dup:
+                return False
+            conn.execute(
+                "INSERT INTO spec_bolts(spec_id,table_name,lib,bore_min,"
+                "bore_max) VALUES(?,?,?,?,?)",
+                (sid[0], table_name, (lib or "").strip(),
+                 bore_min, bore_max))
+        return True
+
+    def update_bolt_ref(self, ref_id: int, bore_min: float,
+                        bore_max: float) -> None:
+        """螺栓表引用只改范围（表/库归属建后固定，改就删了重加）。"""
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE spec_bolts SET bore_min=?,bore_max=? WHERE id=?",
+                (bore_min, bore_max, ref_id))
+
+    def remove_bolt_ref(self, ref_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM spec_bolts WHERE id=?", (ref_id,))
+
+    def bolt_table_for(self, name: str, bore: float) -> list[SpecBoltRef]:
+        """口径命中的螺栓表引用（范围内法兰的螺栓规格来源；按行序）。"""
+        return [r for r in self.bolt_refs(name) if r.covers(bore)]
 
     # -- 选料展开 -------------------------------------------------------------
 
@@ -1392,6 +1684,7 @@ class SpecsLibrary:
                     bolt_holes=src.bolt_holes,
                     flange_thickness=src.flange_thickness,
                     bolt_hole_dia=src.bolt_hole_dia,
+                    root_conn=src.root_conn,
                     bolt_ref_rating=ref.bolt_ref)
                 key = (mi.category, mi.item_code, mi.set_name, mi.bore,
                        mi.bore2, mi.rating)
@@ -1563,10 +1856,12 @@ def build_chain(chain: ChainModel,
                     "的直管段（弯管不能当宿主）")
             host = placed[it.host]
             span_h = host.item.length
-            if not (0.01 < it.host_pos < span_h - 0.01):
+            # 挂点范围 [0, 段长]：贴端点（0 或段长）合法（2026-12-28
+            # 定稿「贴端点=距离填 0 或管长」，取代旧 0.01 边界）
+            if not (0.0 <= it.host_pos <= span_h):
                 raise ChainError(
-                    f"第 {i + 1} 件挂载位置必须在宿主段长度范围内"
-                    f"（0~{span_h:g}mm 之间，不能贴端点）")
+                    f"第 {i + 1} 件挂载位置必须在宿主段范围内"
+                    f"（0~{span_h:g}mm 之间）")
             hv = host.out_vec
             centre = (host.p1[0] + hv[0] * it.host_pos,
                       host.p1[1] + hv[1] * it.host_pos,
@@ -1643,17 +1938,61 @@ def build_chain(chain: ChainModel,
                                      turn_angle=it.angle))
             d = out
         elif cat == "TEE":
-            bvec = rotate_about(d, basis_for(d), it.branch_angle)
-            centre = (base[0] + d[0] * tee_c(mi), base[1] + d[1] * tee_c(mi),
-                      base[2] + d[2] * tee_c(mi))
-            p2 = (base[0] + d[0] * span, base[1] + d[1] * span,
-                  base[2] + d[2] * span)
-            bpt = (centre[0] + bvec[0] * tee_m(mi),
-                   centre[1] + bvec[1] * tee_m(mi),
-                   centre[2] + bvec[2] * tee_m(mi))
-            placed.append(PlacedItem(it, _q(base), _q(p2), centre=_q(centre),
-                                     in_vec=tuple(d), out_vec=tuple(d),
-                                     branch_vec=bvec, branch_point=_q(bpt)))
+            # 三条腿（2026-12-28 定稿「腿1/腿2/腿3 三选」）：EP1=腿1、
+            # EP2=腿2、BRANCH1=腿3（写出端序对齐）
+            if it.ref_leg == 3:
+                # 腿3（支管口）贴放置点：支管沿进方向深入，主管轴=支管
+                # 转角方位（绕进方向轴旋转）；链沿腿2（out_vec=mvec）延
+                # 续，腿1 复用支端字段开放可接
+                mvec = rotate_about(d, basis_for(d), it.branch_angle)
+                m = tee_m(mi)
+                centre = (base[0] + d[0] * m, base[1] + d[1] * m,
+                          base[2] + d[2] * m)
+                leg2 = (centre[0] + mvec[0] * span / 2,
+                        centre[1] + mvec[1] * span / 2,
+                        centre[2] + mvec[2] * span / 2)
+                leg1 = (centre[0] - mvec[0] * span / 2,
+                        centre[1] - mvec[1] * span / 2,
+                        centre[2] - mvec[2] * span / 2)
+                placed.append(PlacedItem(it, _q(base), _q(leg2),
+                                         centre=_q(centre),
+                                         in_vec=tuple(d), out_vec=mvec,
+                                         branch_vec=tuple(-v for v in mvec),
+                                         branch_point=_q(leg1)))
+                d = mvec
+            elif it.ref_leg == 2:
+                # 腿2（直通末端）贴放置点：主管轴反转（链沿腿1 反向延
+                # 续），支管腿随镜像（转角基准随反向轴）
+                dm = (-d[0], -d[1], -d[2])
+                bvec = rotate_about(dm, basis_for(dm), it.branch_angle)
+                centre = (base[0] - d[0] * tee_c(mi),
+                          base[1] - d[1] * tee_c(mi),
+                          base[2] - d[2] * tee_c(mi))
+                p2 = (base[0] - d[0] * span, base[1] - d[1] * span,
+                      base[2] - d[2] * span)
+                bpt = (centre[0] + bvec[0] * tee_m(mi),
+                       centre[1] + bvec[1] * tee_m(mi),
+                       centre[2] + bvec[2] * tee_m(mi))
+                placed.append(PlacedItem(it, _q(base), _q(p2),
+                                         centre=_q(centre),
+                                         in_vec=tuple(d), out_vec=dm,
+                                         branch_vec=bvec,
+                                         branch_point=_q(bpt)))
+                d = dm
+            else:
+                bvec = rotate_about(d, basis_for(d), it.branch_angle)
+                centre = (base[0] + d[0] * tee_c(mi),
+                          base[1] + d[1] * tee_c(mi),
+                          base[2] + d[2] * tee_c(mi))
+                p2 = (base[0] + d[0] * span, base[1] + d[1] * span,
+                      base[2] + d[2] * span)
+                bpt = (centre[0] + bvec[0] * tee_m(mi),
+                       centre[1] + bvec[1] * tee_m(mi),
+                       centre[2] + bvec[2] * tee_m(mi))
+                placed.append(PlacedItem(it, _q(base), _q(p2),
+                                         centre=_q(centre),
+                                         in_vec=tuple(d), out_vec=tuple(d),
+                                         branch_vec=bvec, branch_point=_q(bpt)))
         elif cat == "OLET":
             bvec = rotate_about(d, basis_for(d), it.branch_angle)
             bpt = (base[0] + bvec[0] * tee_m(mi),
@@ -1677,19 +2016,58 @@ def build_chain(chain: ChainModel,
                                      turn_angle=it.angle))
             d = out
         elif cat == "VALVE" and it.leg == "tee":
-            # 三通式阀：直通占距 + 支管端（同 TEE 几何，支距用 tee_m——
-            # m_len 空=支径 NPS 兜底），写出 BRANCH1-POINT，支管端开放
-            bvec = rotate_about(d, basis_for(d), it.branch_angle)
-            centre = (base[0] + d[0] * span / 2, base[1] + d[1] * span / 2,
-                      base[2] + d[2] * span / 2)
-            p2 = (base[0] + d[0] * span, base[1] + d[1] * span,
-                  base[2] + d[2] * span)
-            bpt = (centre[0] + bvec[0] * tee_m(mi),
-                   centre[1] + bvec[1] * tee_m(mi),
-                   centre[2] + bvec[2] * tee_m(mi))
-            placed.append(PlacedItem(it, _q(base), _q(p2), centre=_q(centre),
-                                     in_vec=tuple(d), out_vec=tuple(d),
-                                     branch_vec=bvec, branch_point=_q(bpt)))
+            # 三通式阀：直通占距 + 支管端（同 TEE 几何与腿1/腿2/腿3 三
+            # 选参考端，支距用 tee_m——m_len 空=支径 NPS 兜底），写出
+            # BRANCH1-POINT，支管端开放
+            if it.ref_leg == 3:
+                mvec = rotate_about(d, basis_for(d), it.branch_angle)
+                m = tee_m(mi)
+                centre = (base[0] + d[0] * m, base[1] + d[1] * m,
+                          base[2] + d[2] * m)
+                leg2 = (centre[0] + mvec[0] * span / 2,
+                        centre[1] + mvec[1] * span / 2,
+                        centre[2] + mvec[2] * span / 2)
+                leg1 = (centre[0] - mvec[0] * span / 2,
+                        centre[1] - mvec[1] * span / 2,
+                        centre[2] - mvec[2] * span / 2)
+                placed.append(PlacedItem(it, _q(base), _q(leg2),
+                                         centre=_q(centre),
+                                         in_vec=tuple(d), out_vec=mvec,
+                                         branch_vec=tuple(-v for v in mvec),
+                                         branch_point=_q(leg1)))
+                d = mvec
+            elif it.ref_leg == 2:
+                dm = (-d[0], -d[1], -d[2])
+                bvec = rotate_about(dm, basis_for(dm), it.branch_angle)
+                centre = (base[0] - d[0] * span / 2,
+                          base[1] - d[1] * span / 2,
+                          base[2] - d[2] * span / 2)
+                p2 = (base[0] - d[0] * span, base[1] - d[1] * span,
+                      base[2] - d[2] * span)
+                bpt = (centre[0] + bvec[0] * tee_m(mi),
+                       centre[1] + bvec[1] * tee_m(mi),
+                       centre[2] + bvec[2] * tee_m(mi))
+                placed.append(PlacedItem(it, _q(base), _q(p2),
+                                         centre=_q(centre),
+                                         in_vec=tuple(d), out_vec=dm,
+                                         branch_vec=bvec,
+                                         branch_point=_q(bpt)))
+                d = dm
+            else:
+                bvec = rotate_about(d, basis_for(d), it.branch_angle)
+                centre = (base[0] + d[0] * span / 2,
+                          base[1] + d[1] * span / 2,
+                          base[2] + d[2] * span / 2)
+                p2 = (base[0] + d[0] * span, base[1] + d[1] * span,
+                      base[2] + d[2] * span)
+                bpt = (centre[0] + bvec[0] * tee_m(mi),
+                       centre[1] + bvec[1] * tee_m(mi),
+                       centre[2] + bvec[2] * tee_m(mi))
+                placed.append(PlacedItem(it, _q(base), _q(p2),
+                                         centre=_q(centre),
+                                         in_vec=tuple(d), out_vec=tuple(d),
+                                         branch_vec=bvec,
+                                         branch_point=_q(bpt)))
         elif cat == "REDUCER-ECCENTRIC" and mi.ecc_drop:
             fa = _flat_axis(d)
             # 语料惯例「小端 DOWN」：正放（大端贴放置点）落差在小端=

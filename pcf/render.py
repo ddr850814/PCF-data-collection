@@ -176,10 +176,15 @@ class RenderOptions:
     # 编号不落库（无 sidecar），GUI 经 render_preview_scene 传入。
     weld_number_overrides: dict[str, int] | None = None
     # 建模预览开放端口标记：[(世界坐标 mm, 标签, 是否活动点)]。活动点=
-    # 当前放置目标（橙圈+心点，下一零件落位指示）；其余开放端灰细圈
-    # （低调可点）。scene tags "openend"，GUI 预览点选弹动作菜单（继续
-    # 画管/挂管口/挂接图线）。仅 builder 预览路径传入，出图不受影响。
+    # 当前放置目标（橙菱形+心点，下一零件落位指示）；其余开放端灰细菱
+    # 形（与圆形焊点区分）。scene tags "openend"，GUI 预览点选弹动作菜
+    # 单（继续画管/挂管口/挂接图线）。仅 builder 预览路径传入，出图不受
+    # 影响。
     open_marks: list | None = None
+    # 建模预览螺栓组标记：图面画字母 B 指示自动落库螺栓的位置（第一片
+    # 法兰出端）。仅 builder 预览路径开启；出图 PDF 不画（BOLT 记录零
+    # 绘制是既有定稿）。scene tags "boltmark"。
+    bolt_marks: bool = False
     # ---- 图框布局设置（GUI「图幅设置」）：固定 mm 定位，None/默认 = 现行默认布局 ----
     # 材料表+切管表共框面板 (x, y, w, h)，页 mm；None=默认右侧栏。换纸型
     # 时 _sheet_layout 按页宽高 clamp，不溢出。
@@ -2532,19 +2537,22 @@ def _render_document(
                                     draw_centre, doc, options)
 
     if options.open_marks:
-        # 建模预览开放端口标记：活动点橙圈+心点（下一零件落位指示），
-        # 其余开放端灰细圈；tags ("openend", 标签, 序号) 供 GUI 点选。
-        # 标记画在全部管件之后（不被遮挡）；不进 segments（纯拾取点）
+        # 建模预览开放端口标记（2026-12-28 定稿「改回圆、统一灰圆大小，
+        # 去心点」）：活动点橙圆粗线（下一零件落位指示），其余开放端灰
+        # 细圆；半径统一 1.5、不带心点（黑点与焊点同款极易混淆）。tags
+        # ("openend", 标签, 序号) 供 GUI 点选。标记画在全部管件之后
+        # （不被遮挡）；不进 segments（纯拾取点）
         for _oi, _mk in enumerate(options.open_marks):
             _pt, _label = _mk[0], _mk[1]
             _active = bool(_mk[2]) if len(_mk) > 2 else False
             pg = projector.page(tuple(_pt))
             with canvas.tagged("openend", str(_label), str(_oi)):
                 if _active:
-                    canvas.circle(pg, 2.2, width=0.7, color=(230, 126, 34))
-                    canvas.dot(pg, 0.6)
+                    canvas.circle(pg, 1.5, width=0.4,
+                                  color=(230, 126, 34))
                 else:
-                    canvas.circle(pg, 1.5, width=0.4, color=(150, 150, 150))
+                    canvas.circle(pg, 1.5, width=0.4,
+                                  color=(150, 150, 150))
 
     # 缓坡管注释：图面按不斜画，管旁注坡度三角 + 实测比例（检测窗口
     # 1:1000~1:100，见 symbols_draw._draw_slope_tags 顶部注释）
@@ -2653,6 +2661,22 @@ def _render_document(
             spool=weld.spool, notes=weld.notes,
             sheet=f"p{sheet_no}" if sheet_no else "",
         ))
+
+    # ---- 螺栓组标记（建模预览专用；出图不画）------------------------------
+    # BOLT 记录图面零绘制是既有定稿（语料同款）：这里只在预览画字母 B
+    # 指示自动落库螺栓的位置（第一片法兰出端，见 writer._auto_bolts），
+    # 让建模时一眼看到等级螺栓命中的对接组。
+    if options.bolt_marks:
+        for comp in doc.real_components():
+            if classify(comp.type, comp.skey) != "BOLT":
+                continue
+            cos = comp.co_ords
+            if not cos:
+                continue
+            bpt = projector.page(cos[0].xyz)
+            with canvas.tagged("boltmark",
+                               comp.get("COMPONENT-IDENTIFIER") or ""):
+                canvas.text(bpt, "B", size=7.0)
 
     # ---- 挂点焊空心环三态 --------------------------------------------------
     # 三态定稿（用户 2026-12-18「按支管口一侧算」）的后两态：本图 BRANCH1
