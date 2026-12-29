@@ -17,7 +17,7 @@ PCF → 单线轴测图（ISO）渲染器：`pcf/` 渲染引擎 + ttkbootstrap G
 - `pcf/asc_symbols.py` + `symbols/ALIAS.asc` — Isogen .ASC 符号库单源（315 符号，先到先得）+ 阀体→阀柄 skey 厂商配对
 - `pcf/skeys.py` — 分类/连接语义 + mirror 权威表（mirror_from_skey：skeys.json symbols 段，源 Smart3D SystemMaterialData.xml，0=none/1=flow dependent/2=reducing/3=flanged end；先精确后 `**` 通配，缺表 None）
 - `pcf_renderer.py` — CLI 批量渲染与 GUI 预览适配层（render_set 按目录缓存、作用域=目录本身非递归；render_pcf_files 批量=续接严格作用域+输出镜像输入目录；render_merged_pdf 合并出图）
-- `pcf/editor.py` — **管线建模数据层**：元件库 components.db（bore_table/sets/sizes 三库定稿——库只存尺寸）+ 等级库 specs.db（specs/spec_refs 引用+口径范围，选料=引用套∩范围）+ 放置模型（ChainItem/ChainCap/build_chain 逐件几何重放+校验，ChainError 中文报错）；建模无持久化（内存会话）
+- `pcf/editor.py` — **管线建模数据层**：元件库 components.db（bore_table/sets/sizes——库只存尺寸；另有 bolts 螺栓表：孔径→料号/螺母长/外露长）+ 等级库 specs.db（specs/spec_refs **声明式引用：类别+压力等级+口径范围，不绑元件套**，选料=「类别+等级匹配声明」∩范围，库内新增同类别同等级料号自动进等级）+ 放置模型（ChainItem/ChainCap/build_chain 逐件几何重放+校验，ChainError 中文报错）；建模无持久化（内存会话）
 - `pcf/writer.py` — **建模链→合成 PCF**（build_document/save_chain）：类型名映射、双 EP、_auto_welds 自动焊（两边可焊才有焊点）、_auto_bolts 法兰螺栓、TAP-CONNECTION/END-POSITION/SUPPORT/MESSAGE/MATERIALS 段
 - `pcf_app.py` — GUI（管线清单勾选出图、合并出图、矢量预览、单击焊点改号 + 编号 JSON 导入导出、**管线建模面板**——builder 闭包 st["items"] → make_chain → build_chain → build_document → 预览）
 - `PCF收集器.spec` + `version_info.py` — PyInstaller 打包配置与版本信息
@@ -46,6 +46,7 @@ PATH="$HOME/upx:$PATH" py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 - **全量回归与 git push 仅在用户明确要求时执行**——平时改完直接提交 + 按需打包 exe
 - 冒烟/小样本自测不受此限，但别自行扩大到全量
 - 建模冒烟基线（全 PASS）：`for f in tap support note spec_flags rootconn auto_weld tee_leg3 auto_bolt types8 types8_render; do py -3 temp/${f}_smoke.py; done` + 探针 `py -3 temp/{delete_cascade_probe,writer_endseq_probe}.py`；翻译缺口 `py -3 temp/i18n_check.py`（tr(变量) 15 处为已核对误报）
+- GUI 测试取二级弹窗：**ttkbootstrap.Toplevel 全部挂 root 命名空间**（路径 .!toplevel2 非 .!toplevel.!toplevel2）——按 `root.winfo_children() 过滤 Toplevel 取[-1]`，不能按父弹窗 w.winfo_children() 找；隔离环境冒烟模板：`TMPD=$(mktemp -d) && APPDATA="$TMPD" py -3 - <<'PY'`（临时 APPDATA 防污染真实库）
 - 出图回归（9 样本）：`py -3 temp/regress_alias.py temp/regress_checkNN` → `py -3 temp/cmp_pdfs.py temp/regress_base2 temp/regress_checkNN`（BR3S-00002 1 异=DIRECTION 柄转预期修正，用户已认可）；语料在 `C:\新建文件夹\童轶苓`
 
 ## 提交规范
@@ -60,7 +61,7 @@ PATH="$HOME/upx:$PATH" py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 
 ### 管线建模（editor/writer/builder，2026-12-25~29 分批定稿）
 - **架构链**：builder 闭包 `st["items"]`（ChainItem 列表）→ `make_chain()` → `build_chain()`（几何重放+端口对接白名单校验）→ `build_document()` → 预览/出图；预览走 `save_chain(include_notes=False)` 剥注释。建模 UI 交互全经 `self._builder_api` 字典桥（replace/set_leg/set_flags/delete/pick_end/olet_menu/support_mode…）
-- **类别注册表**（editor.py 顶部，新类别四处同步）：CATEGORIES（含 COUPLING/PIPE-FIXED/TEE-STUB）/CATEGORY_FIELDS（INSTRUMENT 含 bore2/branch_conn/m_len）/DEFAULT_SKEYS（TEE-STUB=TESO；COUPLING/PIPE-FIXED 空=不兜底）/REDUCING_CATEGORIES（含 COUPLING）/END_CLOSED_CATEGORIES（FLANGE-BLIND/CAP）；build_chain 的占距 thickness≤0 校验列表要同步
+- **类别注册表**（editor.py 顶部，新类别四处同步）：CATEGORIES（含 COUPLING/PIPE-FIXED/TEE-STUB/INSTRUMENT/MISC-COMPONENT——仪表/杂项=直通占距件语义同阀门，缺省 SKEY 空=引用行配）/CATEGORY_FIELDS（INSTRUMENT 含 bore2/branch_conn/m_len）/DEFAULT_SKEYS（TEE-STUB=TESO；COUPLING/PIPE-FIXED/INSTRUMENT/MISC-COMPONENT 空=不兜底）/REDUCING_CATEGORIES（含 COUPLING）/END_CLOSED_CATEGORIES（FLANGE-BLIND/CAP）；build_chain 的占距 thickness≤0 校验列表要同步
 - **出腿变体类型名**（writer）：VALVE+leg=angle→`VALVE-ANGLE`、INSTRUMENT+angle→`INSTRUMENT-ANGLE`（双 EP 异径 EP1 大端+CENTRE 拐点）、INSTRUMENT+tee→`INSTRUMENT-3WAY`（三 END-POINT+CENTRE，语料无 BRANCH1）；SKEY 兜底 AV\*\*/CA\*\*/S3\*\*；放置按 skey 前缀自动判腿（VA/CA=angle、S3=tee）；`from_document` 变体归主类入库（leg 是放置参数不入库）
 - **REINFORCEMENT-PAD**：OLET/TEE-STUB 属性框勾「补板圈」（ChainItem.pad/pad_weight）→ writer 跟随挂件占号写独立组件（MASTER=挂件号、CO-ORDS+宿主径、MATERIAL-LIST EXCLUDE 不进 BOM、CONTINUATION、WEIGHT）；渲染 SUPPORT 分支拦截画支口方向半月弧
 - **END-POSITION-OPEN/CLOSED**（writer 顶层块、无组件号）：开放端 OPEN（起点物理开放+open_ends 端点；管口/接图线 cap 占用的端不写——END-CONNECTION 已表达；挂件贴主管中心不是端）；CAP/盲板端 CLOSED；语料序 END-POSITION→END-CONNECTION
@@ -72,6 +73,8 @@ PATH="$HOME/upx:$PATH" py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 - **导入回读**（from_document）：变体归主类；INSTRUMENT-3WAY 支径=第三 EP（EP1/EP2=直通同径）；TEE-STUB 宿主径=过挂点（距段≤1mm）同管线直管推断（语料 CENTRE 无尾随宿主径），推断不到跳过——**不得用支径冒充宿主径**；角式变体占距=拐点两侧较长腿
 - **导入套名/等级名=PIPING-SPEC 原样（2026-12-29 定稿，废弃 /SW /BW 后缀拆套）**：法兰根端面仍从 SKEY 尾码提取存尺寸行 root_conn 列，但**不再拼进套名**——同料号不同根端面=同套两行，靠**压力等级占位名**区分（`FLANGE 1/2/…` 按根端面**排序定序**，BW=1、SW=2，跨批次稳定；行键含 rating 不互覆盖），导入后用户在元件库压力等级 tab 改真实等级（CL150 等）；元件归等级=按 PIPING-SPEC 与压力等级无关；等级展开 members_for_spec 携带 root_conn+rating，选料列表行尾注非空 rating 区分同套法兰；**旧库已存在的 /SW /BW 套不自动迁移**（重新导入生成纯等级名新套并存，旧套人工清理）
 - **复查修复铁律（2026-12-29 十四项）**：①`delete_at` 级联种子=host/tap_host/支端子件+TAP 引管的主管延续；级联项**全体子件**级联（原只级联支端链→延续管 parent 悬空错挂链报错）；caps 重建必须 `_dc_replace`（手工重建 ChainCap 丢支撑字段）；tap_active 序号随删修正（被删清空/前移）②TEE-STUB 的 TESO 形状符号**不走 skey 尾码推导**（SO→FL 误判→支管口焊全漏）→归 _DEFAULT_BW_CATS 默认 BW；OLET 语料尾码（WTBW/HCSW）是真实端面不例外③**角式件（leg=angle）EP 端序不翻转**——build_chain 角式几何 p1 恒=进端，flip 无意义，writer `_flip` 排除角式（否则 EP1 大端落到 p2 出端几何/数据错位）④COUPLING/角式仪表变径端序在 `_ref_fits`/`_end_bore`/writer EP 三处同步（角式出端恒小端）⑤TAP armed 限直管类别防脏链⑥属性框 `replace_at` 全类别分支（曾整段死代码挂在 set_leg 的 return 之后——插入函数要查不可达代码）⑦属性框角度读取/赋值分派 INSTRUMENT 出腿（angle=链转向/tee=支管方位），S3 仪表启用转角框默认 0
+- **螺栓数据链（2026-12-29 定稿，「添加螺栓」功能数据准备，writer/render 未动）**：法兰类（FLANGE/FLANGE-BLIND）尺寸行三字段 bolt_holes（一组螺栓数）/flange_thickness（**法兰盘厚度=纯螺栓夹持计算用；占距 thickness=元件总长，两不相干**）/bolt_hole_dia（孔径→决定螺栓规格）；WA 对夹端面（只一组螺栓贯穿）元件经引用行 bolt_ref 指参照法兰压力等级（仅端面 FL/WA 启用，其它端面提交强制存空）；元件库 bolts 表=孔径→料号+螺母长+外露长（同孔径重录=改料号），**PCF 导入自动积累**（BOLT 记录 BOLT-DIA+BOLT-ITEM-CODE，冲突以后到为准）；螺栓长度公式=2×盘厚+垫片厚（GASKET 占距）+对夹阀宽（WA VALVE 占距）+2×螺母长+外露长
+- **引用声明式（2026-12-29 定稿，用户口径「元件套概念已经没有了 直接利用口径范围 从压力等级里获取元件」）**：spec_refs 不绑 set_id，声明=（类别+压力等级+口径范围+端面+SKEY+描述+bolt_ref），判重键=(等级,类别,rating,lib)；members_for_spec/allowed_bores 按 `category+rating 匹配声明 ∩ covers(bore)` 遍历 lib.items 过滤；旧库旧行（绑套）在 spec_refs() 读取时按 set_id 回填类别/等级并落库（**lib 一并归一化**——旧行 lib='' 与新声明 lib='默认' 判重不同键会产生重复行）；导入聚合：同（套名=等级名,类别,rating,conn,skey）合并为范围 [实测min,max] 一条声明；引用弹窗两级声明（类型→压力等级，自动选第一个实测等级；编辑「未分配」声明保持不被改写）；等级管理布局=库行只放库、等级行放等级操作、引用/螺栓表按钮紧贴各自列表，两表均 Ctrl/Shift 多选批量删除（>1 条确认，按当前等级视图隔离）
 
 ### 符号镜像（mirror）与角式仪表
 - mirror 权威表（skeys.json）：1=flow dependent（FLOW=2 时 flip_x 按跨距中点整符 X 轴镜像，内置流向箭头反向；FLOW 0/1/3 不翻）；3=flanged end；2=reducing（轴向按孔径翻转未实现，RE** 偏心已有 ecc_dir 镜像）；缺表回退族名启发式（CK/VTM）
