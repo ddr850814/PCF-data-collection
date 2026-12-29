@@ -417,16 +417,16 @@ class MaterialItem:
 
 @dataclass
 class SpecRef:
-    """等级引用行：元件库某套尺寸 + 口径范围 + 端口类型 + SKEY + 零件描述。
+    """等级引用行：按（类别+压力等级+口径范围）声明，不绑定元件套——
+    展开时从元件库动态取「该类别该等级、口径在范围内」的全部尺寸行，
+    库里新增料号自动进入等级。
 
-    SKEY/描述/端面都属等级上下文：同套尺寸在不同等级可配不同符号、
+    SKEY/描述/端面都属等级上下文：同声明在不同等级可配不同符号、
     描述、端口（空 SKEY=类别缺省兜底，空描述=空，空端面=无连接码）。"""
 
     ref_id: int = 0
-    set_id: int = 0
-    category: str = ""
-    item_code: str = ""
-    set_name: str = ""
+    category: str = ""           # 声明的元件类别（PIPE/ELBOW/FLANGE…）
+    rating: str = ""             # 声明的压力等级（空=未分配）
     lib: str = ""                # 所属元件库名（跨库引用按名解析）
     bore_min: float = 0.0        # 0=不限下限
     bore_max: float = 0.0        # 0=不限上限
@@ -1500,7 +1500,6 @@ class ComponentsLibrary:
         for mi in items:
             groups.setdefault(
                 (mi.category, mi.item_code, mi.set_name), []).append(mi)
-        ref_plan: list[tuple[str, int, MaterialItem]] = []
         for (cat, code, set_name), rows in groups.items():
             for r in rows:
                 with self._connect() as conn:
@@ -1529,21 +1528,24 @@ class ComponentsLibrary:
                         log(tr("{code} DN{b:g} 尺寸被覆盖：{d}").format(
                             code=code, b=r.bore, d="、".join(diffs)))
                 self.add(r)
-            if specs is None or not set_name:
-                continue
-            tid = next((s.set_id for s in self.sets
-                        if s.category == cat and s.item_code == code
-                        and s.set_name == set_name), None)
-            if tid is not None:
-                ref_plan.append((set_name, tid, rows[0]))
-        if specs is not None:
-            for spec, set_id, first in ref_plan:
+        if specs is not None:            # 声明式引用聚合：同（等级, 类别, 压力等级, 端面, SKEY）合并
+            # 为一条范围声明 [实测min, 实测max]——不绑定元件套，库里同
+            # 类别同等级料号自动进入等级
+            agg: dict[tuple, list] = {}
+            for mi in items:
+                if not mi.set_name:
+                    continue
+                key = (mi.set_name, mi.category, mi.rating,
+                       mi.connection, mi.skey)
+                agg.setdefault(key, []).append(mi)
+            for (spec, cat, rating, conn, sk), rows_ in agg.items():
                 if specs.add_spec(spec):
                     if log:
                         log(tr("已建等级 {s}").format(s=spec))
-                specs.add_ref(spec, set_id, 0, 0, first.connection,
-                              first.skey, first.description,
-                              lib=self.lib_name)
+                bores = [r.bore for r in rows_ if r.bore]
+                specs.add_ref(spec, cat, rating, min(bores) if bores else 0,
+                              max(bores) if bores else 0, conn, sk,
+                              rows_[0].description, lib=self.lib_name)
         return len(items)
 
 
@@ -1596,7 +1598,9 @@ class SpecsLibrary:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 spec_id INTEGER NOT NULL REFERENCES specs(id)
                     ON DELETE CASCADE,
-                set_id INTEGER NOT NULL,
+                set_id INTEGER NOT NULL DEFAULT 0,
+                category TEXT NOT NULL DEFAULT '',
+                rating TEXT NOT NULL DEFAULT '',
                 bore_min REAL NOT NULL DEFAULT 0,
                 bore_max REAL NOT NULL DEFAULT 0,
                 connection TEXT NOT NULL DEFAULT '',
@@ -1605,10 +1609,11 @@ class SpecsLibrary:
                 lib TEXT NOT NULL DEFAULT '',
                 bolt_ref TEXT NOT NULL DEFAULT ''
             )""")
-        # 旧引用行缺 skey/description/lib/bolt_ref 列：补齐
+        # 旧引用行缺 skey/description/lib/bolt_ref/category/rating 列：补齐
         ref_cols = {r[1] for r in conn.execute(
             "PRAGMA table_info(spec_refs)").fetchall()}
-        for col in ("skey", "description", "lib", "bolt_ref"):
+        for col in ("skey", "description", "lib", "bolt_ref",
+                    "category", "rating"):
             if col not in ref_cols:
                 try:
                     conn.execute(
@@ -1704,31 +1709,52 @@ class SpecsLibrary:
     def spec_refs(self, name: str) -> list[SpecRef]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT r.id,r.set_id,r.bore_min,r.bore_max,r.connection,"
-                "r.skey,r.description,r.lib,r.bolt_ref FROM spec_refs r "
+                "SELECT r.id,r.category,r.rating,r.bore_min,r.bore_max,"
+                "r.connection,r.skey,r.description,r.lib,r.bolt_ref,"
+                "r.set_id FROM spec_refs r "
                 "JOIN specs s ON s.id=r.spec_id "
                 "WHERE s.name=? ORDER BY r.id", (name,)).fetchall()
         refs = []
         for r in rows:
-            libname = r[7] or (self.comps.lib_name if self.comps else "")
-            lib = self._comp_lib(libname)
-            meta = next((s for s in lib.sets if s.set_id == r[1]),
-                        None) if lib is not None else None
+            libname = r[8] or (self.comps.lib_name if self.comps else "")
+            cat, rt = r[1] or "", r[2] or ""
+            # 旧模型旧行（只绑套、无类别声明）：按 set_id 回填类别/等级
+            # 并落库——旧库打开即自愈，无需专门迁移时机
+            if not cat and r[10]:
+                lib = self._comp_lib(libname)
+                if lib is not None:
+                    if not lib.sets:
+                        lib.load()
+                    meta = next((s for s in lib.sets
+                                 if s.set_id == r[10]), None)
+                    if meta is not None:
+                        cat = meta.category
+                        rt = next((m.rating or "" for m in lib.items
+                                   if m.set_id == r[10] and m.rating), "")
+                        # lib 一并归一化落库（旧行空串=默认绑定），保证
+                        # 新旧声明判重同键
+                        with self._connect() as conn:
+                            conn.execute(
+                                "UPDATE spec_refs SET category=?,rating=?,"
+                                "lib=? WHERE id=?", (cat, rt, libname, r[0]))
             refs.append(SpecRef(
-                ref_id=r[0], set_id=r[1],
-                category=meta.category if meta else "?",
-                item_code=meta.item_code if meta else "（套已删除）",
-                set_name=meta.set_name if meta else "",
+                ref_id=r[0], category=cat, rating=rt,
                 lib=libname,
-                bore_min=float(r[2]), bore_max=float(r[3]),
-                connection=r[4], skey=r[5], description=r[6],
-                bolt_ref=r[8] or ""))
+                bore_min=float(r[3]), bore_max=float(r[4]),
+                connection=r[5], skey=r[6], description=r[7],
+                bolt_ref=r[9] or ""))
         return refs
 
-    def add_ref(self, name: str, set_id: int, bore_min: float = 0.0,
-                bore_max: float = 0.0, connection: str = "",
-                skey: str = "", description: str = "",
-                lib: str = "", bolt_ref: str = "") -> bool:
+    def add_ref(self, name: str, category: str, rating: str = "",
+                bore_min: float = 0.0, bore_max: float = 0.0,
+                connection: str = "", skey: str = "",
+                description: str = "", lib: str = "",
+                bolt_ref: str = "") -> bool:
+        """声明一条引用：（等级，类别，压力等级，元件库）唯一——重复时
+        仅补空字段（重导入自愈，手工值不覆盖），返回 False。"""
+        category = (category or "").strip()
+        if not category:
+            raise ValueError("引用行必须声明元件类别")
         with self._connect() as conn:
             sid = conn.execute("SELECT id FROM specs WHERE name=?",
                                (name,)).fetchone()
@@ -1736,12 +1762,12 @@ class SpecsLibrary:
                 return False
             dup = conn.execute(
                 "SELECT id,connection,skey,description FROM spec_refs "
-                "WHERE spec_id=? AND set_id=? AND lib=?",
-                (sid[0], set_id, (lib or "").strip())).fetchone()
+                "WHERE spec_id=? AND category=? AND rating=? AND lib=?",
+                (sid[0], category, (rating or "").strip(),
+                 (lib or "").strip())).fetchone()
             if dup:
-                # 重导入自愈（2026-12-28）：引用行已在时仅补空字段——手
-                # 工维护过的值不被导入覆盖，旧行缺描述/SKEY（如仪表 TAG
-                # 兜底前导入的）重导入即自动补齐
+                # 重导入自愈：引用行已在时仅补空字段——手工维护过的值
+                # 不被导入覆盖，旧行缺描述/SKEY 重导入即自动补齐
                 rid, rconn, rskey, rdesc = dup
                 merged = (rconn or connection.strip(),
                           rskey or skey.strip(),
@@ -1752,22 +1778,25 @@ class SpecsLibrary:
                         "description=? WHERE id=?", (*merged, rid))
                 return False
             conn.execute(
-                "INSERT INTO spec_refs(spec_id,set_id,bore_min,bore_max,"
-                "connection,skey,description,lib,bolt_ref) "
-                "VALUES(?,?,?,?,?,?,?,?,?)",
-                (sid[0], set_id, bore_min, bore_max, connection,
-                 skey.strip(), description.strip(),
+                "INSERT INTO spec_refs(spec_id,category,rating,bore_min,"
+                "bore_max,connection,skey,description,lib,bolt_ref) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (sid[0], category, (rating or "").strip(), bore_min,
+                 bore_max, connection, skey.strip(), description.strip(),
                  (lib or "").strip(), (bolt_ref or "").strip()))
         return True
 
-    def update_ref(self, ref_id: int, bore_min: float, bore_max: float,
-                   connection: str, skey: str = "",
-                   description: str = "", bolt_ref: str = "") -> None:
+    def update_ref(self, ref_id: int, category: str, rating: str,
+                   bore_min: float, bore_max: float, connection: str,
+                   skey: str = "", description: str = "",
+                   bolt_ref: str = "") -> None:
         with self._connect() as conn:
             conn.execute(
-                "UPDATE spec_refs SET bore_min=?,bore_max=?,connection=?,"
-                "skey=?,description=?,bolt_ref=? WHERE id=?",
-                (bore_min, bore_max, connection, skey.strip(),
+                "UPDATE spec_refs SET category=?,rating=?,bore_min=?,"
+                "bore_max=?,connection=?,skey=?,description=?,bolt_ref=? "
+                "WHERE id=?",
+                ((category or "").strip(), (rating or "").strip(),
+                 bore_min, bore_max, connection, skey.strip(),
                  description.strip(), (bolt_ref or "").strip(), ref_id))
 
     def remove_ref(self, ref_id: int) -> None:
@@ -1831,18 +1860,23 @@ class SpecsLibrary:
     # -- 选料展开 -------------------------------------------------------------
 
     def members_for_spec(self, name: str) -> list[MaterialItem]:
-        """等级展开：引用套的尺寸行 ∩ 口径范围；SKEY/描述/端面/规格全部
-        取自等级引用行（SKEY 空=类别缺省兜底），元件库不携带表现属性。
-        引用行按 lib 名解析元件库（可跨库），解析不到即跳过。"""
+        """等级展开：元件库「类别+压力等级」匹配声明、口径 ∩ 范围的全部
+        尺寸行；SKEY/描述/端面/规格全部取自等级引用行（SKEY 空=类别缺省
+        兜底），元件库不携带表现属性。库内新增同类别同等级料号自动进入
+        等级。引用行按 lib 名解析元件库（可跨库），解析不到即跳过。"""
         out: list[MaterialItem] = []
         seen: set[tuple] = set()
         for ref in self.spec_refs(name):
             lib = self._comp_lib(ref.lib)
             if lib is None:
                 continue
-            if not lib.sets:
+            if not lib.items:
                 lib.load()
-            for src in lib.items_of_set(ref.set_id):
+            for src in lib.items:
+                if src.category != ref.category:
+                    continue
+                if (src.rating or "") != (ref.rating or ""):
+                    continue
                 if not ref.covers(src.bore):
                     continue
                 mi = MaterialItem(
@@ -1872,15 +1906,19 @@ class SpecsLibrary:
         return out
 
     def allowed_bores(self, name: str) -> list[float]:
-        """等级可选大端管径：引用套实际尺寸行的 bore ∩ 范围（去重升序）。"""
+        """等级可选大端管径：声明匹配的尺寸行 bore ∩ 范围（去重升序）。"""
         out: set[float] = set()
         for ref in self.spec_refs(name):
             lib = self._comp_lib(ref.lib)
             if lib is None:
                 continue
-            if not lib.sets:
+            if not lib.items:
                 lib.load()
-            for src in lib.items_of_set(ref.set_id):
+            for src in lib.items:
+                if src.category != ref.category:
+                    continue
+                if (src.rating or "") != (ref.rating or ""):
+                    continue
                 if ref.covers(src.bore):
                     out.add(round(src.bore, 1))
         return sorted(out)

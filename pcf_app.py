@@ -5924,13 +5924,14 @@ class PcfApp:
                 except Exception:
                     pass
 
-        # 引用行表：库/类别/料号/范围/端面/SKEY/描述（套名=等级名，不设列）
-        cols = ("lib", "category", "code", "range", "conn", "bolt",
+        # 引用行表：库/类别/等级/范围/端面/参照等级/SKEY/描述（声明式，
+        # 不绑定元件套——展开时按类别+等级+范围动态取件）
+        cols = ("lib", "category", "rating", "range", "conn", "bolt",
                 "skey", "desc")
         ref_tree = ttkb.Treeview(w, columns=cols, show="headings", height=7)
         for cid, (text, wd, anchor) in zip(cols, (
                 (tr("元件库"), 80, W), (tr("类别"), 95, W),
-                (tr("料号"), 105, W),
+                (tr("压力等级"), 85, W),
                 (tr("口径范围"), 105, CENTER),
                 (tr("端面"), 52, CENTER),
                 (tr("参照等级"), 70, CENTER), ("SKEY", 66, W),
@@ -6130,7 +6131,8 @@ class PcfApp:
             refs_cache[:] = specs.spec_refs(spec_var.get())
             for i, ref in enumerate(refs_cache):
                 ref_tree.insert("", END, iid=str(i), values=(
-                    ref.lib, ref.category, ref.item_code,
+                    ref.lib, ref.category,
+                    ref.rating or tr("（未分配）"),
                     ref.range_label, ref.connection, ref.bolt_ref,
                     ref.skey, ref.description))
 
@@ -6182,8 +6184,8 @@ class PcfApp:
         desc_var.trace_add("write", save_desc)
 
         def ref_dialog(ref=None):
-            """添加/编辑引用行：元件库→类型→压力等级→元件套 导航选择
-            （不用记料号）+ 口径范围 + 端口类型 + SKEY + 零件描述"""
+            """添加/编辑引用行：声明式（类别+压力等级+口径范围）——
+            不绑定元件套，展开时按声明从元件库动态取件"""
             libs = comp_lib_map()
             if not libs:
                 libs[comps.lib_name] = comps
@@ -6198,20 +6200,12 @@ class PcfApp:
             ref_lib_var = tk.StringVar(value=lib_name0)
 
             def ref_target():
-                """当前引用目标元件库（导航/校验/提交都按它走）。"""
+                """当前引用目标元件库（等级列表/校验都按它走）。"""
                 return libs.get(ref_lib_var.get()) or comps
-            tgt0 = libs.get(lib_name0) or comps
-            ref_set = next(
-                (s for s in tgt0.sets
-                 if s.set_id == (ref.set_id if ref else None)),
-                None) if ref else None
-            cat_var = tk.StringVar(value=ref_set.category if ref_set else "")
+            cat_var = tk.StringVar(value=ref.category if ref else "")
             rating_var = tk.StringVar(
-                value=(next((m.rating or tr("（未分配）") for m in
-                            tgt0.items if m.set_id == ref_set.set_id),
-                            tr("（未分配）")) if ref_set else tr("（全部）")))
-            set_var = tk.StringVar(
-                value=ref_set.display if ref_set else "")
+                value=(ref.rating or tr("（未分配）")) if ref
+                else tr("（未分配）"))
             min_var = tk.StringVar(
                 value=f"{ref.bore_min:g}" if ref and ref.bore_min else "")
             max_var = tk.StringVar(
@@ -6231,40 +6225,20 @@ class PcfApp:
                                                pady=3, padx=(0, 8))
                 widget.grid(row=i, column=1, sticky=EW, pady=3)
 
-            def target_set():
-                disp = set_var.get()
-                return next((s for s in ref_target().sets
-                             if s.display == disp), None)
-
             def refresh_ratings(*_a):
                 tgt = ref_target()
                 cat = cat_var.get()
                 ratings = sorted({(m.rating or tr("（未分配）"))
                                   for m in tgt.items
-                                  if m.category == cat})
-                rating_var.set(tr("（全部）"))
-                rating_combo.config(values=[tr("（全部）")] + ratings)
-                refresh_sets()
-
-            def refresh_sets(*_a):
-                tgt = ref_target()
-                cat = cat_var.get()
-                rt = rating_var.get()
-                matches = [s for s in tgt.sets if s.category == cat]
-                if rt and rt != tr("（全部）"):
-                    want = "" if rt == tr("（未分配）") else rt
-                    keep = {m.set_id for m in tgt.items
-                            if m.category == cat
-                            and (m.rating or "") == want}
-                    matches = [s for s in matches if s.set_id in keep]
-                # display 已不含套名，同料号多套显示会重复——按显示去重
-                disp_seen: list = []
-                for s in matches:
-                    if s.display not in disp_seen:
-                        disp_seen.append(s.display)
-                set_combo.config(values=disp_seen)
-                if matches and set_var.get() not in disp_seen:
-                    set_var.set(disp_seen[0])
+                                  if m.category == cat}) if cat else []
+                if tr("（未分配）") not in ratings:
+                    ratings.insert(0, tr("（未分配）"))
+                # 添加流程自动选第一个实测等级；编辑回显值（实测等级）
+                # 不会被覆盖；「未分配」声明须手动点选
+                real = [r for r in ratings if r != tr("（未分配）")]
+                if rating_var.get() not in real:
+                    rating_var.set(real[0] if real else tr("（未分配）"))
+                rating_combo.config(values=ratings)
 
             lib_combo = ttkb.Combobox(f, textvariable=ref_lib_var,
                                       state="readonly", width=18,
@@ -6275,24 +6249,21 @@ class PcfApp:
                 values=list(CATEGORIES)))
             row(2, tr("压力等级"), ttkb.Combobox(
                 f, textvariable=rating_var, state="readonly", width=16))
-            row(3, tr("元件"), ttkb.Combobox(
-                f, textvariable=set_var, state="readonly", width=46))
-            row(4, tr("口径范围下限 DN"), ttkb.Entry(f, textvariable=min_var,
+            row(3, tr("口径范围下限 DN"), ttkb.Entry(f, textvariable=min_var,
                                                      width=10))
-            row(5, tr("口径范围上限 DN"), ttkb.Entry(f, textvariable=max_var,
+            row(4, tr("口径范围上限 DN"), ttkb.Entry(f, textvariable=max_var,
                                                      width=10))
-            row(6, tr("端口类型（BW/FL/SW…）"), ttkb.Entry(
+            row(5, tr("端口类型（BW/FL/SW…）"), ttkb.Entry(
                 f, textvariable=conn_var, width=10))
-            row(7, tr("SKEY（空=类别缺省）"), ttkb.Entry(
+            row(6, tr("SKEY（空=类别缺省）"), ttkb.Entry(
                 f, textvariable=skey_var, width=16))
-            row(8, tr("零件描述"), ttkb.Entry(
+            row(7, tr("零件描述"), ttkb.Entry(
                 f, textvariable=desc_var2, width=46))
-            row(9, tr("参照法兰等级（FL/WA 端面）"), ttkb.Combobox(
+            row(8, tr("参照法兰等级（FL/WA 端面）"), ttkb.Combobox(
                 f, textvariable=bolt_ref_var, width=16))
             f.columnconfigure(1, weight=1)
             rating_combo = f.grid_slaves(row=2, column=1)[0]
-            set_combo = f.grid_slaves(row=3, column=1)[0]
-            bolt_combo = f.grid_slaves(row=9, column=1)[0]
+            bolt_combo = f.grid_slaves(row=8, column=1)[0]
 
             def refresh_bolt_ref(*_a):
                 """参照法兰等级下拉：值=目标库压力等级全集（声明∪已用，
@@ -6306,23 +6277,21 @@ class PcfApp:
             conn_var.trace_add("write", refresh_bolt_ref)
             ref_lib_var.trace_add("write", refresh_bolt_ref)
             cat_var.trace_add("write", refresh_ratings)
-            rating_var.trace_add("write", refresh_sets)
             if ref:
                 lib_combo.state(["disabled"])   # 编辑不改引用归属库
             else:
                 ref_lib_var.trace_add("write", refresh_ratings)
-            if ref_set is None:
-                refresh_ratings()
-            else:
-                refresh_sets()
+            refresh_ratings()
             refresh_bolt_ref()
 
             def on_ok():
-                target = target_set()
-                if target is None:
+                cat = cat_var.get().strip()
+                if not cat:
                     messagebox.showwarning(tr("等级管理"),
-                                           tr("请选择元件"), parent=ww)
+                                           tr("请选择元件类型"), parent=ww)
                     return
+                rt = rating_var.get()
+                rt = "" if rt == tr("（未分配）") else rt
                 try:
                     lo = float(min_var.get() or 0)
                     hi = float(max_var.get() or 0)
@@ -6331,21 +6300,21 @@ class PcfApp:
                                            tr("范围必须是数字"), parent=ww)
                     return
                 if ref:
-                    specs.update_ref(ref.ref_id, lo, hi,
+                    specs.update_ref(ref.ref_id, cat, rt, lo, hi,
                                      conn_var.get().strip().upper(),
                                      skey_var.get().strip(),
                                      desc_var2.get().strip(),
                                      bolt_ref_var.get().strip().upper())
-                elif not specs.add_ref(spec_var.get(), target.set_id, lo, hi,
+                elif not specs.add_ref(spec_var.get(), cat, rt, lo, hi,
                                        conn_var.get().strip().upper(),
                                        skey_var.get().strip(),
                                        desc_var2.get().strip(),
                                        lib=ref_lib_var.get(),
                                        bolt_ref=bolt_ref_var.get()
                                        .strip().upper()):
-                    messagebox.showwarning(tr("等级管理"),
-                                           tr("该元件已在本等级中"),
-                                           parent=ww)
+                    messagebox.showwarning(
+                        tr("等级管理"),
+                        tr("该类别该等级在本等级已有声明"), parent=ww)
                     return
                 notify()
                 refresh_refs()
