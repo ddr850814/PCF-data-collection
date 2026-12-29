@@ -864,6 +864,36 @@ def _swf_port_targets(comp: Component,
     return targets
 
 
+def _draw_reinforcement_pad(canvas, proj, comp, doc, at):
+    """补板圈（REINFORCEMENT-PAD）：MASTER 支管台挂点处的加强板弧——
+    半月形凸向支口方向（语料 74 例全部 MASTER→TEE-STUB）。MASTER 缺失
+    或无支口几何时画小圆圈兜底。"""
+    master = None
+    mid_txt = (comp.get("MASTER-COMPONENT-IDENTIFIER") or "").strip()
+    if mid_txt:
+        for c in doc.real_components():
+            if (c.get("COMPONENT-IDENTIFIER") or "").strip() == mid_txt \
+                    and classify(c.type, c.skey) == "OLET" \
+                    and c.centre_points and c.branch1_points:
+                master = c
+                break
+    if master is None:
+        canvas.circle(at, 1.2, width=0.45)
+        return
+    c3 = proj.page(master.centre_points[0].xyz)
+    b3 = proj.page(master.branch1_points[0].xyz)
+    u = _v2_norm(_v2_sub(b3, c3))            # 支口方向（页面投影）
+    v = (-u[1], u[0])
+    r = 2.2
+    pts = [c3]
+    for k in range(9):                        # 半圆弧：凸向支口
+        th = math.pi * k / 8.0
+        pts.append(_v2_add(c3, _v2_add(
+            _v2_scale(v, -r * math.cos(th)),
+            _v2_scale(u, r * math.sin(th)))))
+    canvas.polyline(pts, width=0.45)
+
+
 def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                     doc: PcfDocument,
                     flange_face_pts: dict[int, Vec3] | None = None,
@@ -1076,28 +1106,58 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
                 if ln3 > 1e-9:
                     ex = (dv[0] / ln3, dv[1] / ln3)
                     ey = None
-                    r3 = tuple(ep3[-1].xyz[i] - c3[i] for i in range(3))
-                    rl = math.sqrt(r3[0] ** 2 + r3[1] ** 2 + r3[2] ** 2)
-                    if rl > 1e-9:
-                        r3 = (r3[0] / rl, r3[1] / rl, r3[2] / rl)
-                        dt = (r3[0] * sd3[0] + r3[1] * sd3[1]
-                              + r3[2] * sd3[2])
-                        w3 = (r3[0] - dt * sd3[0], r3[1] - dt * sd3[1],
-                              r3[2] - dt * sd3[2])
-                        lnw = math.sqrt(
-                            w3[0] ** 2 + w3[1] ** 2 + w3[2] ** 2)
-                        if lnw > 1e-9:
+                    # DIRECTION（柄转方向，2026-12-29 接上）：显式手柄
+                    # 滚转——轮盘平面内取其垂直于阀杆的分量投影。语料
+                    # 90% 阀与 SPINDLE 同值（分量≈0 自然落回管轴推算）；
+                    # 斜柄阀（U 45 E / N 45 E 等角度语法）由
+                    # _isogen_direction 解析出真朝向
+                    dvec = _isogen_direction(comp.get("DIRECTION"))
+                    if dvec is not None:
+                        dt2 = sum(dvec[i] * sd3[i] for i in range(3))
+                        wv = tuple(dvec[i] - dt2 * sd3[i]
+                                   for i in range(3))
+                        lwv = math.sqrt(sum(v * v for v in wv))
+                        if lwv > 1e-6:
                             pw = proj.page(
-                                tuple(c3[i] + w3[i] / lnw for i in range(3)),
+                                tuple(c3[i] + wv[i] / lwv
+                                      for i in range(3)),
                                 apply_offset=False)
-                            dw = _v2_sub(pw, pa)
-                            lw = _v2_len(dw)
-                            if lw > 1e-9:
-                                ey = (dw[0] / lw, dw[1] / lw)
+                            dw2 = _v2_sub(pw, pa)
+                            lw2 = _v2_len(dw2)
+                            if lw2 > 1e-9:
+                                ey = (dw2[0] / lw2, dw2[1] / lw2)
                                 # 臂朝页面上方（水平时朝左），方向定则
                                 if ey[1] > 1e-9 or (abs(ey[1]) <= 1e-9
                                                     and ey[0] > 0):
                                     ey = (-ey[0], -ey[1])
+                    if ey is None:
+                        r3 = tuple(ep3[-1].xyz[i] - c3[i]
+                                   for i in range(3))
+                        rl = math.sqrt(r3[0] ** 2 + r3[1] ** 2
+                                       + r3[2] ** 2)
+                        if rl > 1e-9:
+                            r3 = (r3[0] / rl, r3[1] / rl, r3[2] / rl)
+                            dt = (r3[0] * sd3[0] + r3[1] * sd3[1]
+                                  + r3[2] * sd3[2])
+                            w3 = (r3[0] - dt * sd3[0],
+                                  r3[1] - dt * sd3[1],
+                                  r3[2] - dt * sd3[2])
+                            lnw = math.sqrt(
+                                w3[0] ** 2 + w3[1] ** 2 + w3[2] ** 2)
+                            if lnw > 1e-9:
+                                pw = proj.page(
+                                    tuple(c3[i] + w3[i] / lnw
+                                          for i in range(3)),
+                                    apply_offset=False)
+                                dw = _v2_sub(pw, pa)
+                                lw = _v2_len(dw)
+                                if lw > 1e-9:
+                                    ey = (dw[0] / lw, dw[1] / lw)
+                                    # 臂朝页面上方（水平时朝左）
+                                    if ey[1] > 1e-9 or (
+                                            abs(ey[1]) <= 1e-9
+                                            and ey[0] > 0):
+                                        ey = (-ey[0], -ey[1])
                     if ey is None:
                         if abs(sd3[2]) > 0.999:
                             ey = (ex[1], -ex[0])
@@ -1618,6 +1678,14 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
             return mid
 
     elif cls == "SUPPORT":
+        if (comp.type or "").upper().replace("_", "-").startswith(
+                "REINFORCEMENT-PAD"):
+            # 补板圈：不走管架符号（SUPPORT 符号语义是支承，补板是
+            # 贴挂点的加强弧）——anchor 取 CO-ORDS
+            at = _rider_mid(cos, eps)
+            if at is not None:
+                _draw_reinforcement_pad(canvas, proj, comp, doc, at)
+                return at
         at = _rider_edge_anchor(comp, proj) or _rider_mid(cos, eps)
         if at is not None:
             _draw_support_symbol(canvas, at, comp, proj, doc)
@@ -1628,6 +1696,10 @@ def _draw_component(canvas: _Canvas, proj: Projector, comp: Component,
         if len(eps) >= 2:
             _draw_box_on_axis(canvas, proj, eps[0], eps[1], bore_in,
                               widen=flange_widen)
+            # 三口件（INSTRUMENT-3WAY 语料 EP×3+CENTRE）：第三端起从
+            # 箱体中点拉支口线
+            for extra in eps[2:]:
+                canvas.line(_v2_mid(eps[0], eps[1]), extra, width=0.4)
             anchor = _v2_mid(eps[0], eps[1])
         elif pps and cps:
             for pp in pps:
@@ -3192,6 +3264,48 @@ _FLAT_DIRECTIONS: dict[str, Vec3] = {
     "NORTH": (0, 1, 0), "SOUTH": (0, -1, 0),
     "EAST": (1, 0, 0), "WEST": (-1, 0, 0),
 }
+
+
+def _isogen_direction(text: str | None) -> Vec3 | None:
+    """ISOGEN 方向语法 → 世界单位向量；解析失败返回 None。
+
+    两种形态（语料实测 597 阀 578 同值/19 异值，异值全为柄转）：
+    - 六向名 UP/DOWN/NORTH/SOUTH/EAST/WEST；
+    - 「A a B」角度语法：从 A 方向朝 B 方向转 a 度——N 45 E=北偏东
+      45°（水平方位），U 45 E=上东对角。允许多空格（语料 'U  .9 N'）
+      与负角；A∥B（如 N 45 S）无定义返回 None。"""
+    t = (text or "").strip().upper()
+    if not t:
+        return None
+    flat = _FLAT_DIRECTIONS.get(t)
+    if flat is not None:
+        return flat
+    parts = t.split()
+    if len(parts) != 3:
+        return None
+    # 角度语法用单字母方位（语料 'N  45 E' / 'U  .9 N'）
+    letter = {"N": (0, 1, 0), "S": (0, -1, 0), "E": (1, 0, 0),
+              "W": (-1, 0, 0), "U": (0, 0, 1), "D": (0, 0, -1)}
+    a = _FLAT_DIRECTIONS.get(parts[0]) or letter.get(parts[0])
+    b = _FLAT_DIRECTIONS.get(parts[2]) or letter.get(parts[2])
+    if a is None or b is None:
+        return None
+    try:
+        ang = float(parts[1])
+    except ValueError:
+        return None
+    dot = sum(a[i] * b[i] for i in range(3))
+    perp = tuple(b[i] - dot * a[i] for i in range(3))
+    ln = math.sqrt(sum(v * v for v in perp))
+    if ln < 1e-9:
+        return None
+    perp = tuple(v / ln for v in perp)
+    r = math.radians(ang)
+    v = tuple(math.cos(r) * a[i] + math.sin(r) * perp[i] for i in range(3))
+    ln = math.sqrt(sum(c * c for c in v))
+    if ln < 1e-9:
+        return None
+    return tuple(c / ln for c in v)
 
 
 def _reducer_flat_offset(comp: Component, big: Point, small: Point,

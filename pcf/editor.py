@@ -37,10 +37,12 @@ DIRS: dict[str, tuple[int, int, int]] = {
 # 语义同 VALVE）
 CATEGORIES = ("PIPE", "ELBOW", "FLANGE", "VALVE", "GASKET",
               "REDUCER-CONCENTRIC", "REDUCER-ECCENTRIC", "FLANGE-BLIND",
-              "CAP", "TEE", "OLET", "INSTRUMENT", "MISC-COMPONENT")
+              "CAP", "TEE", "OLET", "COUPLING", "PIPE-FIXED", "TEE-STUB",
+              "INSTRUMENT", "MISC-COMPONENT")
 
 # 变径类：选料需要双管径（大端+小端）
-REDUCING_CATEGORIES = ("REDUCER-CONCENTRIC", "REDUCER-ECCENTRIC")
+REDUCING_CATEGORIES = ("REDUCER-CONCENTRIC", "REDUCER-ECCENTRIC",
+                       "COUPLING")
 
 # 每类专属尺寸字段（GUI 编辑表单按类别动态渲染）
 CATEGORY_FIELDS: dict[str, tuple[str, ...]] = {
@@ -53,9 +55,12 @@ CATEGORY_FIELDS: dict[str, tuple[str, ...]] = {
     "REDUCER-ECCENTRIC": ("bore2", "thickness", "ecc_drop", "weight"),
     "FLANGE-BLIND": ("thickness", "weight"),
     "CAP": ("thickness", "weight"),
-    "TEE": ("bore2", "c_len", "m_len", "weight"),
+    "TEE": ("bore2", "branch_conn", "c_len", "m_len", "weight"),
     "OLET": ("bore2", "m_len", "weight"),
-    "INSTRUMENT": ("thickness", "weight"),
+    "COUPLING": ("bore2", "thickness", "weight"),
+    "PIPE-FIXED": ("weight",),
+    "TEE-STUB": ("bore2", "m_len", "weight"),
+    "INSTRUMENT": ("bore2", "branch_conn", "m_len", "thickness", "weight"),
     "MISC-COMPONENT": ("thickness", "weight"),
 }
 
@@ -69,7 +74,8 @@ DEFAULT_SKEYS = {
     "PIPE": "", "ELBOW": "ELBW", "FLANGE": "FLWN", "VALVE": "",
     "GASKET": "", "REDUCER-CONCENTRIC": "RC**",
     "REDUCER-ECCENTRIC": "RE**", "FLANGE-BLIND": "FLBL", "CAP": "CAP",
-    "TEE": "TE**", "OLET": "", "INSTRUMENT": "", "MISC-COMPONENT": "",
+    "TEE": "TE**", "OLET": "", "COUPLING": "", "PIPE-FIXED": "",
+    "TEE-STUB": "TESO", "INSTRUMENT": "", "MISC-COMPONENT": "",
 }
 
 # 预置管径表（GB/T 1047 DN 系列 mm；用户可在元件库弹窗维护）
@@ -388,6 +394,10 @@ class MaterialItem:
                                  # 件库尺寸行——等级引用行端面留空，密封面
                                  # FL 语义固定在类别里；导入时从 SKEY 尾码
                                  # 提取，同料号不同根端面拆套）
+    branch_conn: str = ""        # 支口端面（TEE 支管口/三通仪表第三端的连
+                                 # 接码；空=与 connection 同码。语料实测三
+                                 # 通仪表主端 FL×支口 SW 异码——导入按
+                                 # BRANCH1/第三 EP 尾码提取，写出时优先）
     set_id: int = 0              # 元件库 sets.id（入库定位）
 
     @property
@@ -567,6 +577,35 @@ class ChainItem:
                                 # None=未闭环
     close_kind: str = "end"     # 绑定端类型：end=主端/管线起点、
                                 # branch=支管端
+    tap_host: int = -1          # TAP 引管（2026-12-29 定稿「预览 tap 菜
+                                # 单选支管台」）：宿=支管台 placed 序号
+                                # （>=0），起点=支管台根部（挂点 centre）、
+                                # 方向=绕宿主管轴 angle 方位角——磨平焊接
+                                # 连接（不能焊的地方磨平强焊），与支管台
+                                # 之间不放焊（writer 写 TAP-CONNECTION，
+                                # 端面 PL 对齐语料）；占链节点末端照常开放
+    erection: bool = True       # 施工标记（2026-12-29 定稿对齐语料主流）：
+                                # True=现场安装件（ERECTION-ITEM）、
+                                # False=预制件（FABRICATION-ITEM）
+    direction: str = ""         # DIRECTION 柄转方向（2026-12-29 语料核
+                                # 实：578 同值/19 异值——阀杆六向正交，
+                                # 异值全在立管阀且为 N 45 E/U .9 N 角度
+                                # 语法=手柄在垂直阀杆平面内的偏转指向；
+                                # 即 SPINDLE-DIRECTION=阀柄主方向、
+                                # DIRECTION=阀柄自转方向。自由文本，
+                                # 空=不写）
+    flow: str = ""              # FLOW 流向码（语料数值型，如 1/3；
+                                # 空=不写）
+    note: str = ""              # 零件注释（2026-12-29：语料 95% MESSAGE
+                                # 锚点重合零件点——如管架段「Do Not Cut
+                                # Hole In Pipe」；非空时 writer 紧跟该件
+                                # 写 MESSAGE 记录，锚点=零件点下偏 95mm
+                                # （语料摆放惯例，避免压管线））
+    pad: bool = False           # 补板圈（2026-12-29 语料核实：74 例全部
+                                # MASTER 指向 TEE-STUB——挂件类跟随项，
+                                # writer 在该挂件记录后写 REINFORCEMENT-
+                                # PAD 块，MATERIAL-LIST EXCLUDE 不进 BOM）
+    pad_weight: float = 0.0     # 补板圈重量（WEIGHT 行，语料实测有值）
 
     @property
     def flip(self) -> bool:
@@ -590,8 +629,18 @@ class ChainCap:
 
     owner: int = -1
     on_branch: bool = False
-    kind: str = "nozzle"        # "nozzle" / "pipeline"
+    kind: str = "nozzle"        # "nozzle" / "pipeline" / "support"
     ref: str = ""
+    # —— support 支撑点专属（2026-12-29 定稿「属性框管理」）：语料
+    # SUPPORT 独立记录锚 CO-ORDS（坐标+口径），PIPE 无 tap 字段——
+    # 建模挂 owner 件沿段偏移点，写出完整 SUPPORT 记录
+    offset: float = 0.0         # 距 owner 件起点的沿段位置 mm
+    skey: str = ""              # 管架符号（语料 01HG 等）
+    item_code: str = ""         # 料号（语料惯例 "Pipe Support"）
+    desc: str = ""              # ITEM-DESCRIPTION
+    sup_dir: str = "DOWN"       # SUPPORT-DIRECTION（六向，管架来向）
+    weight: float = 0.0
+    note: str = ""              # 支撑注释（语料 SUPPORT 内嵌 MESSAGE/TEXT）
 
 
 @dataclass
@@ -623,7 +672,17 @@ class ChainModel:
 
 def cap_point(placed: list[PlacedItem], cap: ChainCap,
               chain: ChainModel) -> tuple:
-    """装饰的 CO-ORDS：起点（owner=-1）或 owner 链件开放端（支端/主末端）。"""
+    """装饰的 CO-ORDS：起点（owner=-1）、owner 链件开放端（支端/主末端）、
+    或支撑点=owner 件沿段偏移插值（kind="support"，offset mm 处）。"""
+    if cap.kind == "support" and cap.owner >= 0:
+        pi = placed[cap.owner]
+        if pi.centre is not None:
+            # CENTRE 类（弯头拐点/三通/角式阀中心/OLET 挂点）：支撑锚
+            # 中心，位置不可选（2026-12-29 定稿）
+            return pi.centre
+        dl = math.dist(pi.p1, pi.p2)
+        t = min(max(cap.offset / dl, 0.0), 1.0) if dl > 1e-9 else 0.0
+        return tuple(a + (b - a) * t for a, b in zip(pi.p1, pi.p2))
     if cap.owner < 0:
         return tuple(chain.start)
     pi = placed[cap.owner]
@@ -822,6 +881,7 @@ class ComponentsLibrary:
                          ("bolt_hole_dia", "REAL NOT NULL DEFAULT 0"),
                          ("bolt_ref_rating", "TEXT NOT NULL DEFAULT ''"),
                          ("root_conn", "TEXT NOT NULL DEFAULT ''"),
+                         ("branch_conn", "TEXT NOT NULL DEFAULT ''"),
                          ("angle", "REAL NOT NULL DEFAULT 0")):
             if col not in size_cols:
                 try:
@@ -1105,13 +1165,14 @@ class ComponentsLibrary:
                 flange_thickness=float(r[15] or 0),
                 bolt_hole_dia=float(r[16] or 0),
                 bolt_ref_rating=r[17] or "",
-                root_conn=r[18] or "")
+                root_conn=r[18] or "",
+                branch_conn=r[19] or "")
                 for r in conn.execute(
                 "SELECT s.set_id,t.category,t.item_code,t.set_name,"
                 "s.bore,s.bore2,s.thickness,s.bend_radius,s.angle,s.c_len,"
                 "s.m_len,s.ecc_drop,s.rating,s.weight,"
                 "s.bolt_holes,s.flange_thickness,s.bolt_hole_dia,"
-                "s.bolt_ref_rating,s.root_conn "
+                "s.bolt_ref_rating,s.root_conn,s.branch_conn "
                 "FROM sizes s JOIN sets t ON t.id=s.set_id "
                 "ORDER BY t.category,t.item_code,t.set_name,s.bore,s.bore2,"
                 "s.rating"
@@ -1149,7 +1210,7 @@ class ComponentsLibrary:
                     "UPDATE sizes SET thickness=?,bend_radius=?,angle=?,"
                     "c_len=?,m_len=?,ecc_drop=?,weight=?,"
                     "bolt_holes=?,flange_thickness=?,bolt_hole_dia=?,"
-                    "bolt_ref_rating=?,root_conn=? "
+                    "bolt_ref_rating=?,root_conn=?,branch_conn=? "
                     "WHERE id=?",
                     (item.thickness, item.bend_radius, item.angle,
                      item.c_len, item.m_len, item.ecc_drop, item.weight,
@@ -1158,14 +1219,15 @@ class ComponentsLibrary:
                      float(item.bolt_hole_dia or 0),
                      item.bolt_ref_rating or "",
                      (item.root_conn or "").strip().upper(),
+                     (item.branch_conn or "").strip().upper(),
                      existing[0]))
             else:
                 conn.execute(
                     "INSERT INTO sizes(set_id,bore,bore2,thickness,"
                     "bend_radius,angle,c_len,m_len,ecc_drop,"
                     "rating,weight,bolt_holes,flange_thickness,"
-                    "bolt_hole_dia,bolt_ref_rating,root_conn) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "bolt_hole_dia,bolt_ref_rating,root_conn,branch_conn) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (tid, item.bore, item.bore2, item.thickness,
                      item.bend_radius, item.angle, item.c_len, item.m_len,
                      item.ecc_drop,
@@ -1174,7 +1236,8 @@ class ComponentsLibrary:
                      float(item.flange_thickness or 0),
                      float(item.bolt_hole_dia or 0),
                      item.bolt_ref_rating or "",
-                     (item.root_conn or "").strip().upper()))
+                     (item.root_conn or "").strip().upper(),
+                     (item.branch_conn or "").strip().upper()))
         item.set_id = tid      # 写回（新建套时调用方立即可引用）
         self.load()
 
@@ -1228,8 +1291,25 @@ class ComponentsLibrary:
         流程自动建等级用；元件库落库时只写尺寸）。"""
         out: dict[tuple, MaterialItem] = {}
         for pl in doc.pipelines:
+            # 预扫同管线直管段（PIPE/PIPE-FIXED 双 EP）：OLET/TEE-STUB 宿主
+            # 径推断用——语料 TEE-STUB 的 CENTRE-POINT 无尾随宿主径
+            segs: list[tuple[tuple, tuple, float]] = []
+            for c2 in pl.components:
+                if c2.type.upper() in ("PIPE", "PIPE-FIXED") \
+                        and len(c2.end_points) >= 2:
+                    a, b = c2.end_points[0].xyz, c2.end_points[1].xyz
+                    if a != b:
+                        segs.append((a, b,
+                                     float(c2.end_points[0].bore or 0)))
             for c in pl.components:
-                cat = c.type.upper()
+                raw = c.type.upper()
+                cat = raw
+                # 角式/三通变体归主类（leg 是放置参数不入库；VALVE-ANGLE
+                # →VALVE、INSTRUMENT-ANGLE/3WAY→INSTRUMENT，尺寸行通用）
+                if cat == "VALVE-ANGLE":
+                    cat = "VALVE"
+                elif cat in ("INSTRUMENT-ANGLE", "INSTRUMENT-3WAY"):
+                    cat = "INSTRUMENT"
                 if cat not in CATEGORIES:
                     continue
                 code = c.get("ITEM-CODE") or ""
@@ -1245,23 +1325,59 @@ class ComponentsLibrary:
                     weight = 0.0
                 bore = float((eps[0].bore if eps else
                               (centres[0].bore if centres else 0)) or 0)
+                if bore <= 0 and cat in ("OLET", "TEE-STUB") and centres:
+                    # 宿主径推断：挂点落在（距线段≤1mm、投影在段内）的
+                    # 同管线直管段口径；推断不到跳过该行——不能用支径冒
+                    # 充宿主径（选料大端过滤会落错档）
+                    c0 = centres[0].xyz
+                    for sa, sbp, sbore in segs:
+                        if sbore <= 0:
+                            continue
+                        ab = tuple(sbp[k] - sa[k] for k in range(3))
+                        l2 = sum(vv * vv for vv in ab)
+                        if l2 < 1e-9:
+                            continue
+                        tt = sum((c0[k] - sa[k]) * ab[k]
+                                 for k in range(3)) / l2
+                        if 0.0 <= tt <= 1.0:
+                            d2 = sum((c0[k] - (sa[k] + ab[k] * tt)) ** 2
+                                     for k in range(3))
+                            if d2 <= 1.0:
+                                bore = sbore
+                                break
                 if bore <= 0:
                     continue
                 bore2 = 0.0
                 if cat in REDUCING_CATEGORIES and len(eps) >= 2 \
                         and eps[1].bore:
                     bore2 = float(eps[1].bore)
-                elif cat in ("TEE", "OLET") and branches:
+                elif cat in ("TEE", "OLET", "TEE-STUB") and branches:
                     bore2 = float(branches[0].bore or 0)
+                elif raw == "INSTRUMENT-ANGLE" and len(eps) >= 2 \
+                        and eps[1].bore:
+                    bore2 = float(eps[1].bore)
+                elif raw == "INSTRUMENT-3WAY" and len(eps) >= 3 \
+                        and eps[2].bore:
+                    # 三通仪表：EP1/EP2=直通两端（同径），EP3=支口——
+                    # 支径取第三端，不是第二端
+                    bore2 = float(eps[2].bore)
                 thk = c_len = m_len = ecc = 0.0
                 # 占距厚度=两端点距离；仪表/杂项同为 EP=2 直通占距件
                 # （2026-12-29 补：白名单原漏这两类，导入厚度恒 0）
                 if cat in ("FLANGE", "VALVE", "GASKET", "FLANGE-BLIND",
                            "CAP", "REDUCER-CONCENTRIC",
                            "REDUCER-ECCENTRIC", "INSTRUMENT",
-                           "MISC-COMPONENT") and len(eps) >= 2:
+                           "MISC-COMPONENT", "COUPLING") and len(eps) >= 2:
                     dist = math.dist(eps[0].xyz, eps[1].xyz)
-                    if cat == "REDUCER-ECCENTRIC" and len(eps) >= 2:
+                    if raw in ("VALVE-ANGLE", "INSTRUMENT-ANGLE") \
+                            and centres:
+                        # 角式：两端点直线距离是斜边，占距（臂长）取
+                        # 拐点两侧较长腿
+                        thk = round(max(math.dist(eps[0].xyz,
+                                                  centres[0].xyz),
+                                        math.dist(centres[0].xyz,
+                                                  eps[1].xyz)))
+                    elif cat == "REDUCER-ECCENTRIC" and len(eps) >= 2:
                         # 偏心变径端点差含落差：厚度取轴向投影
                         # （勾股扣掉落差，否则占距被落差放大）
                         raw_ecc = abs(eps[1].z - eps[0].z)
@@ -1274,7 +1390,11 @@ class ComponentsLibrary:
                     if branches:
                         m_len = round(math.dist(centres[0].xyz,
                                                 branches[0].xyz))
-                if cat == "OLET" and branches and centres:
+                if raw == "INSTRUMENT-3WAY" and centres and len(eps) >= 3:
+                    # 三通仪表：直通跨距已入 thk；腿1/支腿按拐点求
+                    c_len = round(math.dist(eps[0].xyz, centres[0].xyz))
+                    m_len = round(math.dist(centres[0].xyz, eps[2].xyz))
+                if cat in ("OLET", "TEE-STUB") and branches and centres:
                     m_len = round(math.dist(centres[0].xyz,
                                             branches[0].xyz))
                 if cat == "ELBOW" and centres:
@@ -1297,6 +1417,12 @@ class ComponentsLibrary:
                 # /BW），一个套内根端面恒定
                 root = (flange_root_conn(c.get("SKEY") or "")
                         if cat in ("FLANGE", "FLANGE-BLIND") else "")
+                # 支口端面（TEE 支管口/三通仪表第三端；空=与主端同码）
+                bconn = ""
+                if cat == "TEE" and branches:
+                    bconn = branches[0].connection_type or ""
+                elif raw == "INSTRUMENT-3WAY" and len(eps) >= 3:
+                    bconn = eps[2].connection_type or ""
                 set_name = spec if spec else ""
                 if root:
                     set_name = f"{set_name}/{root}" if set_name else root
@@ -1325,7 +1451,10 @@ class ComponentsLibrary:
                         angle=angle,
                         c_len=(c_len if cat == "TEE" else 0.0),
                         m_len=m_len, ecc_drop=ecc,
-                        weight=weight, root_conn=root)
+                        weight=weight, root_conn=root,
+                        branch_conn=(bconn
+                                     if bconn != (eps[0].connection_type
+                                                  if eps else "") else ""))
         return list(out.values())
 
     def import_document(self, doc, specs: "SpecsLibrary | None" = None,
@@ -1717,6 +1846,7 @@ class SpecsLibrary:
                     flange_thickness=src.flange_thickness,
                     bolt_hole_dia=src.bolt_hole_dia,
                     root_conn=src.root_conn,
+                    branch_conn=src.branch_conn,
                     bolt_ref_rating=ref.bolt_ref)
                 key = (mi.category, mi.item_code, mi.set_name, mi.bore,
                        mi.bore2, mi.rating)
@@ -1812,7 +1942,7 @@ def tee_m(mi) -> float:
 def span_of(mi, length: float) -> float:
     """元件沿主管方向的占距。"""
     cat = mi.category
-    if cat == "PIPE":
+    if cat in ("PIPE", "PIPE-FIXED"):
         return length
     if cat == "ELBOW":
         return elbow_radius(mi)
@@ -1875,9 +2005,10 @@ def build_chain(chain: ChainModel,
         cat = mi.category
         if cat not in CATEGORIES:
             raise ChainError(f"第 {i + 1} 件类别不支持：{cat}")
-        # 挂件模式（OLET 贴主管中部）：不占链节点，中心=宿主管段沿线
+        # 挂件模式（OLET/TEE-STUB 贴主管中部）：不占链节点，中心=宿主管段
+        # 沿线
         if it.host >= 0:
-            if cat != "OLET":
+            if cat not in ("OLET", "TEE-STUB"):
                 raise ChainError(f"第 {i + 1} 件：只有支管台/管台类可挂"
                                  "主管段")
             if not (0 <= it.host < len(placed)) \
@@ -1909,7 +2040,22 @@ def build_chain(chain: ChainModel,
                                      branch_vec=bvec, branch_point=_q(bpt),
                                      end_closed=True))
             continue
-        if it.on_branch:
+        # TAP 引管：起点=支管台根部（挂点 centre），方向=绕宿主管轴
+        # it.angle 方位角（转角框，同支管方位语义）。不消费任何端点
+        # （磨平连接非焊接非端口对接），占链节点（末端照常开放续接）
+        if it.tap_host >= 0:
+            if not (0 <= it.tap_host < len(placed)) \
+                    or placed[it.tap_host].item.material.category \
+                    not in ("OLET", "TEE-STUB") \
+                    or placed[it.tap_host].centre is None:
+                raise ChainError(
+                    f"第 {i + 1} 件 TAP 连接无效：#{it.tap_host + 1} 不是"
+                    "已放置的支管台")
+            ole = placed[it.tap_host]
+            base = ole.centre
+            d = rotate_about(ole.in_vec, basis_for(ole.in_vec), it.angle)
+            owner_kind = None
+        elif it.on_branch:
             if not (0 <= it.parent < len(placed)) \
                     or placed[it.parent].branch_point is None:
                 raise ChainError(
@@ -1941,19 +2087,19 @@ def build_chain(chain: ChainModel,
             owner_kind = (last_chain, False)
         # 端口对接校验：目标端件与新件的端面声明齐全时必须在白名单内
         #（起点无类型不查；挂件贴主管中部在上方已 continue 不经过这里）
-        if port_mates and owner_kind[0] >= 0:
+        if port_mates and owner_kind is not None and owner_kind[0] >= 0:
             tconn = chain.items[owner_kind[0]].material.connection
             if not port_mates_ok(tconn, mi.connection, port_mates):
                 raise ChainError(
                     f"第 {i + 1} 件（{mi.item_code or cat}）端面 "
                     f"{mi.connection} 不能与 #{owner_kind[0] + 1} 的端面 "
                     f"{tconn} 直接对接：请在元件库「端口对接表」添加该组合")
-        if cat == "PIPE" and it.length <= 0:
+        if cat in ("PIPE", "PIPE-FIXED") and it.length <= 0:
             raise ChainError(
                 f"第 {i + 1} 件（{mi.item_code}）直管长度必须大于 0")
         if cat in ("VALVE", "GASKET", "FLANGE", "FLANGE-BLIND", "CAP",
                    "REDUCER-CONCENTRIC", "REDUCER-ECCENTRIC",
-                   "INSTRUMENT", "MISC-COMPONENT") \
+                   "INSTRUMENT", "MISC-COMPONENT", "COUPLING") \
                 and mi.thickness <= 0:
             raise ChainError(
                 f"第 {i + 1} 件（{mi.item_code}）占距无效："
@@ -2040,7 +2186,9 @@ def build_chain(chain: ChainModel,
                                          centre=_q(centre),
                                          in_vec=tuple(d), out_vec=tuple(d),
                                          branch_vec=bvec, branch_point=_q(bpt)))
-        elif cat == "OLET":
+        elif cat in ("OLET", "TEE-STUB"):
+            # 挂件几何：中心=贴点，支口=绕轴旋转 tee_m（TEE-STUB 语料
+            # 形态同 OLET：CENTRE-POINT 宿主径 + BRANCH1-POINT 支径）
             bvec = rotate_about(d, basis_for(d), it.branch_angle)
             bpt = (base[0] + bvec[0] * tee_m(mi),
                    base[1] + bvec[1] * tee_m(mi),
@@ -2049,10 +2197,11 @@ def build_chain(chain: ChainModel,
                                      centre=_q(base),
                                      in_vec=tuple(d), out_vec=tuple(d),
                                      branch_vec=bvec, branch_point=_q(bpt)))
-        elif cat == "VALVE" and it.leg == "angle":
-            # 角式阀（2026-12-27 定稿）：链在阀处转向，几何同弯头——占距
-            # 即臂长（进/出端口各距拐点一个占距），CENTRE=拐点；写出双
-            # EP 垂直 + CENTRE-POINT，渲染端走通用拐点分支摆链式位
+        elif cat in ("VALVE", "INSTRUMENT") and it.leg == "angle":
+            # 角式阀/角式仪表（2026-12-27 定稿）：链在件处转向，几何同
+            # 弯头——占距即臂长（进/出端口各距拐点一个占距），CENTRE=
+            # 拐点；写出双 EP 垂直 + CENTRE-POINT（类型名 VALVE-ANGLE/
+            # INSTRUMENT-ANGLE），渲染端走通用拐点分支摆链式位
             out = rotate_about(d, basis_for(d), it.angle)
             centre = (base[0] + d[0] * span, base[1] + d[1] * span,
                       base[2] + d[2] * span)
@@ -2062,10 +2211,10 @@ def build_chain(chain: ChainModel,
                                      in_vec=tuple(d), out_vec=out,
                                      turn_angle=it.angle))
             d = out
-        elif cat == "VALVE" and it.leg == "tee":
-            # 三通式阀：直通占距 + 支管端（同 TEE 几何与腿1/腿2/腿3 三
-            # 选参考端，支距用 tee_m——m_len 空=支径 NPS 兜底），写出
-            # BRANCH1-POINT，支管端开放
+        elif cat in ("VALVE", "INSTRUMENT") and it.leg == "tee":
+            # 三通式阀/三通仪表：直通占距 + 支管端（同 TEE 几何与腿1/
+            # 腿2/腿3 三选参考端，支距用 tee_m——m_len 空=支径 NPS 兜
+            # 底），写出 BRANCH1-POINT（三通仪表写第三 EP），支管端开放
             if it.ref_leg == 3:
                 mvec = rotate_about(d, basis_for(d), it.branch_angle)
                 m = tee_m(mi)
@@ -2148,7 +2297,8 @@ def build_chain(chain: ChainModel,
             placed.append(PlacedItem(it, _q(base), _q(p2),
                                      in_vec=tuple(d), out_vec=tuple(d),
                                      end_closed=cat in END_CLOSED_CATEGORIES))
-        used_ends.add(owner_kind)
+        if owner_kind is not None:
+            used_ends.add(owner_kind)
         last_chain = i
         if cat in END_CLOSED_CATEGORIES:
             used_ends.add((i, False))
@@ -2165,6 +2315,9 @@ def open_ends(chain: ChainModel, placed: list[PlacedItem]) -> list[OpenEnd]:
     for i, it in enumerate(chain.items):
         if it.host >= 0:
             continue          # 挂件：不占链，支端在 placed 循环里出
+        if it.tap_host >= 0:
+            last = i          # TAP 起点：不占父端/不占链尾端（磨平连接），
+            continue          # 末端照常开放
         if it.on_branch:
             last = i          # 支管接驳只占支端（并集处 (parent,True)），
             continue          # 不占父件主端——三通支管接续后主尖仍开放

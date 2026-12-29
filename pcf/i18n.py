@@ -369,6 +369,69 @@ _EN = {
     "从「{a}」到「{b}」\nΔX（东）= {x:g}\nΔY（北）= {y:g}\nΔZ（上）= {z:g}\n空间直线距离 = {dt:g} mm":
         "From \"{a}\" to \"{b}\"\nΔX (east) = {x:g}\nΔY (north) = {y:g}\n"
         "ΔZ (up) = {z:g}\nStraight-line distance = {dt:g} mm",
+    # ---- 规格组 / 施工标记（2026-12-29 对齐语料属性行） ----
+    "规格组（写入管线与每件）": "Spec Group (header + every item)",
+    "保温规格": "Insulation spec",
+    "油漆规格": "Painting spec",
+    "伴热规格": "Tracing spec",
+    "特殊规格": "Misc spec 3",
+    "保温层": "Insulation",
+    "空值不写行 · 保温层 ON 出 INSULATION ON":
+        "Empty = omit line · ON emits INSULATION ON",
+    "柄转方向": "Handwheel swing",
+    "主方向=阀柄方向；此处=手柄自转偏转，可填 N 45 E 等角度语法":
+        "Main dir = valve handle; this = handwheel swing, accepts "
+        "angle syntax like N 45 E",
+    "空=不写行": "Empty = omit line",
+    "施工标记": "Erection flag",
+    "现场件": "Erected item",
+    "预制件": "Prefabricated item",
+    "流向码": "Flow code",
+    "注释": "Note",
+    "注释随零件写入 MESSAGE，预览不显示":
+        "Note is written as MESSAGE with the part; hidden in preview",
+    "支撑点": "Support points",
+    "位置(mm)": "Offset (mm)",
+    "管架符号": "Support SKEY",
+    "料号": "Item code",
+    "描述": "Description",
+    "支撑方向": "Support dir",
+    "重量": "Weight",
+    "补板圈": "Reinforcement pad",
+    "✕ 删除": "✕ Delete",
+    "＋添加支撑": "＋ Add support",
+    "位置/重量需为数字": "Offset / weight must be numbers",
+    "（无）": "(none)",
+    "⛰ 放支撑点": "⛰ Place support",
+    "支撑点：在预览里点直管段选位置":
+        "Support: click a straight pipe in the preview to pick position",
+    "支管台：预览点直管弹菜单挂；活动端在直管上时面板放置直接挂该管":
+        "Olet: click a pipe in preview for the menu; panel place uses "
+        "the pipe at the active end",
+    "挂支管台：#{n} {c} L={l:g}":
+        "Mount olet on #{n} {c} L={l:g}",
+    "（选料列表无支管台——先选等级/管径）":
+        "(no olet in pick list — choose spec/bore first)",
+    "距段起点(mm)（0~{s:g}）":
+        "Offset from segment start (mm) (0~{s:g})",
+    "面板放置支管台只作用于活动端处的直管——请在预览里点直管（弹菜单挂支管台）":
+        "Panel placement mounts only the pipe at the active end — "
+        "click a pipe in the preview instead",
+    "☆ 放 TAP":
+        "☆ Place TAP",
+    "TAP：从支管台 #{n} 根部出发——出管方位=转角，选料放置":
+        "TAP: from olet #{n} root — direction = turn angle, pick a part",
+    "（无支管台——先放置支管台）":
+        "(no olet — place one first)",
+    "TAP 引管暂不支持弯管":
+        "TAP branch does not support bent pipe yet",
+    "支撑点：零件 #{n} 距段起点 {d:g} mm（属性框中确认）":
+        "Support: part #{n} at {d:g} mm from segment start (confirm in props)",
+    "支撑点：零件 #{n} 锚 CENTRE（补管架符号后保存）":
+        "Support: part #{n} anchored at CENTRE (fill SKEY then save)",
+    "该零件无中心点——支撑位置(mm)在属性框里填":
+        "This part has no centre point — fill support offset (mm) in props",
+    "保存标记": "Save Flags",
     # ---- 元件库弹窗 ----
     "元件库": "Component Library",
     "元件库：": "Component library: ",
@@ -597,6 +660,23 @@ _EN = {
     "支管台支管=绕管轴旋转｜宿主=预览点击直管段（点击位置=挂点距离）":
         "Olet branch = rotated about the pipe axis | host = click a straight "
         "segment in preview (click position = tie-in distance)",
+    "支管台/管台支管=绕管轴旋转｜宿主=预览点击直管段（点击位置=挂点距离）":
+        "Olet/stub branch = rotated about the pipe axis | host = click a "
+        "straight segment in preview (click position = tie-in distance)",
+    "三通仪表支管=绕主管轴旋转":
+        "3-way instrument branch = rotated about the run axis",
+    "TAP 引管只支持直管/定长短节":
+        "Tap branch pipes only support PIPE / fixed-length nipples",
+    "TAP 引管：转角=出管方位（绕支管台宿主管轴）":
+        "Tap branch: turn angle = branch azimuth (about the olet's host "
+        "pipe axis)",
+    "取消 TAP 模式": "Cancel TAP mode",
+    "已取消 TAP 模式": "TAP mode cancelled",
+    "支口端面(空=同主端)": "Branch-end face (blank = same as run end)",
+    "柄转方向=手柄/指针自转偏转（可填 N 45 E 等角度语法）":
+        "Direction = handle/pointer twist offset "
+        "(angle syntax like N 45 E is accepted)",
+    "挂点距离": "Tie-in distance",
     "支距 M={m:g}mm；": "Branch M={m:g}mm; ",
     "偏心落差 {e:g}mm｜平侧朝向=转角：0° 朝下、180° 朝上":
         "Eccentric drop {e:g}mm | flat side = turn angle: 0° down, 180° up",
@@ -605,6 +685,9 @@ _EN = {
         "right-hand rule)",
     "角式阀 VA：链在阀处转向（几何同弯头）":
         "Angle valve VA: the chain turns at the valve "
+        "(same geometry as an elbow)",
+    "角式仪表 CA：链在件处转向（几何同弯头）":
+        "Angle instrument CA: the chain turns at the instrument "
         "(same geometry as an elbow)",
     "方向 {d}｜阀柄：点预览阀门循环四方位，右键看属性":
         "Direction {d} | stem: click the valve in preview to cycle the four "

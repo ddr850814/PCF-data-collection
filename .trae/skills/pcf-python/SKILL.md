@@ -1,6 +1,6 @@
 ---
 name: pcf-python
-description: PCF_Python 项目速查——模块地图、ALIAS.asc 符号库同步、PyInstaller 打包 exe、中文一行式提交规范。Use when 用户要求同步符号库、打包 exe、提交代码或了解本项目结构。Do not use for 与本项目无关的通用 Python 问题。
+description: PCF_Python 项目速查——模块地图、管线建模定稿规则、ALIAS.asc 符号库同步、PyInstaller 打包 exe、中文一行式提交规范。Use when 用户要求同步符号库、打包 exe、提交代码或了解本项目结构与建模规则。Do not use for 与本项目无关的通用 Python 问题。
 ---
 
 # PCF_Python 项目速查
@@ -17,7 +17,9 @@ PCF → 单线轴测图（ISO）渲染器：`pcf/` 渲染引擎 + ttkbootstrap G
 - `pcf/asc_symbols.py` + `symbols/ALIAS.asc` — Isogen .ASC 符号库单源（315 符号，先到先得）+ 阀体→阀柄 skey 厂商配对
 - `pcf/skeys.py` — 分类/连接语义 + mirror 权威表（mirror_from_skey：skeys.json symbols 段，源 Smart3D SystemMaterialData.xml，0=none/1=flow dependent/2=reducing/3=flanged end；先精确后 `**` 通配，缺表 None）
 - `pcf_renderer.py` — CLI 批量渲染与 GUI 预览适配层（render_set 按目录缓存、作用域=目录本身非递归；render_pcf_files 批量=续接严格作用域+输出镜像输入目录；render_merged_pdf 合并出图）
-- `pcf_app.py` — GUI（管线清单勾选出图、合并出图、矢量预览、单击焊点改号 + 编号 JSON 导入导出）
+- `pcf/editor.py` — **管线建模数据层**：元件库 components.db（bore_table/sets/sizes 三库定稿——库只存尺寸）+ 等级库 specs.db（specs/spec_refs 引用+口径范围，选料=引用套∩范围）+ 放置模型（ChainItem/ChainCap/build_chain 逐件几何重放+校验，ChainError 中文报错）；建模无持久化（内存会话）
+- `pcf/writer.py` — **建模链→合成 PCF**（build_document/save_chain）：类型名映射、双 EP、_auto_welds 自动焊（两边可焊才有焊点）、_auto_bolts 法兰螺栓、TAP-CONNECTION/END-POSITION/SUPPORT/MESSAGE/MATERIALS 段
+- `pcf_app.py` — GUI（管线清单勾选出图、合并出图、矢量预览、单击焊点改号 + 编号 JSON 导入导出、**管线建模面板**——builder 闭包 st["items"] → make_chain → build_chain → build_document → 预览）
 - `PCF收集器.spec` + `version_info.py` — PyInstaller 打包配置与版本信息
 
 ## 符号库同步（vendor 更新 BSF.asc 后）
@@ -43,6 +45,8 @@ PATH="$HOME/upx:$PATH" py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 
 - **全量回归与 git push 仅在用户明确要求时执行**——平时改完直接提交 + 按需打包 exe
 - 冒烟/小样本自测不受此限，但别自行扩大到全量
+- 建模冒烟基线（全 PASS）：`for f in tap support note spec_flags rootconn auto_weld tee_leg3 auto_bolt types8 types8_render; do py -3 temp/${f}_smoke.py; done` + 探针 `py -3 temp/{delete_cascade_probe,writer_endseq_probe}.py`；翻译缺口 `py -3 temp/i18n_check.py`（tr(变量) 15 处为已核对误报）
+- 出图回归（9 样本）：`py -3 temp/regress_alias.py temp/regress_checkNN` → `py -3 temp/cmp_pdfs.py temp/regress_base2 temp/regress_checkNN`（BR3S-00002 1 异=DIRECTION 柄转预期修正，用户已认可）；语料在 `C:\新建文件夹\童轶苓`
 
 ## 提交规范
 
@@ -53,6 +57,20 @@ PATH="$HOME/upx:$PATH" py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 ## 定稿规则总账（只记现行结论）
 
 - **总纲·所见即所得**：图面**事实层**不能无中生有、不能歪曲事实——表现形式（不按比例、链式摆直、示意画法、档位撑长）可随便改造；接头/焊点画在模型声明位置、方向与配件与管段都不发明。**数据缺陷不改程序迁就**：PCF 数据本身的问题（错位/缺段/伴随记录端点交叉）如实呈现、不打渲染器补丁
+
+### 管线建模（editor/writer/builder，2026-12-25~29 分批定稿）
+- **架构链**：builder 闭包 `st["items"]`（ChainItem 列表）→ `make_chain()` → `build_chain()`（几何重放+端口对接白名单校验）→ `build_document()` → 预览/出图；预览走 `save_chain(include_notes=False)` 剥注释。建模 UI 交互全经 `self._builder_api` 字典桥（replace/set_leg/set_flags/delete/pick_end/olet_menu/support_mode…）
+- **类别注册表**（editor.py 顶部，新类别四处同步）：CATEGORIES（含 COUPLING/PIPE-FIXED/TEE-STUB）/CATEGORY_FIELDS（INSTRUMENT 含 bore2/branch_conn/m_len）/DEFAULT_SKEYS（TEE-STUB=TESO；COUPLING/PIPE-FIXED 空=不兜底）/REDUCING_CATEGORIES（含 COUPLING）/END_CLOSED_CATEGORIES（FLANGE-BLIND/CAP）；build_chain 的占距 thickness≤0 校验列表要同步
+- **出腿变体类型名**（writer）：VALVE+leg=angle→`VALVE-ANGLE`、INSTRUMENT+angle→`INSTRUMENT-ANGLE`（双 EP 异径 EP1 大端+CENTRE 拐点）、INSTRUMENT+tee→`INSTRUMENT-3WAY`（三 END-POINT+CENTRE，语料无 BRANCH1）；SKEY 兜底 AV\*\*/CA\*\*/S3\*\*；放置按 skey 前缀自动判腿（VA/CA=angle、S3=tee）；`from_document` 变体归主类入库（leg 是放置参数不入库）
+- **REINFORCEMENT-PAD**：OLET/TEE-STUB 属性框勾「补板圈」（ChainItem.pad/pad_weight）→ writer 跟随挂件占号写独立组件（MASTER=挂件号、CO-ORDS+宿主径、MATERIAL-LIST EXCLUDE 不进 BOM、CONTINUATION、WEIGHT）；渲染 SUPPORT 分支拦截画支口方向半月弧
+- **END-POSITION-OPEN/CLOSED**（writer 顶层块、无组件号）：开放端 OPEN（起点物理开放+open_ends 端点；管口/接图线 cap 占用的端不写——END-CONNECTION 已表达；挂件贴主管中心不是端）；CAP/盲板端 CLOSED；语料序 END-POSITION→END-CONNECTION
+- **TAP 连接**（磨平焊接）：预览 ☆放TAP 菜单选支管台→`tap_to`（预填支管方位角+启用转角框；「取消 TAP 模式」菜单项退出）→ 放置**限直管/定长短节**→ChainItem.tap_host（起点=支管台根部、方位角=转角框）→ writer 写 TAP-CONNECTION（CO-ORDS+口径+端面 PL；连接由记录声明不放焊）；级联删：支管台删→TAP 引管删→引出链删
+- **支撑点**：属性框「支撑点」区管理（沿段偏移/SKEY/料号/描述/方向/重量/注释，ChainCap support 字段）；CENTRE 类件（弯头/三通/OLET 挂点）锚中心不可选位；writer 写完整 SUPPORT 记录（CO-ORDS+口径+SUPPORT-DIRECTION+NAME+MESSAGE/TEXT 注释内嵌）
+- **零件注释**：ChainItem.note → writer 紧跟该件写 MESSAGE（锚点=零件点下偏 95mm，语料摆放惯例）；预览剥除
+- **规格组**：builder 面板四 SPEC+保温层下拉（默认值读图框设置标题栏字段 `_title_field_default`）→ `spec_group` 参数 → 管线头+每件同写（空值不写行；INSULATION ON 裸行）
+- **支口端面 branch_conn**（2026-12-29 复查补）：MaterialItem 字段+sizes 表列（旧库 ALTER 自动迁移）+表单下拉（TEE/INSTRUMENT）；writer TEE BRANCH1 与 3WAY 第三 EP 优先用（空=主端码）；导入按 TEE BRANCH1 尾码/3WAY 第三 EP 尾码提取（语料实测主端 FL×支口 SW 异码）
+- **导入回读**（from_document）：变体归主类；INSTRUMENT-3WAY 支径=第三 EP（EP1/EP2=直通同径）；TEE-STUB 宿主径=过挂点（距段≤1mm）同管线直管推断（语料 CENTRE 无尾随宿主径），推断不到跳过——**不得用支径冒充宿主径**；角式变体占距=拐点两侧较长腿
+- **复查修复铁律（2026-12-29 十四项）**：①`delete_at` 级联种子=host/tap_host/支端子件+TAP 引管的主管延续；级联项**全体子件**级联（原只级联支端链→延续管 parent 悬空错挂链报错）；caps 重建必须 `_dc_replace`（手工重建 ChainCap 丢支撑字段）；tap_active 序号随删修正（被删清空/前移）②TEE-STUB 的 TESO 形状符号**不走 skey 尾码推导**（SO→FL 误判→支管口焊全漏）→归 _DEFAULT_BW_CATS 默认 BW；OLET 语料尾码（WTBW/HCSW）是真实端面不例外③**角式件（leg=angle）EP 端序不翻转**——build_chain 角式几何 p1 恒=进端，flip 无意义，writer `_flip` 排除角式（否则 EP1 大端落到 p2 出端几何/数据错位）④COUPLING/角式仪表变径端序在 `_ref_fits`/`_end_bore`/writer EP 三处同步（角式出端恒小端）⑤TAP armed 限直管类别防脏链⑥属性框 `replace_at` 全类别分支（曾整段死代码挂在 set_leg 的 return 之后——插入函数要查不可达代码）⑦属性框角度读取/赋值分派 INSTRUMENT 出腿（angle=链转向/tee=支管方位），S3 仪表启用转角框默认 0
 
 ### 符号镜像（mirror）与角式仪表
 - mirror 权威表（skeys.json）：1=flow dependent（FLOW=2 时 flip_x 按跨距中点整符 X 轴镜像，内置流向箭头反向；FLOW 0/1/3 不翻）；3=flanged end；2=reducing（轴向按孔径翻转未实现，RE** 偏心已有 ecc_dir 镜像）；缺表回退族名启发式（CK/VTM）

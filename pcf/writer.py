@@ -31,9 +31,11 @@
 
 from __future__ import annotations
 
+from uuid import uuid4
+
 from . import geometry
 from .editor import (DEFAULT_SKEYS, ChainModel, bolt_len_description,
-                     build_chain, cap_point, round_up_len)
+                     build_chain, cap_point, open_ends, round_up_len)
 from .skeys import connection_from_skey
 from .model import AttrLine, Component, PcfDocument, Pipeline
 
@@ -80,6 +82,11 @@ def _attr(key: str, value: str) -> AttrLine:
     return AttrLine(f"{_INDENT}{key}    {value}")
 
 
+def _new_uci() -> str:
+    """S3D 风格唯一构件号 UCI（大写 GUID，8-4-4-4-12）；每件独立。"""
+    return str(uuid4()).upper()
+
+
 # 可焊接端面码（2026-12-28 定稿「两边都能焊接才有焊点」）：BW 对焊、
 # SW 承插焊、PE/PL 平端（平端对碰即对焊）。两端都必须在此集合才放自动
 # 焊；空端面（未声明）与机械端（FL/WA/SC/THD/CP/PF）不放
@@ -94,11 +101,18 @@ def _joint_weldable(conn_a: str, conn_b: str) -> bool:
 
 
 def _end_bore(pi, at_p1: bool) -> float:
-    """接头端口径：变径按端序取大小端（flip 对调），其余同径。"""
+    """接头端口径：变径按端序取大小端（flip 对调），其余同径。
+
+    角式仪表（INSTRUMENT-ANGLE 异径 150→100）：p1 恒为大端（角式几何
+    不支持翻转——链在件处转向，进端固定），无 flip 语义。"""
     mi = pi.item.material
-    if mi.category.startswith("REDUCER") and mi.bore2:
-        big_at_p1 = not pi.item.flip     # 未翻转：p1=大端
-        return mi.bore if (at_p1 == big_at_p1) else mi.bore2
+    if mi.category.startswith("REDUCER") or mi.category == "COUPLING":
+        if mi.bore2:
+            big_at_p1 = not pi.item.flip     # 未翻转：p1=大端
+            return mi.bore if (at_p1 == big_at_p1) else mi.bore2
+    elif (mi.category == "INSTRUMENT" and pi.item.leg == "angle"
+          and mi.bore2):
+        return mi.bore if at_p1 else mi.bore2
     return mi.bore
 
 
@@ -126,6 +140,10 @@ def _auto_welds(placed, chain=None) -> dict[int, list[tuple]]:
         it = pi.item
         if it.host >= 0:
             continue                     # 挂件不占链节点、不产生对接焊
+        if it.tap_host >= 0:
+            last_chain = i               # TAP 起点磨平连接不放焊（连接
+            continue                     # 由 TAP-CONNECTION 记录声明）；
+                                         # 末端照常占链、出端接头照常判焊
         if it.on_branch:
             peer = it.parent
         elif it.parent >= 0:
@@ -184,6 +202,7 @@ def _weld_component(no: int, master: int, p, bore: float) -> Component:
     comp.attributes.append(AttrLine(_end_point_line(p, bore)))
     comp.attributes.append(_attr("SKEY", _AUTO_WELD_SKEY))
     comp.attributes.append(_attr("REPEAT-WELD-IDENTIFIER", "0"))
+    comp.attributes.append(_attr("UCI", _new_uci()))
     return comp
 
 
@@ -202,9 +221,9 @@ _FLANGE_CATS = ("FLANGE", "FLANGE-BLIND")
 # 挡焊（螺栓计算按类别扫描不走端面，不受影响）；VALVE/INSTRUMENT/MISC
 # 无默认（端面多样，保守不判焊）。法兰不走兜底（分端语义见 _weld_conn，
 # root_conn 空时保守用引用行端面）。PE/BW 同属可焊集合，判定行为等价
-_DEFAULT_PE_CATS = ("PIPE",)
+_DEFAULT_PE_CATS = ("PIPE", "PIPE-FIXED")
 _DEFAULT_BW_CATS = ("ELBOW", "TEE", "REDUCER-CONCENTRIC",
-                    "REDUCER-ECCENTRIC", "CAP", "OLET")
+                    "REDUCER-ECCENTRIC", "CAP", "OLET", "TEE-STUB")
 
 
 def _weld_conn(pi, at_p1: bool) -> str:
@@ -224,7 +243,10 @@ def _weld_conn(pi, at_p1: bool) -> str:
     conn = (mi.connection or "").strip().upper()
     if conn:
         return conn
-    if (mi.skey or "").strip():
+    if (mi.skey or "").strip() and mi.category != "TEE-STUB":
+        # TEE-STUB 例外（复查修复）：其 SKEY 是形状符号（TESO/TERF），
+        # 尾码 SO 会被误判成法兰面（skeys: SO→FL）→ 支管口焊全部漏判；
+        # OLET 语料尾码是真实端面（WTBW/HCSW），不在例外内
         c = connection_from_skey(mi.skey)
         if c:
             return c
@@ -331,23 +353,45 @@ def _bolt_component(no: int, master: int, pt, dia: float, length: float,
     tail = bolt_len_description(desc, length)
     if tail:
         comp.attributes.append(_attr("BOLT-ITEM-DESCRIPTION", tail))
+    comp.attributes.append(_attr("UCI", _new_uci()))
+    return comp
+
+
+def _message_component(no: int, pt, text: str) -> Component:
+    """MESSAGE 纯标注记录（语料形态：CO-ORDS+TEXT 两行；渲染端画文字
+    不占位）。锚点由调用方按零件点偏移给出。"""
+    comp = Component(type="MESSAGE")
+    comp.attributes.append(_attr("COMPONENT-IDENTIFIER", str(no)))
+    comp.attributes.append(AttrLine(
+        f"{_INDENT}CO-ORDS    {_fmt_coord(pt[0])}    "
+        f"{_fmt_coord(pt[1])}    {_fmt_coord(pt[2])}"))
+    comp.attributes.append(_attr("TEXT", text))
     return comp
 
 
 def build_document(chain: ChainModel, reference: str,
                    piping_spec: str = "",
                    units_bore: str = "MM",
-                   bolt_lookup: dict | None = None) -> PcfDocument:
+                   bolt_lookup: dict | None = None,
+                   spec_group: dict | None = None,
+                   include_notes: bool = True) -> PcfDocument:
     """校验拼装链并构造完整 PcfDocument（非法链抛 editor.ChainError）。
 
     ``units_bore``：UNITS-BORE 头声明（英制元件库的 bore 数值即英寸）；
     坐标恒 mm——建模几何全部 mm 语义。
     ``bolt_lookup``：等级螺栓行映射 {法兰口径: {孔径: (料号, 描述主干,
     螺母长, 外露长, 圆整值)}}（调用方按等级 bolt_refs 解析传入）；None/
-    空 = 全部法兰对接跳过螺栓。"""
+    空 = 全部法兰对接跳过螺栓。
+    ``spec_group``：规格组（2026-12-29 对齐语料，管线头+每件同写）：
+    {"insulation": bool 保温层 ON、其余四项 str}——insulation_spec/
+    painting_spec/tracing_spec/misc_spec3，空值不写行。"""
     placed = build_chain(chain)
     auto_bolts = _auto_bolts(placed, bolt_lookup or {})
     welds_after = _auto_welds(placed, chain)
+    sg = spec_group or {}
+    # 接图线 cap 所属组件写 CONTINUATION（语料裸标记：跨图续接点）
+    cont_owners = {cap.owner for cap in chain.caps
+                   if cap.kind == "pipeline"}
     doc = PcfDocument(newline="\r\n")
     doc.header_lines = [
         "ISOGEN-FILES         ISOGEN.FLS",
@@ -361,6 +405,14 @@ def build_document(chain: ChainModel, reference: str,
     pl.raw_line = f"PIPELINE-REFERENCE   {reference}"
     if piping_spec:
         pl.header_lines.append(_attr("PIPING-SPEC", piping_spec))
+    # 规格组（对齐语料管线头次序：PIPING-SPEC 之后四 SPEC）
+    for key, name in (("insulation_spec", "INSULATION-SPEC"),
+                      ("painting_spec", "PAINTING-SPEC"),
+                      ("tracing_spec", "TRACING-SPEC"),
+                      ("misc_spec3", "MISC-SPEC3")):
+        val = (sg.get(key) or "").strip()
+        if val:
+            pl.header_lines.append(_attr(name, val))
     pl.header_lines.append(_attr("HIGHEST-WELD-NUMBER", "1    1024"))
     doc.pipelines.append(pl)
 
@@ -372,7 +424,17 @@ def build_document(chain: ChainModel, reference: str,
         mi = pi.item.material
         cat = mi.category
         is_bend = cat == "PIPE" and pi.item.bend_radius > 0
-        comp = Component(type="BEND" if is_bend else cat)
+        # 出腿变体类型名（语料实测：VALVE-ANGLE/INSTRUMENT-ANGLE/
+        # INSTRUMENT-3WAY 为独立记录类型；几何同直通/三通，类别仍归
+        # VALVE/INSTRUMENT——渲染端 classify 前缀归类全覆盖）
+        type_name = "BEND" if is_bend else cat
+        if cat == "VALVE" and pi.item.leg == "angle":
+            type_name = "VALVE-ANGLE"
+        elif cat == "INSTRUMENT" and pi.item.leg == "angle":
+            type_name = "INSTRUMENT-ANGLE"
+        elif cat == "INSTRUMENT" and pi.item.leg == "tee":
+            type_name = "INSTRUMENT-3WAY"
+        comp = Component(type=type_name)
         comp.attributes.append(_attr("COMPONENT-IDENTIFIER", str(n)))
         if is_bend:
             # 语料方言：ANGLE=度×100、BEND-RADIUS=D 倍数、CUT-PIECE-LENGTH
@@ -382,29 +444,44 @@ def build_document(chain: ChainModel, reference: str,
                 "BEND-RADIUS",
                 f"{pi.item.bend_radius / mi.bore:g}D"))
             comp.attributes.append(AttrLine(_centre_point_line(pi.centre)))
-        if cat == "OLET":
-            # 语料：OLET 无 END-POINT，CENTRE-POINT 带宿主径 + BRANCH1
-            comp.attributes.append(AttrLine(
-                _centre_point_line(pi.centre, bore=mi.bore)))
+        if cat in ("OLET", "TEE-STUB"):
+            # 语料：OLET/TEE-STUB 无 END-POINT，CENTRE-POINT（TEE-STUB
+            # 语料 CENTRE 无尾随 bore，OLET 带宿主径）+ BRANCH1（TEE-STUB
+            # 语料支口无端面码）
+            comp.attributes.append(AttrLine(_centre_point_line(
+                pi.centre, bore=mi.bore if cat == "OLET" else None)))
             comp.attributes.append(AttrLine(_branch1_point_line(
-                pi.branch_point, mi.bore2 or mi.bore, mi.connection)))
+                pi.branch_point, mi.bore2 or mi.bore,
+                mi.connection if cat == "OLET" else "")))
         else:
             # 两端 bore：变径小端用 bore2，其余同径。flip（零件终点贴
             # 放置点）=数据端互换 → 输出端序对调：渲染端流向箭头（阀）、
             # 密封面朝向（WN 法兰）、大小端（变径）等语义全按端序走，
             # 坐标/中心/支点不变（占位几何相同）
             b1, b2 = mi.bore, mi.bore
-            if cat.startswith("REDUCER") and mi.bore2:
+            if (cat.startswith("REDUCER") or cat == "COUPLING"
+                    or (cat == "INSTRUMENT" and pi.item.leg == "angle")) \
+                    and mi.bore2:
+                # 变径类与角式仪表（语料 INSTRUMENT-ANGLE 150 FL→100 FL
+                # 异径）：EP1 大端、EP2 小端
                 b1, b2 = mi.bore, mi.bore2
             # TEE/三通式阀腿3（支管口贴点）模式：EP 写主管两端（EP1=腿1
             # =branch_point、EP2=腿2=p2），BRANCH1=腿3=p1（贴点端）
             _tee_leg3 = (pi.item.ref_leg == 3
                          and ((cat == "TEE" and pi.centre is not None)
-                              or (cat == "VALVE" and pi.item.leg == "tee")))
+                              or (cat in ("VALVE", "INSTRUMENT")
+                                  and pi.item.leg == "tee")))
+            # flip（零件终点贴点）=数据端互换 → 输出端序对调。角式
+            # 出腿件例外（复查修复）：build_chain 角式几何不实现翻转
+            # （p1 恒=进端），写出端序必须跟随几何——否则 EP1（大端
+            # 口径）落到 p2 出端，几何/数据错位
+            _flip = pi.item.flip and not (
+                cat in ("VALVE", "INSTRUMENT")
+                and pi.item.leg == "angle")
             if _tee_leg3:
                 qa, qb = pi.branch_point, pi.p2
             else:
-                qa, qb = (pi.p2, pi.p1) if pi.item.flip else (pi.p1, pi.p2)
+                qa, qb = (pi.p2, pi.p1) if _flip else (pi.p1, pi.p2)
             # 法兰端面分端写出（对齐 S3D 语料：根端 BW/SW、密封端 FL）。
             # 根端几何位置随 flip：未翻转=p1（贴点端）、翻转=p2（对接组
             # 第二片法兰）；root_conn 空=未录入退回引用行端面双端同码
@@ -415,8 +492,8 @@ def build_document(chain: ChainModel, reference: str,
                     conn_p1, conn_p2 = "FL", root      # 根端在 p2
                 else:
                     conn_p1, conn_p2 = root, "FL"      # 根端在 p1
-            ca = conn_p2 if pi.item.flip else conn_p1
-            cb = conn_p1 if pi.item.flip else conn_p2
+            ca = conn_p2 if _flip else conn_p1
+            cb = conn_p1 if _flip else conn_p2
             comp.attributes.append(
                 AttrLine(_end_point_line(qa, b1, ca)))
             comp.attributes.append(
@@ -428,23 +505,35 @@ def build_document(chain: ChainModel, reference: str,
                 if abs(pi.turn_angle - 90.0) > 0.5:
                     comp.attributes.append(
                         _attr("ANGLE", f"{pi.turn_angle * 100:g}"))
-            if cat == "VALVE":
+            if cat in ("VALVE", "INSTRUMENT"):
                 leg = pi.item.leg
                 if leg == "angle":
-                    # 角式阀：CENTRE=拐点（双 EP 垂直，链几何已算好）
+                    # 角式（VALVE-ANGLE/INSTRUMENT-ANGLE）：CENTRE=拐点
+                    # （双 EP 垂直，链几何已算好）
                     comp.attributes.append(
                         AttrLine(_centre_point_line(pi.centre)))
                 else:
                     mid = tuple((a + b) / 2 for a, b in zip(pi.p1, pi.p2))
                     comp.attributes.append(AttrLine(_centre_point_line(mid)))
                     if leg == "tee":
-                        # 三通式阀：直通 + 支管端（支径=bore2 or bore，
-                        # 与 TEE 同构；下游按 VALVE+BRANCH1 表达三通阀；
-                        # 腿3 模式支管口=贴点端 p1）
+                        # 三通式：直通 + 支管端（支径=bore2 or bore，与
+                        # TEE 同构；腿3 模式支管口=贴点端 p1）。三通仪表
+                        # 写第三 END-POINT（语料 EP×3+CENTRE 无 BRANCH1），
+                        # 三通阀写 BRANCH1-POINT
                         b1pt = pi.p1 if pi.item.ref_leg == 3 \
                             else pi.branch_point
-                        comp.attributes.append(AttrLine(_branch1_point_line(
-                            b1pt, mi.bore2 or mi.bore, mi.connection)))
+                        if cat == "INSTRUMENT":
+                            # 支口端面（复查修复）：语料三通仪表主端 FL×
+                            # 支口 SW 异码——branch_conn 优先，空=主端码
+                            comp.attributes.append(AttrLine(_end_point_line(
+                                b1pt, mi.bore2 or mi.bore,
+                                (mi.branch_conn or "").strip().upper()
+                                or mi.connection)))
+                        else:
+                            comp.attributes.append(AttrLine(
+                                _branch1_point_line(
+                                    b1pt, mi.bore2 or mi.bore,
+                                    mi.connection)))
                 # 阀柄方向：用户直接选 PCF 方向名（不换算）。未选（None）
                 # 不出行=渲染不画柄
                 sd = (pi.item.stem_dir or "").strip().upper()
@@ -453,10 +542,12 @@ def build_document(chain: ChainModel, reference: str,
             if cat == "TEE" and pi.centre is not None:
                 comp.attributes.append(AttrLine(_centre_point_line(pi.centre)))
                 # 腿3 模式：腿3（支管口）=贴点端 p1；其余模式腿3=支管口
-                # branch_point
+                # branch_point。支口端面 branch_conn 优先（空=主端码）
                 b1pt = pi.p1 if _tee_leg3 else pi.branch_point
                 comp.attributes.append(AttrLine(_branch1_point_line(
-                    b1pt, mi.bore2 or mi.bore, mi.connection)))
+                    b1pt, mi.bore2 or mi.bore,
+                    (mi.branch_conn or "").strip().upper()
+                    or mi.connection)))
             if cat == "REDUCER-ECCENTRIC":
                 # 平侧朝向是放置参数（ChainItem.flat_dir，2026-12-29 定稿
                 # 「放置方向与尺寸无关」），不是元件库数据
@@ -464,17 +555,48 @@ def build_document(chain: ChainModel, reference: str,
                 if flat in ("DOWN", "UP"):
                     comp.attributes.append(_attr("FLAT-DIRECTION", flat))
         # SKEY：等级引用行配；全元件/自由等级名路径元件库不存 SKEY，
-        # 统一按类别缺省兜底（PIPE/VALVE/OLET/GASKET 无缺省=不写行）
+        # 统一按类别缺省兜底（PIPE/VALVE/OLET/GASKET 无缺省=不写行）。
+        # 出腿变体再按语料主流符号兜底（AV**=角阀全 348、CA**=角式
+        # 仪表全 30、S3**=三通仪表全 22）
         skey = mi.skey or DEFAULT_SKEYS.get(cat, "")
+        if not skey and cat == "VALVE" and pi.item.leg == "angle":
+            skey = "AV**"
+        elif not skey and cat == "INSTRUMENT" and pi.item.leg == "angle":
+            skey = "CA**"
+        elif not skey and cat == "INSTRUMENT" and pi.item.leg == "tee":
+            skey = "S3**"
         if skey:
             comp.attributes.append(_attr("SKEY", skey))
         if mi.item_code:
             comp.attributes.append(_attr("ITEM-CODE", mi.item_code))
         if mi.description:
             comp.attributes.append(_attr("ITEM-DESCRIPTION", mi.description))
+        if cat == "INSTRUMENT" and mi.item_code:
+            # 语料：仪表带独立 TAG 行（建模里位号即 item_code）
+            comp.attributes.append(_attr("TAG", mi.item_code))
+        if pi.item.flow:
+            comp.attributes.append(_attr("FLOW", pi.item.flow))
+        if pi.item.direction:
+            comp.attributes.append(_attr("DIRECTION", pi.item.direction))
+        comp.attributes.append(_attr("UCI", _new_uci()))
+        # 规格组四 SPEC + 保温层开关（空值不写行，对齐语料组件行）
+        for key, name in (("insulation_spec", "INSULATION-SPEC"),
+                          ("painting_spec", "PAINTING-SPEC"),
+                          ("tracing_spec", "TRACING-SPEC"),
+                          ("misc_spec3", "MISC-SPEC3")):
+            val = (sg.get(key) or "").strip()
+            if val:
+                comp.attributes.append(_attr(name, val))
+        if sg.get("insulation"):
+            comp.attributes.append(AttrLine(f"{_INDENT}INSULATION ON"))
         if piping_spec:
             comp.attributes.append(_attr("PIPING-SPEC", piping_spec))
-        comp.attributes.append(AttrLine(f"{_INDENT}FABRICATION-ITEM"))
+        if pi.item.erection:
+            comp.attributes.append(AttrLine(f"{_INDENT}ERECTION-ITEM"))
+        else:
+            comp.attributes.append(AttrLine(f"{_INDENT}FABRICATION-ITEM"))
+        if (idx - 1) in cont_owners or (idx - 1 == 0 and -1 in cont_owners):
+            comp.attributes.append(AttrLine(f"{_INDENT}CONTINUATION"))
         if mi.weight:
             comp.attributes.append(_attr("WEIGHT", f"{mi.weight:g}"))
         if cat == "PIPE":
@@ -482,10 +604,110 @@ def build_document(chain: ChainModel, reference: str,
                 _attr("CUT-PIECE-LENGTH", f"{pi.item.length:.2f}"))
         peer_no = n       # 本件组件序号：随后的焊缝 MASTER 都指向它
         pl.components.append(comp)
+        # 补板圈（语料 74 例全部 MASTER 指向 TEE-STUB）：跟随挂件记录
+        # 写独立组件（占号），CO-ORDS=挂点+宿主径；MATERIAL-LIST
+        # EXCLUDE 排出 BOM、CONTINUATION 裸标记（语料逐例同款）
+        if cat in ("OLET", "TEE-STUB") and pi.item.pad \
+                and pi.centre is not None:
+            n += 1
+            pc = Component(type="REINFORCEMENT-PAD")
+            pc.attributes.append(_attr("COMPONENT-IDENTIFIER", str(n)))
+            pc.attributes.append(_attr("MASTER-COMPONENT-IDENTIFIER",
+                                       str(peer_no)))
+            pc.attributes.append(AttrLine(
+                f"{_INDENT}CO-ORDS    {_fmt_coord(pi.centre[0])}    "
+                f"{_fmt_coord(pi.centre[1])}    {_fmt_coord(pi.centre[2])}"
+                f"     {_fmt_bore(mi.bore)}"))
+            pc.attributes.append(_attr("UCI", _new_uci()))
+            pc.attributes.append(AttrLine(f"{_INDENT}FABRICATION-ITEM"))
+            pc.attributes.append(
+                AttrLine(f"{_INDENT}MATERIAL-LIST    EXCLUDE"))
+            pc.attributes.append(AttrLine(f"{_INDENT}CONTINUATION"))
+            pc.attributes.append(AttrLine(
+                f"{_INDENT}WEIGHT    {pi.item.pad_weight:.3f}"))
+            pl.components.append(pc)
+        # 零件注释（语料惯例：MESSAGE 紧跟所属组件，锚点=零件点下偏
+        # 95mm 避免压管线；建模预览经 include_notes=False 剥掉不显示）
+        note = (pi.item.note or "").strip()
+        if include_notes and note:
+            c3 = pi.centre if pi.centre is not None \
+                else tuple((a + b) / 2 for a, b in zip(pi.p1, pi.p2))
+            n += 1
+            pl.components.append(_message_component(
+                n, (c3[0], c3[1], c3[2] - 95.0), note))
         # 该件带出的对接焊缝（peer=本件）：紧跟本件记录写 WELD
         for wpt, wbore in welds_after.get(idx - 1, ()):
             n += 1
             pl.components.append(_weld_component(n, peer_no, wpt, wbore))
+
+    # TAP 连接声明（2026-12-29 定稿「tap 菜单选支管台，根部连接 tap」）：
+    # 磨平焊接连接点——支管台根部（直焊端）在不允许焊接的场合磨平后
+    # 强焊引出管，用独立记录声明（对齐语料形态 CO-ORDS 带口径+端面
+    # PL + 规格组 + PIPING-SPEC + FABRICATION-ITEM + WEIGHT + UCI；
+    # 无 COMPONENT-IDENTIFIER 不占组件序号）。放在实体组件流之后、
+    # 螺栓之前；渲染端 classify 不占位，BOM 不受影响
+    for k, pi in enumerate(placed):
+        if pi.item.tap_host < 0 or pi.item.tap_host >= len(placed):
+            continue
+        host_pi = placed[pi.item.tap_host]
+        if host_pi.item.material.category not in ("OLET", "TEE-STUB") \
+                or host_pi.centre is None:
+            continue
+        tb = pi.item.material.bore
+        tc = Component(type="TAP-CONNECTION")
+        tc.attributes.append(AttrLine(
+            f"{_INDENT}CO-ORDS    {_fmt_coord(host_pi.centre[0])}    "
+            f"{_fmt_coord(host_pi.centre[1])}    "
+            f"{_fmt_coord(host_pi.centre[2])}     {_fmt_bore(tb)}    PL"))
+        for key, name in (("insulation_spec", "INSULATION-SPEC"),
+                          ("painting_spec", "PAINTING-SPEC"),
+                          ("tracing_spec", "TRACING-SPEC"),
+                          ("misc_spec3", "MISC-SPEC3")):
+            val = (sg.get(key) or "").strip()
+            if val:
+                tc.attributes.append(_attr(name, val))
+        if piping_spec:
+            tc.attributes.append(_attr("PIPING-SPEC", piping_spec))
+        tc.attributes.append(AttrLine(f"{_INDENT}FABRICATION-ITEM"))
+        tc.attributes.append(AttrLine(f"{_INDENT}WEIGHT    0.000"))
+        tc.attributes.append(_attr("UCI", _new_uci()))
+        pl.components.append(tc)
+
+    # 端点声明（语料顶层块 END-POSITION-OPEN/CLOSED，无组件号）：开放
+    # 端 OPEN（open_ends 与预览橙圈同一份数据；挂件贴主管中心不是端）、
+    # 拓扑封死件端点 CLOSED（CAP/盲板）；管口/接图线占用的端不写
+    # （END-CONNECTION 已表达该端）。放在实体组件流之后、螺栓之前
+    cap_taken = {(cap.owner, cap.on_branch) for cap in chain.caps
+                 if cap.kind in ("nozzle", "pipeline")}
+    if not any(o == -1 for o, _b in cap_taken):
+        # 起点物理开放（无管口/接图线占用）→ OPEN@链起点。open_ends 的
+        # 起点端是「可放置」语义（被首件接驳即占用），END-POSITION 按
+        # 物理端声明，两者独立
+        ep_c = Component(type="END-POSITION-OPEN")
+        ep_c.attributes.append(AttrLine(
+            f"{_INDENT}CO-ORDS    {_fmt_coord(chain.start[0])}    "
+            f"{_fmt_coord(chain.start[1])}    {_fmt_coord(chain.start[2])}"))
+        pl.components.append(ep_c)
+    for e in open_ends(chain, placed):
+        if e.owner < 0:
+            continue     # 起点已在上面按物理端处理
+        if (e.owner, e.kind == "branch") in cap_taken:
+            continue
+        if e.kind == "end" and 0 <= e.owner < len(placed) \
+                and placed[e.owner].item.host >= 0:
+            continue     # 挂件贴主管中心：不是管线端点
+        ep_c = Component(type="END-POSITION-OPEN")
+        ep_c.attributes.append(AttrLine(
+            f"{_INDENT}CO-ORDS    {_fmt_coord(e.pos[0])}    "
+            f"{_fmt_coord(e.pos[1])}    {_fmt_coord(e.pos[2])}"))
+        pl.components.append(ep_c)
+    for p in placed:
+        if p.end_closed and p.item.host < 0:
+            ep_c = Component(type="END-POSITION-CLOSED")
+            ep_c.attributes.append(AttrLine(
+                f"{_INDENT}CO-ORDS    {_fmt_coord(p.p2[0])}    "
+                f"{_fmt_coord(p.p2[1])}    {_fmt_coord(p.p2[2])}"))
+            pl.components.append(ep_c)
 
     # 自动螺栓：紧跟全部实体/焊缝记录后写（占独立序号；MASTER=首法兰）
     for fi, pt, dia, length, qty, code, desc in auto_bolts:
@@ -493,10 +715,46 @@ def build_document(chain: ChainModel, reference: str,
         pl.components.append(_bolt_component(
             n, comp_no.get(fi, n), pt, dia, length, qty, code, desc))
 
-    # 端点装饰（管口/接图线）：伪组件追加在实体组件后，渲染端
+    # 端点装饰（管口/接图线/支撑点）：伪组件追加在实体组件后，渲染端
     # _draw_equipment_connections / continuations 按声明画虚线与信息块
     for cap in chain.caps:
         pt = cap_point(placed, cap, chain)
+        if cap.kind == "support":
+            # 支撑点（2026-12-29）：完整 SUPPORT 记录对齐语料 3010 条
+            # 形态（PIPE 本身无 tap 字段，支撑=独立记录锚 CO-ORDS）。
+            # 注释内嵌 MESSAGE/TEXT 缩进行（语料 36 条先例）；非六向
+            # 方向兜底 DOWN。owner=-1 无插值对象，跳过。
+            if cap.owner < 0:
+                continue
+            mi_s = placed[cap.owner].item.material
+            sdir = (cap.sup_dir or "").strip().upper()
+            if sdir not in ("UP", "DOWN", "NORTH", "SOUTH", "EAST",
+                            "WEST"):
+                sdir = "DOWN"
+            code = (cap.item_code or "").strip() or "Pipe Support"
+            sc = Component(type="SUPPORT")
+            sc.attributes.append(AttrLine(
+                f"{_INDENT}CO-ORDS    {_fmt_coord(pt[0])}    "
+                f"{_fmt_coord(pt[1])}    {_fmt_coord(pt[2])}    "
+                f"{_fmt_bore(mi_s.bore)}"))
+            sc.attributes.append(_attr("SUPPORT-DIRECTION", sdir))
+            if cap.skey.strip():
+                sc.attributes.append(_attr("SKEY", cap.skey.strip()))
+            sc.attributes.append(_attr("ITEM-CODE", code))
+            if cap.desc.strip():
+                sc.attributes.append(_attr("ITEM-DESCRIPTION",
+                                           cap.desc.strip()))
+            sc.attributes.append(_attr("SUPPORT-TYPE", code))
+            sc.attributes.append(AttrLine(
+                f"{_INDENT}WEIGHT    {cap.weight:.3f}"))
+            sc.attributes.append(_attr("UCI", _new_uci()))
+            sc.attributes.append(_attr("NAME", code))
+            note_s = (cap.note or "").strip()
+            if note_s:
+                sc.attributes.append(AttrLine(f"{_INDENT}MESSAGE"))
+                sc.attributes.append(_attr("TEXT", note_s))
+            pl.components.append(sc)
+            continue
         ctype = ("END-CONNECTION-EQUIPMENT" if cap.kind == "nozzle"
                  else "END-CONNECTION-PIPELINE")
         cap_comp = Component(type=ctype)
@@ -507,13 +765,35 @@ def build_document(chain: ChainModel, reference: str,
             cap_comp.attributes.append(_attr("CONNECTION-REFERENCE",
                                              cap.ref))
         pl.components.append(cap_comp)
+
+    # 文件内 BOM（MATERIALS 段，2026-12-29）：实体件+自动螺栓料号聚合
+    # （首见描述，保序），形态对齐语料 ITEM-CODE/DESCRIPTION 交替；
+    # parser 原生把该段逐字保留不进组件，回读对拍不受影响
+    mat: dict[str, str] = {}
+    for pi in placed:
+        mi = pi.item.material
+        if mi.item_code:
+            mat.setdefault(mi.item_code, mi.description or "")
+    for _fi, _pt, _dia, length, _qty, code, desc in auto_bolts:
+        if code:
+            mat.setdefault(code, bolt_len_description(desc, length) or "")
+    lines = ["MATERIALS"]
+    for code, desc in mat.items():
+        lines.append(f"ITEM-CODE    {code}")
+        lines.append(f"{_INDENT}DESCRIPTION    {desc}" if desc
+                     else f"{_INDENT}DESCRIPTION")
+    doc.materials_lines = lines
     return doc
 
 
 def save_chain(chain: ChainModel, path, reference: str,
                piping_spec: str = "", units_bore: str = "MM",
-               bolt_lookup: dict | None = None):
+               bolt_lookup: dict | None = None,
+               spec_group: dict | None = None,
+               include_notes: bool = True):
     """落盘（经 parser.save 原子写，UTF-8）。"""
     from .parser import save
     return save(build_document(chain, reference, piping_spec, units_bore,
-                               bolt_lookup=bolt_lookup), path)
+                               bolt_lookup=bolt_lookup,
+                               spec_group=spec_group,
+                               include_notes=include_notes), path)
