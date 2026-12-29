@@ -382,9 +382,11 @@ def build_document(chain: ChainModel, reference: str,
     ``bolt_lookup``：等级螺栓行映射 {法兰口径: {孔径: (料号, 描述主干,
     螺母长, 外露长, 圆整值)}}（调用方按等级 bolt_refs 解析传入）；None/
     空 = 全部法兰对接跳过螺栓。
-    ``spec_group``：规格组（2026-12-29 对齐语料，管线头+每件同写）：
-    {"insulation": bool 保温层 ON、其余四项 str}——insulation_spec/
-    painting_spec/tracing_spec/misc_spec3，空值不写行。"""
+    ``spec_group``：规格组（动态字段集 {KEY: value}，键集由调用方按图框
+    设置标题栏管线级字段给出，如 {"INSULATION-SPEC": "C", ...}）：值=
+    管线默认（写管线头+每件兜底），每件可被 ChainItem.spec_overrides
+    非空值覆盖；保温层开关是 ChainItem.insulation 零件级属性（写裸
+    INSULATION ON 行）。空值不写行。"""
     placed = build_chain(chain)
     auto_bolts = _auto_bolts(placed, bolt_lookup or {})
     welds_after = _auto_welds(placed, chain)
@@ -405,14 +407,13 @@ def build_document(chain: ChainModel, reference: str,
     pl.raw_line = f"PIPELINE-REFERENCE   {reference}"
     if piping_spec:
         pl.header_lines.append(_attr("PIPING-SPEC", piping_spec))
-    # 规格组（对齐语料管线头次序：PIPING-SPEC 之后四 SPEC）
-    for key, name in (("insulation_spec", "INSULATION-SPEC"),
-                      ("painting_spec", "PAINTING-SPEC"),
-                      ("tracing_spec", "TRACING-SPEC"),
-                      ("misc_spec3", "MISC-SPEC3")):
-        val = (sg.get(key) or "").strip()
-        if val:
-            pl.header_lines.append(_attr(name, val))
+    # 规格组（动态字段集，2026-12-29 改造：键集由调用方按图框设置标题栏
+    # 管线级字段动态给出，值=管线默认；对齐语料管线头次序——PIPING-SPEC
+    # 之后；空值不写行）
+    for skey, sval in sg.items():
+        sval = (sval or "").strip()
+        if skey and sval:
+            pl.header_lines.append(_attr(str(skey), sval))
     pl.header_lines.append(_attr("HIGHEST-WELD-NUMBER", "1    1024"))
     doc.pipelines.append(pl)
 
@@ -579,15 +580,17 @@ def build_document(chain: ChainModel, reference: str,
         if pi.item.direction:
             comp.attributes.append(_attr("DIRECTION", pi.item.direction))
         comp.attributes.append(_attr("UCI", _new_uci()))
-        # 规格组四 SPEC + 保温层开关（空值不写行，对齐语料组件行）
-        for key, name in (("insulation_spec", "INSULATION-SPEC"),
-                          ("painting_spec", "PAINTING-SPEC"),
-                          ("tracing_spec", "TRACING-SPEC"),
-                          ("misc_spec3", "MISC-SPEC3")):
-            val = (sg.get(key) or "").strip()
-            if val:
-                comp.attributes.append(_attr(name, val))
-        if sg.get("insulation"):
+        # 规格组（动态字段集+件级覆盖，2026-12-29 语料实锤改零件级：五个
+        # SPEC 每件一行且同管线内值变化——件级 spec_overrides 非空值优先
+        # 于管线默认，None/UNDEFINED 等显式值照写；空值不写行）
+        _ov = pi.item.spec_overrides or {}
+        for skey, sval in sg.items():
+            # 空白覆盖=回管线默认（与 set_flags 清除语义一致）
+            val = (_ov.get(skey) or "").strip() or (sval or "").strip()
+            if skey and val:
+                comp.attributes.append(_attr(str(skey), val))
+        # 保温层（零件级属性：语料裸 INSULATION 行只落在部分零件上）
+        if pi.item.insulation:
             comp.attributes.append(AttrLine(f"{_INDENT}INSULATION ON"))
         if piping_spec:
             comp.attributes.append(_attr("PIPING-SPEC", piping_spec))
@@ -659,13 +662,10 @@ def build_document(chain: ChainModel, reference: str,
             f"{_INDENT}CO-ORDS    {_fmt_coord(host_pi.centre[0])}    "
             f"{_fmt_coord(host_pi.centre[1])}    "
             f"{_fmt_coord(host_pi.centre[2])}     {_fmt_bore(tb)}    PL"))
-        for key, name in (("insulation_spec", "INSULATION-SPEC"),
-                          ("painting_spec", "PAINTING-SPEC"),
-                          ("tracing_spec", "TRACING-SPEC"),
-                          ("misc_spec3", "MISC-SPEC3")):
-            val = (sg.get(key) or "").strip()
-            if val:
-                tc.attributes.append(_attr(name, val))
+        for skey, sval in sg.items():
+            sval = (sval or "").strip()
+            if skey and sval:
+                tc.attributes.append(_attr(str(skey), sval))
         if piping_spec:
             tc.attributes.append(_attr("PIPING-SPEC", piping_spec))
         tc.attributes.append(AttrLine(f"{_INDENT}FABRICATION-ITEM"))

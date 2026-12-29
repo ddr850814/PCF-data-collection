@@ -378,6 +378,28 @@ _EN = {
     "保温层": "Insulation",
     "空值不写行 · 保温层 ON 出 INSULATION ON":
         "Empty = omit line · ON emits INSULATION ON",
+    # ---- 规格组动态化 / 零件级保温与逐件覆盖 / 候选列表（2026-12-29） ----
+    "规格组（管线默认，写入管线头与每件）":
+        "Spec group (pipeline default, header + every item)",
+    "空值不写行 · 保温层与逐件覆盖在零件属性框":
+        "Empty = omit line · insulation & per-item override live in the "
+        "part properties dialog",
+    "本件保温（写 INSULATION ON）":
+        "Insulated item (emits INSULATION ON)",
+    "规格组覆盖（空=管线默认）":
+        "Spec overrides (empty = pipeline default)",
+    "建模规格候选": "Modeling spec candidates",
+    "保温规格可选(逗号分隔):": "Insulation spec options (comma-separated):",
+    "油漆规格可选(逗号分隔):": "Painting spec options (comma-separated):",
+    "伴热规格可选(逗号分隔):": "Tracing spec options (comma-separated):",
+    "供管线建模的规格组/零件覆盖下拉选择；空值=不可选":
+        "Feeds the dropdowns of spec group / per-part overrides in "
+        "pipeline modeling; empty = no dropdown",
+    "规格候选": "Spec candidates",
+    "规格候选...": "Spec candidates...",
+    "PIPING-SPEC 候选=当前等级库等级名，无需配置":
+        "PIPING-SPEC options = spec names of the current spec library; "
+        "no configuration needed",
     "柄转方向": "Handwheel swing",
     "主方向=阀柄方向；此处=手柄自转偏转，可填 N 45 E 等角度语法":
         "Main dir = valve handle; this = handwheel swing, accepts "

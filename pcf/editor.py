@@ -606,6 +606,14 @@ class ChainItem:
                                 # writer 在该挂件记录后写 REINFORCEMENT-
                                 # PAD 块，MATERIAL-LIST EXCLUDE 不进 BOM）
     pad_weight: float = 0.0     # 补板圈重量（WEIGHT 行，语料实测有值）
+    insulation: bool = False    # 保温层（2026-12-29 语料实锤：裸 INSULATION
+                                # 行只落在部分零件上——保温分段，逐件勾选，
+                                # 写出该件 INSULATION ON 裸行）
+    spec_overrides: dict = field(default_factory=dict)
+                                # 件级规格覆盖（2026-12-29 语料实锤：五个
+                                # SPEC 每件一行且同管线内值变化 3815 组——
+                                # 键→非空值覆盖管线默认，空=用默认；值域如
+                                # INSULATION-SPEC 的 C/H/HC/None 照写原样）
 
     @property
     def flip(self) -> bool:
@@ -1413,8 +1421,11 @@ class ComponentsLibrary:
                     ecc = round(abs(eps[1].z - eps[0].z))
                 spec = (c.get("PIPING-SPEC") or "").strip()
                 # 法兰根端面（2026-12-28 定稿「根部端面入元件库」）：从
-                # SKEY 尾码提取；同料号不同根端面拆套（套名后缀 /SW、
-                # /BW），一个套内根端面恒定
+                # SKEY 尾码提取，存尺寸行 root_conn 列。2026-12-29 定稿
+                # 「等级名=PIPING-SPEC 原样」：套名不再拼 /SW /BW 后缀，
+                # 法兰的自分类改挂压力等级列——占位名 FLANGE 1/2/…（按
+                # 根端面排序定序，跨批次稳定；行键含 rating 天然不互覆
+                # 盖），导入后用户在元件库改成真实等级（CL150 等）
                 root = (flange_root_conn(c.get("SKEY") or "")
                         if cat in ("FLANGE", "FLANGE-BLIND") else "")
                 # 支口端面（TEE 支管口/三通仪表第三端；空=与主端同码）
@@ -1423,9 +1434,7 @@ class ComponentsLibrary:
                     bconn = branches[0].connection_type or ""
                 elif raw == "INSTRUMENT-3WAY" and len(eps) >= 3:
                     bconn = eps[2].connection_type or ""
-                set_name = spec if spec else ""
-                if root:
-                    set_name = f"{set_name}/{root}" if set_name else root
+                set_name = spec
                 key = (cat, code, spec, round(bore, 1), round(bore2, 1),
                        root,
                        # 弯头 45°/90° 同料号并存时拆条聚合（落库行键仍是
@@ -1439,8 +1448,7 @@ class ComponentsLibrary:
                         connection=(eps[0].connection_type if eps else
                                     (branches[0].connection_type
                                      if branches else "")) or "",
-                        piping_spec=spec,
-                        skey=c.get("SKEY") or "",
+                        piping_spec=spec, skey=c.get("SKEY") or "",
                         # 描述兜底 TAG（2026-12-28 定稿「仪表改用 tag
                         # 辨识」）：语料仪表不带 ITEM-DESCRIPTION、只有
                         # TAG（$=ISOGEN 显示换行，落库转 "-"）
@@ -1455,6 +1463,14 @@ class ComponentsLibrary:
                         branch_conn=(bconn
                                      if bconn != (eps[0].connection_type
                                                   if eps else "") else ""))
+        # 法兰根端面 → 压力等级占位名（排序定序：BW=FLANGE 1、SW=FLANGE
+        # 2…跨批次一致，旧库后导不与先导行冲突）
+        fl_roots = sorted({m.root_conn for m in out.values()
+                           if m.root_conn
+                           and m.category in ("FLANGE", "FLANGE-BLIND")})
+        for m in out.values():
+            if m.root_conn and m.category in ("FLANGE", "FLANGE-BLIND"):
+                m.rating = f"FLANGE {fl_roots.index(m.root_conn) + 1}"
         return list(out.values())
 
     def import_document(self, doc, specs: "SpecsLibrary | None" = None,

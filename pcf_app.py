@@ -227,6 +227,44 @@ def _save_settings(data):
         pass
 
 
+# 规格组行数溢出阈值（2026-12-29）：管线级字段超过 8 个时规格组/
+# 属性框覆盖区收进 Canvas 滚动子区（弹窗不再无限长高），不超过时布局
+# 零变化
+_SPEC_SCROLL_MAX = 8
+
+
+def _scroll_rows(parent, n_rows: int):
+    """行数超阈值的滚动子区（建模规格组/属性框覆盖区共用）：返回
+    (行容器, 是否滚动)。n_rows≤阈值时容器=parent 本身，调用方布局与
+    原来完全一致；超限时 parent 内造 Canvas+竖滚动条（高度锁定 8 行），
+    行 grid 进返回的容器，鼠标在区内滚轮滚动。"""
+    if n_rows <= _SPEC_SCROLL_MAX:
+        return parent, False
+    wrap = ttkb.Frame(parent)
+    wrap.pack(fill=X, padx=(4, 0), pady=(0, 2))
+    canvas = tk.Canvas(wrap, highlightthickness=0,
+                       height=_SPEC_SCROLL_MAX * 28)
+    vbar = ttkb.Scrollbar(wrap, orient=VERTICAL, command=canvas.yview)
+    inner = ttkb.Frame(canvas)
+    inner_id = canvas.create_window((0, 0), window=inner, anchor="nw")
+    canvas.configure(yscrollcommand=vbar.set)
+    canvas.pack(side=LEFT, fill=BOTH, expand=True)
+    vbar.pack(side=RIGHT, fill=Y)
+    inner.bind(
+        "<Configure>",
+        lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+    canvas.bind(
+        "<Configure>", lambda e: canvas.itemconfigure(inner_id,
+                                                      width=e.width))
+
+    def _wheel(e):
+        canvas.yview_scroll(int(-e.delta / 120), "units")
+    canvas.bind("<Enter>", lambda _e: canvas.bind_all("<MouseWheel>",
+                                                      _wheel))
+    canvas.bind("<Leave>", lambda _e: canvas.unbind_all("<MouseWheel>"))
+    return inner, True
+
+
 # 自定义幅面键（图幅设置弹窗添加）：custom-宽x高，键里自带尺寸，
 # 正则与出界范围须与渲染端 pcf.render.paper_size 保持一致
 _CUSTOM_PAPER_RE = re.compile(r"custom-(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)")
@@ -559,6 +597,14 @@ class PcfApp:
             "layout": None,
             # 自定义幅面表 {custom-宽x高: [w, h]}（图幅设置弹窗添加并持久化）
             "custom_papers": {},
+            # 建模规格候选（建模面板「规格候选...」配置，2026-12-29）：
+            # 保温/油漆/伴热规格可选值（保温/伴热默认=语料实测值域），
+            # 建模规格组与零件覆盖区的下拉数据源；PIPING-SPEC 不在此配
+            # ——下拉恒取当前等级库等级名
+            "insulation_specs": ["C", "H", "HC", "None"],
+            "painting_specs": ["UNDEFINED"],
+            "tracing_specs": ["JACKETED", "ELECTRIC", "NON-JACKETED",
+                               "UNDEFINED"],
         }
         saved_rs = self._settings.get("render_settings") or {}
         # 自定义幅面先于 paper 校验加载：paper 可直接引用表里的自定义键
@@ -615,6 +661,17 @@ class PcfApp:
                 elif k == "layout":
                     clean = self._sanitize_layout(saved_rs[k])
                     self.render_settings[k] = clean
+                elif k in ("insulation_specs", "painting_specs",
+                           "tracing_specs"):
+                    # 规格候选列表：非空字符串列表，去重保序
+                    if isinstance(saved_rs[k], (list, tuple)):
+                        seen = []
+                        for v in saved_rs[k]:
+                            v = str(v).strip()
+                            if v and v not in seen:
+                                seen.append(v)
+                        if seen:
+                            self.render_settings[k] = seen
             except (TypeError, ValueError):
                 pass
         # 顶部编码与恢复后的出图编码对齐（顶部是唯一编码源）
@@ -2261,10 +2318,10 @@ class PcfApp:
                       state="readonly").grid(row=fer, column=1, sticky=W,
                                              padx=(0, 6), pady=(8, 0))
         dir_var = tk.StringVar(value=pi.item.direction)
-        ttkb.Label(f, text=tr("柄转方向")).grid(row=fer + 1, column=0,
+        ttkb.Label(f, text=tr("柄转方向")).grid(row=fer + 2, column=0,
                                                 sticky=W)
         ttkb.Entry(f, textvariable=dir_var, width=12).grid(
-            row=fer + 1, column=1, sticky=W, padx=(0, 6))
+            row=fer + 2, column=1, sticky=W, padx=(0, 6))
         ttkb.Label(f, text=(tr("主方向=阀柄方向；此处=手柄自转偏转，"
                                  "可填 N 45 E 等角度语法")
                             if mi.category == "VALVE"
@@ -2273,22 +2330,55 @@ class PcfApp:
                                   if mi.category == "INSTRUMENT"
                                   else tr("注释随零件写入 MESSAGE，"
                                           "预览不显示"))),
-                   bootstyle=SECONDARY).grid(row=fer + 4, column=0,
+                   bootstyle=SECONDARY).grid(row=fer + 5, column=0,
                                              columnspan=2, sticky=W)
         flow_var = tk.StringVar(value=pi.item.flow)
-        ttkb.Label(f, text=tr("流向码")).grid(row=fer + 2, column=0,
+        ttkb.Label(f, text=tr("流向码")).grid(row=fer + 3, column=0,
                                               sticky=W)
         ttkb.Entry(f, textvariable=flow_var, width=12).grid(
-            row=fer + 2, column=1, sticky=W, padx=(0, 6))
+            row=fer + 3, column=1, sticky=W, padx=(0, 6))
         note_var = tk.StringVar(value=pi.item.note)
-        ttkb.Label(f, text=tr("注释")).grid(row=fer + 3, column=0,
+        ttkb.Label(f, text=tr("注释")).grid(row=fer + 4, column=0,
                                             sticky=W)
         ttkb.Entry(f, textvariable=note_var).grid(
-            row=fer + 3, column=1, sticky=EW, padx=(0, 6))
+            row=fer + 4, column=1, sticky=EW, padx=(0, 6))
+        # 保温层（2026-12-29 语料实锤：裸 INSULATION 行只落在部分零件上，
+        # 降为零件级勾选；管线级默认规格由建模面板规格组承担）
+        ins_var = tk.BooleanVar(value=bool(pi.item.insulation))
+        ttkb.Checkbutton(f, text=tr("本件保温（写 INSULATION ON）"),
+                         variable=ins_var, bootstyle=SUCCESS).grid(
+            row=fer + 1, column=0, columnspan=2, sticky=W)
+        # 规格组逐件覆盖（语料：五个 SPEC 每件一行且同管线内值可变）：
+        # 空=回管线默认；INSULATION-SPEC/TRACING-SPEC 有候选列表可下拉
+        spec_ov_vars: dict[str, tk.StringVar] = {}
+        _ov = pi.item.spec_overrides or {}
+        spec_keys_pi = api.get("spec_keys", lambda: [])() or []
+        if spec_keys_pi:
+            specf2 = ttkb.Labelframe(
+                f, text=tr("规格组覆盖（空=管线默认）"), padding=4)
+            specf2.grid(row=fer + 6, column=0, columnspan=2,
+                        sticky=EW, pady=(6, 0))
+            # 字段过多同样收进滚动子区（与建模面板规格组同一阈值）
+            spec_rows2, _ = _scroll_rows(specf2, len(spec_keys_pi))
+            cands_fn = api.get("spec_cands", lambda k: None)
+            for r, skey in enumerate(spec_keys_pi):
+                ttkb.Label(spec_rows2, text=skey).grid(
+                    row=r, column=0, sticky=E, padx=(6, 2))
+                var = tk.StringVar(value=_ov.get(skey) or "")
+                spec_ov_vars[skey] = var
+                cands = cands_fn(skey)
+                if cands:
+                    ttkb.Combobox(spec_rows2, textvariable=var, width=24,
+                                  values=list(cands)).grid(
+                        row=r, column=1, sticky=EW, padx=(0, 6))
+                else:
+                    ttkb.Entry(spec_rows2, textvariable=var).grid(
+                        row=r, column=1, sticky=EW, padx=(0, 6))
+            spec_rows2.columnconfigure(1, weight=1)
         # 支撑点区（2026-12-29 定稿「属性框管理」）：本地临时列表，
         # 保存标记一次性落库；每条=沿段位置+SKEY+料号+描述+方向+重量
         sup_frame = ttkb.Labelframe(f, text=tr("支撑点"), padding=4)
-        sup_frame.grid(row=fer + 5, column=0, columnspan=2,
+        sup_frame.grid(row=fer + 7, column=0, columnspan=2,
                        sticky=EW, pady=(6, 0))
         sup_pending = [c for c in st["caps"]
                        if c.kind == "support" and c.owner == idx]
@@ -2387,7 +2477,10 @@ class PcfApp:
                                      else None),
                                 pad_weight=(padw_var.get()
                                             if padw_var is not None
-                                            else None)):
+                                            else None),
+                                insulation=ins_var.get(),
+                                specs={k: v.get()
+                                       for k, v in spec_ov_vars.items()}):
                 win.destroy()
 
         def on_replace():
@@ -6351,56 +6444,162 @@ class PcfApp:
                    text=tr("（等级库/螺栓表修改后，重刷全部法兰螺栓）"),
                    bootstyle=SECONDARY).pack(side=LEFT, padx=6)
 
-        # --- 规格组（2026-12-29 对齐语料：管线头+每件写 INSULATION-SPEC/
-        # PAINTING-SPEC/TRACING-SPEC/MISC-SPEC3，保温层 ON 另出裸行）。
-        # 默认值从图框设置标题栏字段取（各幅面同名键首个非空值）——出图
-        # 读 PCF 同名字段画进标题栏，两处共用一套字段值 ---
-        def _title_field_default(key: str) -> str:
+        # --- 规格组（2026-12-29 两步定稿）：字段集**动态**取图框设置标题
+        # 栏的管线级字段（排除 PROJECT/JOB/DRAWING NO./LINE/DATE/SHEET/
+        # REV 七个图级键——四 SPEC 种子+用户自加键都进），值预填图框设置
+        # 值作**管线默认**（写管线头+每件兜底）；保温层改零件级属性（属
+        # 性框勾选），面板不再放管线级开关；可下拉的四键=PIPING-SPEC（恒
+        # 取当前等级库等级名）+保温/油漆/伴热（面板「规格候选...」配置的
+        # 候选表，2026-12-29 自出图设置迁入建图侧）---
+        _TITLE_FIXED_KEYS = frozenset((
+            "PROJECT", "JOB", "DRAWING NO.", "LINE", "DATE", "SHEET", "REV"))
+
+        def _title_spec_fields() -> list[tuple[str, str]]:
+            """(键, 预填值) 动态字段集：各幅面标题栏字段并集，首个非空值
+            优先；空集回退四 SPEC 种子（无图框设置时保底）。"""
+            keys: list[tuple[str, str]] = []
             try:
                 papers = self.render_settings.get("layout", {}) \
                     .get("papers", {})
                 for pk in sorted(papers):
                     for tf in papers[pk].get("title_fields") or []:
-                        if tf.get("key") == key and (tf.get("value")
-                                                     or "").strip():
-                            return tf["value"].strip()
+                        k = (tf.get("key") or "").strip().upper()
+                        if not k or k in _TITLE_FIXED_KEYS:
+                            continue
+                        v = (tf.get("value") or "").strip()
+                        hit = next((x for x in keys if x[0] == k), None)
+                        if hit is None:
+                            keys.append((k, v))
+                        elif not hit[1] and v:
+                            keys[keys.index(hit)] = (k, v)
             except (AttributeError, TypeError):
-                pass
-            return ""
+                keys = []
+            if not keys:
+                keys = [("INSULATION-SPEC", ""), ("PAINTING-SPEC", ""),
+                        ("TRACING-SPEC", ""), ("MISC-SPEC3", "")]
+            return keys
 
-        specf = ttkb.LabelFrame(page_setup, text=tr("规格组（写入管线与每件）"))
+        spec_keys = _title_spec_fields()
+
+        def _spec_cands(key: str):
+            """规格键 → 候选列表（None=纯文本输入）。PIPING-SPEC 实时取
+            当前等级库等级名（换库即换候选，postcommand 重开下拉刷新）；
+            保温/油漆/伴热取候选表（render_settings，面板「规格候选...」
+            配置）。"""
+            if key == "PIPING-SPEC":
+                try:
+                    return [n for n, _d in specs.specs()]
+                except Exception:
+                    return None
+            rs = {"INSULATION-SPEC": "insulation_specs",
+                  "PAINTING-SPEC": "painting_specs",
+                  "TRACING-SPEC": "tracing_specs"}.get(key)
+            if not rs:
+                return None
+            v = self.render_settings.get(rs) or []
+            return list(v) if v else None
+
+        specf = ttkb.LabelFrame(
+            page_setup, text=tr("规格组（管线默认，写入管线头与每件）"))
         specf.pack(fill=X, padx=4, pady=(6, 2))
-        insul_spec_var = tk.StringVar(
-            value=_title_field_default("INSULATION-SPEC"))
-        paint_var = tk.StringVar(value=_title_field_default("PAINTING-SPEC"))
-        trace_var = tk.StringVar(value=_title_field_default("TRACING-SPEC"))
-        misc3_var = tk.StringVar(value=_title_field_default("MISC-SPEC3"))
-        insul_var = tk.StringVar(value="OFF")
-        for r, (lab, var) in enumerate((
-                (tr("保温规格"), insul_spec_var),
-                (tr("油漆规格"), paint_var),
-                (tr("伴热规格"), trace_var),
-                (tr("特殊规格"), misc3_var))):
-            ttkb.Label(specf, text=lab).grid(row=r, column=0, sticky=E,
-                                             padx=(6, 2), pady=1)
-            ttkb.Entry(specf, textvariable=var).grid(
-                row=r, column=1, sticky=EW, padx=(0, 6), pady=1)
-        ttkb.Label(specf, text=tr("保温层")).grid(row=4, column=0, sticky=E,
-                                                  padx=(6, 2), pady=1)
-        ttkb.Combobox(specf, textvariable=insul_var, state="readonly",
-                      values=("OFF", "ON"), width=8).grid(
-            row=4, column=1, sticky=W, padx=(0, 6), pady=1)
-        specf.columnconfigure(1, weight=1)
-        ttkb.Label(specf, text=tr("空值不写行 · 保温层 ON 出 INSULATION ON"),
-                   bootstyle=SECONDARY).grid(row=5, column=0, columnspan=2,
-                                             sticky=W, padx=6, pady=(1, 3))
+        spec_vars: dict[str, tk.StringVar] = {}
+        # 管线字段过多（>8 键）收进滚动子区：弹窗不再无限长高（同日定稿）
+        spec_rows, spec_scrolled = _scroll_rows(specf, len(spec_keys))
+
+        def _apply_cands(cb, key):
+            vals = _spec_cands(key)
+            if vals is not None and cb.winfo_exists():
+                cb.configure(values=vals)
+
+        for r, (key, val) in enumerate(spec_keys):
+            ttkb.Label(spec_rows, text=key).grid(row=r, column=0, sticky=E,
+                                                 padx=(6, 2), pady=1)
+            var = tk.StringVar(value=val)
+            spec_vars[key] = var
+            cands = _spec_cands(key)
+            if cands is not None:
+                cb = ttkb.Combobox(spec_rows, textvariable=var, width=24,
+                                   values=list(cands))
+                # 每次展开下拉重取候选：PIPING-SPEC 跟随等级库切换、
+                # 候选表编辑后即时生效（无需重开面板）
+                cb.configure(postcommand=lambda cb=cb, k=key:
+                             _apply_cands(cb, k))
+                cb.grid(row=r, column=1, sticky=EW, padx=(0, 6), pady=1)
+            else:
+                ttkb.Entry(spec_rows, textvariable=var).grid(
+                    row=r, column=1, sticky=EW, padx=(0, 6), pady=1)
+        spec_rows.columnconfigure(1, weight=1)
+        _spec_hint = ttkb.Label(
+            specf, text=tr("空值不写行 · 保温层与逐件覆盖在零件属性框"),
+            bootstyle=SECONDARY)
+        if spec_scrolled:
+            _spec_hint.pack(fill=X, padx=6, pady=(1, 3))
+        else:
+            _spec_hint.grid(row=len(spec_keys), column=0, columnspan=2,
+                            sticky=W, padx=6, pady=(1, 3))
+
+        def edit_spec_cands():
+            """「规格候选...」（建图设置，2026-12-29 自出图设置迁入）：保
+            温/油漆/伴热三张候选表逗号分隔编辑；PIPING-SPEC 不配——恒取
+            当前等级库等级名。确定即写 render_settings+持久化，下拉经
+            postcommand 即时刷新。"""
+            w = ttkb.Toplevel(dlg)
+            w.title(tr("规格候选"))
+            w.transient(dlg)
+            w.resizable(False, False)
+            body = ttkb.Frame(w, padding=10)
+            body.pack(fill=BOTH, expand=True)
+            rs_keys = (("insulation_specs", tr("保温规格可选(逗号分隔):")),
+                       ("painting_specs", tr("油漆规格可选(逗号分隔):")),
+                       ("tracing_specs", tr("伴热规格可选(逗号分隔):")))
+            cand_vars = {}
+            for i, (rk, lab) in enumerate(rs_keys):
+                ttkb.Label(body, text=lab, bootstyle=PRIMARY).grid(
+                    row=i, column=0, sticky=W, padx=(0, 4))
+                v = tk.StringVar(
+                    value=", ".join(self.render_settings.get(rk) or []))
+                cand_vars[rk] = v
+                ttkb.Entry(body, textvariable=v, width=30).grid(
+                    row=i, column=1, sticky=EW)
+            body.columnconfigure(1, weight=1)
+            ttkb.Label(body, text=tr("PIPING-SPEC 候选=当前等级库等级名，"
+                                     "无需配置"),
+                       bootstyle=SECONDARY).grid(
+                row=len(rs_keys), column=0, columnspan=2,
+                sticky=W, pady=(6, 0))
+
+            def _cand_ok():
+                for rk, v in cand_vars.items():
+                    seen = []
+                    for x in v.get().split(","):
+                        x = x.strip()
+                        if x and x not in seen:
+                            seen.append(x)
+                    self.render_settings[rk] = seen
+                self._persist_settings()
+                w.destroy()
+            btns = ttkb.Frame(body)
+            btns.grid(row=len(rs_keys) + 1, column=0, columnspan=2,
+                      sticky=E, pady=(8, 0))
+            ttkb.Button(btns, text=tr("确定"), command=_cand_ok,
+                        bootstyle=SUCCESS).pack(side=LEFT, padx=4)
+            ttkb.Button(btns, text=tr("取消"), command=w.destroy,
+                        bootstyle=(SECONDARY, OUTLINE)).pack(side=LEFT)
+            w.protocol("WM_DELETE_WINDOW", w.destroy)
+            w.grab_set()
+            w.wait_window()
+
+        _cand_btn = ttkb.Button(specf, text=tr("规格候选..."),
+                                bootstyle=(SECONDARY, OUTLINE),
+                                command=edit_spec_cands)
+        if spec_scrolled:
+            _cand_btn.pack(fill=X, padx=6, pady=(1, 4))
+        else:
+            _cand_btn.grid(row=len(spec_keys) + 1, column=0, columnspan=2,
+                           sticky=W, padx=6, pady=(1, 4))
 
         def spec_group_out():
-            return {"insulation": insul_var.get() == "ON",
-                    "insulation_spec": insul_spec_var.get().strip(),
-                    "painting_spec": paint_var.get().strip(),
-                    "tracing_spec": trace_var.get().strip(),
-                    "misc_spec3": misc3_var.get().strip()}
+            return {k: v.get().strip() for k, v in spec_vars.items()}
 
         def on_clib_change(*_a):
             nonlocal comps
@@ -6585,9 +6784,12 @@ class PcfApp:
             for mi in parts_cache:
                 # 套名不显示（定稿 2026-12-27：分组概念已由压力等级 tab
                 # 承担，套=等级名，显示纯冗余）；行内容=描述（定稿
-                # 2026-12-28「料号改描述」，料号不再显示，下方描述行
-                # 已删——同一信息两处显示纯冗余）
-                parts_list.insert(END, f"[{mi.category}] {mi.description}")
+                # 2026-12-28「料号改描述」）；压力等级非空时尾注——同套
+                # 同口径不同根端面的法兰靠占位等级（FLANGE 1/2）区分
+                label = f"[{mi.category}] {mi.description}"
+                if mi.rating:
+                    label += f"（{mi.rating}）"
+                parts_list.insert(END, label)
             if parts_cache:
                 parts_list.selection_set(0)
             refresh_turn()
@@ -7476,11 +7678,13 @@ class PcfApp:
             return True
 
         def set_flags(i, erection, direction, flow, note, supports=None,
-                      pad=None, pad_weight=None):
-            """属性框改施工/柄转/流向/注释/支撑点/补板圈（2026-12-29 全
-            类别可改）：落 ERECTION/FABRICATION-ITEM、DIRECTION、FLOW
-            属性、MESSAGE 注释、SUPPORT 支撑点列表（整体替换该件的支
-            撑）与挂件补板圈标记。"""
+                      pad=None, pad_weight=None, insulation=None,
+                      specs=None):
+            """属性框改施工/柄转/流向/注释/支撑点/补板圈/保温层/规格
+            覆盖（2026-12-29 全类别可改）：落 ERECTION/FABRICATION-ITEM、
+            DIRECTION、FLOW 属性、MESSAGE 注释、SUPPORT 支撑点列表（整
+            体替换该件的支撑）、挂件补板圈标记、零件级保温开关与 SPEC
+            逐件覆盖（空值=清除该键覆盖，回管线默认）。"""
             from dataclasses import replace as _dc_replace
             kw = {}
             if pad is not None:
@@ -7490,6 +7694,12 @@ class PcfApp:
                     w = 0.0
                 kw["pad"] = bool(pad)
                 kw["pad_weight"] = max(w, 0.0)
+            if insulation is not None:
+                kw["insulation"] = bool(insulation)
+            if specs is not None:
+                kw["spec_overrides"] = {
+                    str(k): v.strip()
+                    for k, v in specs.items() if (v or "").strip()}
             st["items"][i] = _dc_replace(
                 st["items"][i], erection=bool(erection),
                 direction=(direction or "").strip().upper(),
@@ -7863,6 +8073,10 @@ class PcfApp:
             "comps": lambda: comps,
             "specs": lambda: specs,
             "spec_changed": on_spec_changed,
+            # 规格组动态键集/候选（属性框逐件覆盖区数据源；面板规格组
+            # 闭包变量，图框设置或候选表变更后重开面板生效）
+            "spec_keys": lambda: [k for k, _v in spec_keys],
+            "spec_cands": _spec_cands,
             # 可接续的端点（ends_cache 只含真正开放可放的端；已占用
             # 起点在 cap_ends_cache 里但不可「继续画管」）
             "can_pick": lambda label: any(e.label == label
