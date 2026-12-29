@@ -2417,9 +2417,13 @@ class PcfApp:
 
     def _builder_open_end_menu(self, label):
         """建模预览点开放端口标记：弹出动作菜单——继续画管（放置零件
-        切到该端口，含支端接驳）/挂管口/挂接图线/删除装饰。"""
+        切到该端口，含支端接驳）/挂管口/挂接图线/删除装饰/测距。"""
         api = getattr(self, "_builder_api", None)
         if api is None:
+            return
+        # 测距态拦截：端点点击先给测距用（第一端进态/第二端出结果/同端
+        # 取消），消费掉就不弹动作菜单
+        if api.get("measure_click") and api["measure_click"](label):
             return
         menu = tk.Menu(self.root, tearoff=0)
         # 只有真正开放可接续的端才给「继续画管」（已占用起点/已接续端
@@ -2438,6 +2442,9 @@ class PcfApp:
             menu.add_command(
                 label=tr("✕ 删除装饰（{k}）").format(k=kind),
                 command=lambda: api["cap_remove"](label))
+        menu.add_separator()
+        menu.add_command(label=tr("📏 测距（以此端为起点）"),
+                         command=lambda: api["measure_click"](label))
         try:
             menu.tk_popup(self.root.winfo_pointerx(),
                           self.root.winfo_pointery())
@@ -6113,7 +6120,7 @@ class PcfApp:
         sn_var = tk.StringVar(value="0")
         se_var = tk.StringVar(value="0")
         sz_var = tk.StringVar(value="0")
-        spec_var = tk.StringVar(value=ALL_SPEC)
+        spec_var = tk.StringVar(value=tr(ALL_SPEC))
         clib_var = tk.StringVar(value=comps.lib_name)
         slib_var = tk.StringVar(value=specs.lib_name)
 
@@ -6201,7 +6208,7 @@ class PcfApp:
             specs = SpecsLibrary(spec_lib_path(name), name=name)
             bind_comp_libs(specs)
             specs.comps = comps
-            spec_var.set(ALL_SPEC)
+            spec_var.set(tr(ALL_SPEC))
             on_spec_changed()
 
         def refresh_lib_combo():
@@ -6287,7 +6294,7 @@ class PcfApp:
             # 查不到符号（无 SKEY 阀手绘领结）。「全部等级」=聚合所有
             # 等级展开去重（料号/口径/端面/SKEY 同才并）；自由输入的新
             # 等级名等级库还没有：仍按元件库选料过渡（仅写 PIPING-SPEC）
-            if s == ALL_SPEC:
+            if s == tr(ALL_SPEC):
                 seen: set = set()
                 out = []
                 for name in names:
@@ -6304,7 +6311,7 @@ class PcfApp:
 
         def refresh_bores():
             s = spec_var.get()
-            if s == ALL_SPEC or s not in {n for n, _d in specs.specs()}:
+            if s == tr(ALL_SPEC) or s not in {n for n, _d in specs.specs()}:
                 bores = sorted({m.bore for m in members_now()})
             else:
                 bores = specs.allowed_bores(s)
@@ -6356,8 +6363,8 @@ class PcfApp:
 
         def on_spec_changed():
             """等级库变化（管理弹窗操作后）：刷新等级下拉与选料列表"""
-            spec_combo.config(values=[ALL_SPEC] + [n for n, _d
-                                                   in specs.specs()])
+            spec_combo.config(values=[tr(ALL_SPEC)] + [n for n, _d
+                                                       in specs.specs()])
             refresh_bores()
 
         # --- 放置：端点 + 方向/长度 ---
@@ -6442,6 +6449,7 @@ class PcfApp:
         hosts_cache: list = []
         hosted: list = [-1]          # 当前选中宿主管（placed 序号；-1 未选）
         cap_ends_cache: list = []
+        measure_from: list = [None]   # 测距态：第一端标签（None=未在测距）
 
         def refresh_hosts():
             """宿主管候选与选中态刷新：候选=已放置直管 PIPE 段（弯管不是
@@ -6546,6 +6554,45 @@ class PcfApp:
                 if e.label == label:
                     return e
             return None
+
+        def measure_click(label):
+            """预览端点标记的测距拦截（2026-12-29 定稿「弹窗+状态栏、
+            不画连线、仅开放端+起点」）：返回 True=点击已被测距消费，
+            不再弹动作菜单。第一端进测距态；第二端取 cap_ends_cache 的
+            真实世界坐标算差值——与闭环检测同一份数据，看到的 Δ 就是
+            闭环判定的坐标差；同端再点=取消。放置/删除等任何 refresh
+            都会使测距态失效（几何已变，旧第一端不可信）。"""
+            e = sel_cap_end(label)
+            if e is None:
+                return False
+            if measure_from[0] is None:
+                measure_from[0] = label
+                self.status_var.set(tr(
+                    "测距：从「{l}」出发——再点另一个端点出差值，"
+                    "同端再点取消").format(l=label))
+                return True
+            a_label, measure_from[0] = measure_from[0], None
+            if label == a_label:
+                self.status_var.set(tr("测距已取消"))
+                return True
+            a = sel_cap_end(a_label)
+            if a is None:
+                return True
+            d = tuple(e.pos[k] - a.pos[k] for k in range(3))
+            dist = math.sqrt(sum(v * v for v in d))
+            self.status_var.set(tr(
+                "测距 {a} → {b}：ΔX {x:g} ΔY {y:g} ΔZ {z:g}｜距离 {dt:g} mm"
+                ).format(a=a_label, b=label, x=d[0], y=d[1], z=d[2], dt=dist))
+            messagebox.showinfo(
+                tr("端点测距"),
+                tr("从「{a}」到「{b}」\n"
+                   "ΔX（东）= {x:g}\n"
+                   "ΔY（北）= {y:g}\n"
+                   "ΔZ（上）= {z:g}\n"
+                   "空间直线距离 = {dt:g} mm").format(
+                    a=a_label, b=label, x=d[0], y=d[1], z=d[2], dt=dist),
+                parent=dlg)
+            return True
 
         def pick_end(label):
             """预览点选「继续画管」：放置零件目标端点切到该端口
@@ -7261,7 +7308,7 @@ class PcfApp:
 
         def spec_out():
             v = spec_field_var.get().strip()
-            return "" if v == ALL_SPEC else v
+            return "" if v == tr(ALL_SPEC) else v
 
         def bolt_lookup():
             """当前等级的螺栓行映射 {法兰口径: {孔径: (料号, 描述主干,
@@ -7313,6 +7360,7 @@ class PcfApp:
                 st["placed"] = None
                 st["error"] = str(exc)
                 st["doc"] = None
+            measure_from[0] = None        # 几何已变：测距第一端作废
             refresh_ends()
             refresh_hosts()
             refresh_turn()
@@ -7346,6 +7394,7 @@ class PcfApp:
             "cap_menu": cap_menu,
             "cap_remove": cap_remove,
             "cap_on_label": lambda label: _cap_on(sel_cap_end(label)),
+            "measure_click": measure_click,
         }
 
         def generate():
@@ -7397,9 +7446,9 @@ class PcfApp:
         for var in (sn_var, se_var, sz_var, sdn_var, sde_var, sdel_var):
             var.trace_add("write", debounced_refresh)
         spec_combo.config(postcommand=lambda: spec_combo.config(
-            values=[ALL_SPEC] + [n for n, _d in specs.specs()]))
+            values=[tr(ALL_SPEC)] + [n for n, _d in specs.specs()]))
         spec_var.trace_add("write", lambda *_a: (
-            spec_field_var.set("" if spec_var.get() == ALL_SPEC
+            spec_field_var.set("" if spec_var.get() == tr(ALL_SPEC)
                                else spec_var.get()),
             refresh_bores(),
             debounced_refresh()))

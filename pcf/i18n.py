@@ -278,6 +278,387 @@ _EN = {
         "field or fixed set; blank size = default 8.0 (per field)",
     "，跳过同名歧义管线 {n} 条": ", {n} ambiguous same-name pipelines skipped",
     "，跳过非整数编号 {n} 条": ", {n} non-integer numbers skipped",
+    # ---- 建模数据层提示（editor.py） ----
+    "{code} DN{b:g} 尺寸被覆盖：{d}": "{code} DN{b:g} dimension overridden: {d}",
+    "已建等级 {s}": "Created spec {s}",
+    # ---- 主菜单 ----
+    "材料库...": "Component Library...",
+    "等级管理...": "Spec Manager...",
+    "管线建模...": "Pipeline Modeling...",
+    "建模": "Modeling",
+    "{n} / {t}": "{n} / {t}",
+    "": "",
+    # ---- 零件属性框 ----
+    "零件属性 · #{n}": "Part Properties · #{n}",
+    "类别": "Category",
+    "料号": "Item Code",
+    "压力等级": "Pressure Spec",
+    "口径": "Bore",
+    "SKEY": "SKEY",
+    "尺寸参数": "Dimensions",
+    "末端方向": "End Direction",
+    "接自": "Attached To",
+    "起点": "Start",
+    "挂载": "Mounted On",
+    "宿主管 #{n} · 距段起点 {p:g} mm":
+        "Host pipe #{n} · {p:g} mm from segment start",
+    "宿主管 #{n}，距段起点 {d:g} mm（可在「距段起点」精调）":
+        "Host pipe #{n}, {d:g} mm from segment start "
+        "(fine-tune under \"From segment start\")",
+    "阀柄方向未定（轴向退化）": "Valve stem direction undefined (degenerate axis)",
+    "#{n} 阀柄 → {d}（继续点击循环四方位）":
+        "#{n} stem → {d} (keep clicking to cycle the four orientations)",
+    "无出腿": "No legs",
+    "角式（转向）": "Angle (turn)",
+    "三通式（直通+支管）": "Tee (run + branch)",
+    "出腿": "Legs",
+    "出腿转角(°)": "Leg angle (°)",
+    "新转角(°)": "New angle (°)",
+    "新长度(mm)": "New length (mm)",
+    "新阀柄(方向名,空=无)": "New stem (direction name, blank = none)",
+    "新支管转角(°)": "New branch angle (°)",
+    "该类别参数在元件库维护":
+        "This category's parameters are maintained in the Component Library",
+    "该类别参数在元件库维护；删除后重放":
+        "This category's parameters live in the Component Library; "
+        "delete and re-place",
+    "替换参数": "Apply",
+    "删除该件（含挂件级联）": "Delete item (cascades to mounted parts)",
+    "删除该件": "Delete item",
+    "关闭": "Close",
+    "弯管 R={r:g} mm · 转角 {a:g}° · 下料 {l:g} mm":
+        "Bent pipe R={r:g} mm · turn {a:g}° · cut length {l:g} mm",
+    "长度 {l:g} mm": "Length {l:g} mm",
+    "弯径 {r:g} mm · 弯曲角 {b:g}° · 方位 {a:g}°":
+        "Bend radius {r:g} mm · bend angle {b:g}° · heading {a:g}°",
+    "C距 {c:g} · 支距 {m:g} · 支管转角 {a:g}°":
+        "C {c:g} · M {m:g} · branch angle {a:g}°",
+    "支距 {m:g} mm · 支管转角 {a:g}°": "M {m:g} mm · branch angle {a:g}°",
+    "阀柄 {d}": "Stem {d}",
+    "无阀柄（点预览阀门设方向）":
+        "No stem (click the valve in preview to set direction)",
+    "DN{a:g}×DN{b:g} · 长 {l:g} mm": "DN{a:g}×DN{b:g} · L {l:g} mm",
+    "DN{a:g}×DN{b:g} · 长 {l:g} mm · 平侧{d}":
+        "DN{a:g}×DN{b:g} · L {l:g} mm · flat side {d}",
+    "占距 {t:g} mm": "Span {t:g} mm",
+    "零件终点贴点": "Snap at part end",
+    "腿3（支管口）贴点": "Snap at leg 3 (branch port)",
+    # ---- 开放端点菜单 / 测距 ----
+    "▶ 继续画管：{l}": "▶ Continue pipe: {l}",
+    "◉ 挂管口…": "◉ Attach nozzle…",
+    "⇥ 挂接图线…": "⇥ Attach tie-in…",
+    "✕ 删除装饰（{k}）": "✕ Remove decoration ({k})",
+    "📏 测距（以此端为起点）": "📏 Measure (start from this end)",
+    "管口": "Nozzle",
+    "接图线": "Tie-in",
+    "挂管口": "Attach Nozzle",
+    "挂接图线": "Attach Tie-in",
+    "管口信息（如 N1$80 mm RFFE 150，$=显示换行）：":
+        "Nozzle info (e.g. N1$80 mm RFFE 150, $ = line break):",
+    "接图引用（如 图号$对侧管线号，$=显示换行）：":
+        "Tie-in ref (e.g. drawing no.$other line, $ = line break):",
+    "接图线需要填引用信息": "Tie-in needs the reference info",
+    "管线起点": "Pipeline start",
+    "测距：从「{l}」出发——再点另一个端点出差值，同端再点取消":
+        "Measure: from \"{l}\" — click another end for the deltas; "
+        "click the same end to cancel",
+    "测距已取消": "Measurement cancelled",
+    "端点测距": "End-Point Measure",
+    "测距 {a} → {b}：ΔX {x:g} ΔY {y:g} ΔZ {z:g}｜距离 {dt:g} mm":
+        "Measure {a} → {b}: ΔX {x:g} ΔY {y:g} ΔZ {z:g} | dist {dt:g} mm",
+    "从「{a}」到「{b}」\nΔX（东）= {x:g}\nΔY（北）= {y:g}\nΔZ（上）= {z:g}\n空间直线距离 = {dt:g} mm":
+        "From \"{a}\" to \"{b}\"\nΔX (east) = {x:g}\nΔY (north) = {y:g}\n"
+        "ΔZ (up) = {z:g}\nStraight-line distance = {dt:g} mm",
+    # ---- 元件库弹窗 ----
+    "元件库": "Component Library",
+    "元件库：": "Component library: ",
+    "公制 DN(mm)": "Metric DN (mm)",
+    "英制(英寸)": "Imperial (inch)",
+    "公制 DN": "Metric DN",
+    "英制英寸": "Imperial inch",
+    "新建库...": "New Library...",
+    "删除库": "Delete Library",
+    "新建元件库": "New Component Library",
+    "库名称": "Library name",
+    "管径单位": "Bore unit",
+    '单位建库后锁定：同数值 50 公制=DN50mm、英制=50"':
+        'Unit is locked at creation: 50 means DN50 mm in metric, '
+        '50" in imperial',
+    "至少保留一个元件库": "At least one component library must remain",
+    "删除元件库 {n}（含全部尺寸）？等级库中引用该库的引用行将失效。":
+        "Delete component library {n} (all dimensions included)? "
+        "Spec references to this library will become invalid.",
+    "（全部类型）": "(All types)",
+    "（未分配）": "(Unassigned)",
+    "（全部）": "(All)",
+    "（UNITS-BORE {u}）": "(UNITS-BORE {u})",
+    "选择要导入材料的 PCF 文件": "Select PCF files to import materials from",
+    "PCF 文件": "PCF files",
+    "导入处理 {n} 条，库内共 {t} 条":
+        "Imported {n} rows; {t} rows now in the library",
+    "（按 PIPING-SPEC 自动建等级写入等级库 {s}）":
+        "(specs auto-created by PIPING-SPEC written to spec library {s})",
+    "\n\n单位不符已跳过 {n} 个文件（元件库为{unit}，文件管径单位不同）：\n":
+        "\n\n{n} files skipped for unit mismatch (library is {unit}; "
+        "file bore unit differs):\n",
+    "\n…共 {n} 个": "\n… {n} in total",
+    "\n…共 {n} 条尺寸覆盖": "\n… {n} dimension overrides in total",
+    "（{fail} 个文件解析失败）": "({fail} files failed to parse)",
+    "导入完成：\n": "Import done:\n",
+    "新增压力等级": "New Pressure Spec",
+    "等级名称（如 CL150 / PN16）": "Spec name (e.g. CL150 / PN16)",
+    "主径": "Bore",
+    "副径": "Bore 2",
+    "占距": "Span",
+    "弯径": "Bend R",
+    "支距M": "Branch M",
+    "落差": "Drop",
+    "重量kg": "Wt kg",
+    "主口径(DN/英寸)": "Bore (DN/inch)",
+    "副口径(DN/英寸)": "Bore 2 (DN/inch)",
+    "压力等级(CL150/PN16…)": "Pressure spec (CL150/PN16...)",
+    "占距(mm)": "Span (mm)",
+    "弯径(mm,0=1.5×NPS)": "Bend radius (mm, 0 = 1.5×NPS)",
+    "弯头角度(度,空=90)": "Elbow angle (deg, blank = 90)",
+    "三通C距(mm,0=1×NPS)": "Tee C (mm, 0 = 1×NPS)",
+    "支管距M(mm,0=1×NPS支)": "Branch M (mm, 0 = 1×NPS branch)",
+    "偏心落差(mm)": "Eccentric drop (mm)",
+    "重量(kg)": "Weight (kg)",
+    "螺栓孔数量(一组)": "Bolt holes (one set)",
+    "法兰盘厚度(mm,算螺栓)": "Flange thickness (mm, for bolts)",
+    "螺栓孔孔径(mm)": "Bolt hole dia (mm)",
+    "根部端面(BW/SW,管-法兰焊)": "Root end conn (BW/SW, pipe-flange weld)",
+    "新增元件尺寸": "Add Component Size",
+    "编辑元件尺寸": "Edit Component Size",
+    "SKEY/描述/端面在等级库的引用行配置":
+        "SKEY/description/end conn are configured on the spec reference row",
+    "尺寸（该类别专属，口径取自管径表）":
+        "Dimensions (category-specific; bore must come from the bore table)",
+    "口径必须是大于 0 的数字": "Bore must be a number greater than 0",
+    "请先选中一条元件": "Select a component first",
+    "删除 {c} {code} DN{b:g}？": "Delete {c} {code} DN{b:g}?",
+    "删除选中的 {n} 条管径行？": "Delete the {n} selected bore rows?",
+    "删除整个型号 {c} {code}（含全部管径行）？":
+        "Delete the entire type {c} {code} (all bore rows included)?",
+    "管径表": "Bore Table",
+    "管径表...": "Bore Table...",
+    "添加管径": "Add Bore",
+    "口径值（mm）：": "Bore value (mm):",
+    "口径值（英寸）：": "Bore value (inch):",
+    "必须是数字": "Must be a number",
+    "添加...": "Add...",
+    "新增...": "Add...",
+    "编辑...": "Edit...",
+    "圆整值": "Rounding",
+    "存圆整": "Save Rounding",
+    "新建表...": "New Table...",
+    "删除表": "Delete Table",
+    "删除选中": "Delete Selected",
+    "新建螺栓表": "New Bolt Table",
+    "螺栓表名称（等级管理里按此名引用）：":
+        "Bolt table name (referenced by this name in Spec Manager):",
+    "表名已存在": "Table name already exists",
+    "删除螺栓表": "Delete Bolt Table",
+    "螺栓表...": "Bolt Tables...",
+    "螺栓表": "Bolt Table",
+    "删除螺栓表 {n}（仅删表档案，行须先清空）？":
+        "Delete bolt table {n} (removes the table only; clear its rows first)?",
+    "孔径(mm)": "Hole dia (mm)",
+    "螺栓料号": "Bolt item code",
+    "螺母长度(mm)": "Nut length (mm)",
+    "外露长度(mm)": "Protrusion (mm)",
+    "孔径": "Hole",
+    "螺母长": "Nut",
+    "外露": "Protr.",
+    "（写出 PCF 时自动拼长度尾巴）":
+        "(bolt length tail appended automatically on PCF write)",
+    "端口对接表": "Port Mating Table",
+    "端口对接表...": "Port Mating Table...",
+    "端口 A": "Port A",
+    "端口 B": "Port B",
+    "端口": "Port",
+    "对接": "Mate",
+    "从 PCF 导入...": "Import from PCF...",
+    "删除管径行": "Delete Bore Row",
+    "删除型号": "Delete Type",
+    "类型": "Type",
+    "元件": "Component",
+    # ---- 等级管理弹窗 ----
+    "等级管理": "Spec Manager",
+    "等级库": "Spec Library",
+    "新建等级库...": "New Spec Library...",
+    "新建等级库": "New Spec Library",
+    "（导入自动建等级写入此库）": "(specs auto-created on import are written here)",
+    "（新引用默认从此库选套）":
+        "(new references pick sets from this library by default)",
+    "等级": "Spec",
+    "等级库名称：": "Spec library name:",
+    "删除等级库": "Delete Spec Library",
+    "至少保留一个等级库": "At least one spec library must remain",
+    "删除等级库 {n}（含全部等级与引用）？":
+        "Delete spec library {n} (all specs and references included)?",
+    "（全部等级）": "(All specs)",
+    "口径范围": "Bore Range",
+    "端面": "End Conn",
+    "参照等级": "Ref. Spec",
+    "螺栓表引用（按管径范围圈定可用螺栓）":
+        "Bolt table refs (bolts limited by bore range)",
+    "添加螺栓表引用": "Add Bolt Table Ref",
+    "编辑螺栓表引用": "Edit Bolt Table Ref",
+    "口径范围下限 DN": "Bore range min DN",
+    "口径范围上限 DN": "Bore range max DN",
+    "范围必须是数字": "Range must be numeric",
+    "该螺栓表已在本等级中": "This bolt table is already in this spec",
+    "请先新建等级": "Create a spec first",
+    "添加螺栓表": "Add Bolt Table",
+    "编辑范围": "Edit Range",
+    "新建等级": "New Spec",
+    "新建等级...": "New Spec...",
+    "等级名称（即 PCF 的 PIPING-SPEC）：": "Spec name (the PCF PIPING-SPEC):",
+    "等级已存在": "Spec already exists",
+    "删除等级 {n}？（元件库不受影响）":
+        "Delete spec {n}? (component library unaffected)",
+    "删除等级": "Delete Spec",
+    "添加引用": "Add Ref",
+    "编辑引用": "Edit Ref",
+    "添加引用...": "Add Ref...",
+    "编辑引用...": "Edit Ref...",
+    "移除引用": "Remove Ref",
+    "端口类型（BW/FL/SW…）": "End conn (BW/FL/SW...)",
+    "SKEY（空=类别缺省）": "SKEY (blank = category default)",
+    "零件描述": "Description",
+    "参照法兰等级（FL/WA 端面）": "Ref. flange spec (FL/WA ends)",
+    "请选择元件": "Select a component",
+    "该元件已在本等级中": "This component is already in this spec",
+    "元件库为空：请先在元件库导入或新建":
+        "Component library is empty: import into or create one first",
+    # ---- 管线建模面板 ----
+    "管线建模": "Pipeline Modeling",
+    "建图面板": "Modeling Panel",
+    "建图设置": "Modeling Setup",
+    "请先放置元件": "Place a component first",
+    "重新生成螺栓": "Regenerate Bolts",
+    "（等级库/螺栓表修改后，重刷全部法兰螺栓）":
+        "(refresh all flange bolts after spec/bolt table changes)",
+    "切换元件库": "Switch Component Library",
+    "元件库单位不同（{a} → {b}）：切换将清空当前已放置的零件，继续？":
+        "Component library unit differs ({a} → {b}): switching clears all "
+        "placed parts. Continue?",
+    "管线": "Pipeline",
+    "（选已有等级联动选料；输入新名=自由 PIPING-SPEC）":
+        "(pick an existing spec to drive selection; type a new name = "
+        "free-form PIPING-SPEC)",
+    "起点与首段方向": "Start & First Segment Direction",
+    "方向=向量比值（支持斜向）": "Direction = vector ratios (oblique allowed)",
+    "选料（等级 → 管径 → 零件）": "Selection (spec → bore → part)",
+    "管径": "Bore",
+    "全部": "All",
+    "小端": "Small End",
+    "放置": "Place",
+    "放置到": "Place At",
+    "零件终点": "Part End",
+    "零件起点": "Part Start",
+    "腿1(入口)": "Leg 1 (inlet)",
+    "腿2(末端)": "Leg 2 (outlet)",
+    "腿3(支管口)": "Leg 3 (branch)",
+    "参考端": "Ref. End",
+    "直管长度(mm)": "Pipe length (mm)",
+    "转角(°)": "Turn angle (°)",
+    "弯管半径(mm,空=直管)": "Bend radius (mm, blank = straight pipe)",
+    "距段起点(mm)": "From segment start (mm)",
+    "开放端口：在预览里点橙色 ○ 标记（继续画管／挂管口／接图线）":
+        "Open ends: click the orange ○ marks in preview "
+        "(continue pipe / nozzle / tie-in)",
+    "宿主管 #{n} {code} L={l:g}（预览点击换）":
+        "Host pipe #{n} {code} L={l:g} (click another in preview)",
+    "宿主管：预览点击直管段选": "Host pipe: click a straight segment in preview",
+    "起点 N/E/EL 必须是数字": "Start N/E/EL must be numbers",
+    "首段方向 ΔN/ΔE/ΔEL 必须是数字":
+        "First segment ΔN/ΔE/ΔEL must be numbers",
+    "放置所选零件": "Place Selected Part",
+    "删除链尾": "Delete Chain Tail",
+    "｜左键零件看属性（阀门=循环阀柄），右键看属性":
+        " | left-click a part for properties (valve = cycle stem); "
+        "right-click for properties",
+    "生成 PCF...": "Generate PCF...",
+    "建模预览失败：{err}": "Modeling preview failed: {err}",
+    "空管线：选料后点「放置所选零件」开始，放置端点即管线起点":
+        "Empty pipeline: select a part and click \"Place Selected Part\"; "
+        "the placement end is the pipeline start",
+    "共 {n} 件｜开放端点 {m} 个｜弯头转角=绕进方向轴旋转（右手定则，任意角度）":
+        "{n} parts | {m} open ends | elbow turn angle = rotation about the "
+        "incoming axis (right-hand rule, any angle)",
+    # ---- 建模提示（转角框/放置校验） ----
+    "｜": " | ",
+    "弯头 R={r:g}mm · 弯曲角 {b:g}°（材料库）；出腿方位=转角，绕进方向轴旋转，右手定则":
+        "Elbow R={r:g}mm · bend angle {b:g}° (library); outlet heading = "
+        "turn angle, rotated about the incoming axis, right-hand rule",
+    "三通支管=绕主管轴旋转": "Tee branch = rotated about the run axis",
+    "支管台支管=绕管轴旋转｜宿主=预览点击直管段（点击位置=挂点距离）":
+        "Olet branch = rotated about the pipe axis | host = click a straight "
+        "segment in preview (click position = tie-in distance)",
+    "支距 M={m:g}mm；": "Branch M={m:g}mm; ",
+    "偏心落差 {e:g}mm｜平侧朝向=转角：0° 朝下、180° 朝上":
+        "Eccentric drop {e:g}mm | flat side = turn angle: 0° down, 180° up",
+    "弯管 R={r:g}mm（转角=绕轴弯曲角，右手定则）":
+        "Bent pipe R={r:g}mm (turn = bend angle about the axis, "
+        "right-hand rule)",
+    "角式阀 VA：链在阀处转向（几何同弯头）":
+        "Angle valve VA: the chain turns at the valve "
+        "(same geometry as an elbow)",
+    "方向 {d}｜阀柄：点预览阀门循环四方位，右键看属性":
+        "Direction {d} | stem: click the valve in preview to cycle the four "
+        "orientations; right-click for properties",
+    "方向 {d}（顺延放置端点）": "Direction {d} (continues from the placement end)",
+    "贴点口径 DN{a:g} 与目标端 DN{b:g} 不同":
+        "Snap bore DN{a:g} differs from target end DN{b:g}",
+    "端面 {a} 与目标端面 {b} 不允许直接对接（可在元件库端口对接表添加）":
+        "End conns {a} × {b} cannot mate directly (add the pair in the "
+        "component library's port mating table)",
+    "端口不匹配，已自动改用零件{side}贴点":
+        "End mismatch; automatically switched to snap at part {side}",
+    "端口不匹配": "End Mismatch",
+    "转角必须是 -360~360 的度数":
+        "Turn angle must be between -360 and 360 degrees",
+    "转角范围 -360~360": "Turn angle range -360 to 360",
+    "直管长度必须是大于 0 的数字": "Pipe length must be a number greater than 0",
+    "直管长度必须大于 0": "Pipe length must be greater than 0",
+    "弯管转角必须是非零度数": "Bend turn angle must be non-zero",
+    "弯管转角范围 -360~360 非零": "Bend turn angle: -360 to 360, non-zero",
+    "支管转角范围 -360~360": "Branch angle range -360 to 360",
+    "参数必须是数字": "Parameter must be numeric",
+    "阀柄方向必须是 UP/DOWN/NORTH/SOUTH/EAST/WEST":
+        "Stem direction must be UP/DOWN/NORTH/SOUTH/EAST/WEST",
+    # ---- 闭环 / 放置流程 ----
+    "闭环检测": "Loop Closure",
+    "闭环差 {dt:g}mm：新件不是可延长的直管（弯管/腿长为固定尺寸），无法自动延长闭合":
+        "Loop gap {dt:g}mm: the new part is not an extendable straight pipe "
+        "(bent pipe/leg lengths are fixed); cannot auto-extend to close",
+    "新件越过开放端 {lab} {dt:g}mm，但两端朝向不共线（对头/拐角），只延长无法闭合——请改短新件长度后重放":
+        "New part overshoots open end {lab} by {dt:g}mm but the two ends are "
+        "not collinear (head-on/corner); extending alone cannot close — "
+        "shorten the new part and place it again",
+    "弯管": "bent pipe",
+    "闭环差 {dt:g}mm：对侧开放端紧贴{cat}（长度不可延长），请在其后加直管再闭合":
+        "Loop gap {dt:g}mm: the opposite open end sits against a {cat} "
+        "(length not extendable); add a straight pipe after it, then close",
+    "闭环：两端已对接（补偿 {dt:g}mm）":
+        "Loop closed: ends joined ({dt:g}mm compensated)",
+    "闭环：两端已对接": "Loop closed: ends joined",
+    "请先在选料区选择零件": "Select a part in the selection area first",
+    "请先修正链错误": "Fix the chain error first",
+    "多段直管：请在预览中点击要挂的直管段（点击位置=挂点距离）":
+        "Multiple straight segments: click the one to mount on in preview "
+        "(click position = tie-in distance)",
+    "请先放置主管直管段（支管台需挂在直管上）":
+        "Place a run straight pipe first (olets mount on straight pipe)",
+    "请选择放置端点": "Select a placement end first",
+    "清空全部已放置元件？": "Clear all placed components?",
+    "闭环对拍失败：组件数不一致":
+        "Loop-closure cross-check failed: component count mismatch",
+    "生成 PCF 失败": "Generate PCF Failed",
+    "已生成：\n{p}\n\n立即在主窗口预览？":
+        "Generated:\n{p}\n\nPreview in the main window now?",
 }
 
 

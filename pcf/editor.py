@@ -2185,7 +2185,7 @@ def open_ends(chain: ChainModel, placed: list[PlacedItem]) -> list[OpenEnd]:
         sv = chain.start_vec
         v0 = _norm(tuple(float(a) for a in sv)) if sv else DIRS[chain.start_dir]
         out.append(OpenEnd(pos=chain.start, vec=v0 or (1.0, 0.0, 0.0),
-                           owner=-1, kind="end", label="管线起点"))
+                           owner=-1, kind="end", label=tr("管线起点")))
     for i, p in enumerate(placed or []):
         if (i, False) not in taken and not p.end_closed:
             out.append(OpenEnd(
