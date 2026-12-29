@@ -2250,8 +2250,9 @@ class PcfApp:
             else:
                 txt = tr("长度 {l:g} mm").format(l=item.length)
         elif mi.category == "ELBOW":
-            txt = tr("弯径 {r:g} mm · 转角 {a:g}°").format(
-                r=elbow_radius(mi), a=item.angle)
+            txt = tr("弯径 {r:g} mm · 弯曲角 {b:g}° · 方位 {a:g}°").format(
+                r=elbow_radius(mi),
+                b=(mi.angle if mi.angle > 0 else 90.0), a=item.angle)
         elif mi.category == "TEE":
             txt = tr("C距 {c:g} · 支距 {m:g} · 支管转角 {a:g}°").format(
                 c=tee_c(mi), m=tee_m(mi), a=item.branch_angle)
@@ -6400,6 +6401,7 @@ class PcfApp:
         # 时按元件落到 angle 或 branch_angle（同一 0° 基准：水平管朝上、
         # 立管朝东，右手定则正方向）
         angle_var = tk.StringVar(value="90")
+        turn_sig = [None]   # 上次选中零件的转角签名（切换重置转角框防残留）
         angle_entry = ttkb.Entry(placef, textvariable=angle_var, width=9)
         angle_entry.grid(row=1, column=3, sticky=W, padx=(4, 0), pady=(4, 0))
         ttkb.Label(placef, text=tr("弯管半径(mm,空=直管)")).grid(
@@ -6587,8 +6589,25 @@ class PcfApp:
             if e is None or mi is None:
                 angle_entry.config(state=DISABLED)
                 dir_hint_var.set("")
+                turn_sig[0] = None
                 return
             cat = mi.category
+            # 切换零件时转角框重置为该类默认值（复查修复：防上个零件残留
+            # 值串用——如偏心变径继承 90 会判成 UP）。弯头转角=出腿方位
+            # 角（绕进方向轴旋转），不是弯曲角——弯曲角取材料库 mi.angle
+            _is_bend = cat == "PIPE" and bool(bend_var.get().strip())
+            _sig = (cat, mi.item_code, mi.set_id, round(mi.angle, 2),
+                    mi.skey, _is_bend)
+            if _sig != turn_sig[0]:
+                turn_sig[0] = _sig
+                if cat == "ELBOW":
+                    angle_var.set("90")
+                elif _is_bend:
+                    angle_var.set("90")
+                elif cat in ("TEE", "OLET", "REDUCER-ECCENTRIC"):
+                    angle_var.set("0")
+                elif cat == "VALVE" and (mi.skey or "").upper().startswith("VA"):
+                    angle_var.set("90")
             if cat == "ELBOW":
                 angle_entry.config(state=NORMAL)
                 if not angle_var.get().strip():
@@ -6596,8 +6615,10 @@ class PcfApp:
                 ex = "  ".join(f"{deg}°={lab}" for deg, lab
                                in ortho_examples(e.vec))
                 dir_hint_var.set(
-                    tr("弯头 R={r:g}mm（材料库）；出腿=绕进方向轴旋转，"
-                       "右手定则").format(r=elbow_radius(mi))
+                    tr("弯头 R={r:g}mm · 弯曲角 {b:g}°（材料库）；"
+                       "出腿方位=转角，绕进方向轴旋转，右手定则").format(
+                        r=elbow_radius(mi),
+                        b=(mi.angle if mi.angle > 0 else 90.0))
                     + (tr("｜") + ex if ex else ""))
             elif cat in ("TEE", "OLET"):
                 angle_entry.config(state=NORMAL)
@@ -6687,6 +6708,101 @@ class PcfApp:
                                  "（可在元件库端口对接表添加）"
                                  ).format(a=mi.connection, b=tmi.connection)
             return True, ""
+
+        def _ring_close():
+            """放置后闭环检测与只延长补偿（2026-12-29 定稿「只延长不缩短：
+            缺口拉本侧、越过拉对面，无上限」）。
+
+            新件远端 E 的行进轴上压着另一开放端 A（横向 ≤1mm——建模几何
+            精确，共线即真环）且轴向差超 0.5mm 时按缺口/越过分派：
+            - 缺口（E 未达 A）：本侧延长——新件本身是直管，长度 += 缺口
+            - 越过且对侧尖端直管与新件同向：对面延长——尖端直管
+              （起点端=首件）长度 += 越过量，A 端正好推到 E
+            - 越过且对头（方向相反交叠）或目标侧尖端是弯头/三通腿（库
+              尺寸不可伸）：只延长无法闭合，提示不改
+
+            拉长是真实料长（CUT-PIECE-LENGTH/BOM/切管表跟随）；与打开
+            PCF 闭环一致性：补偿后坐标精确闭合（gap<0.4mm），渲染端
+            _absorb_closures 不再触发。"""
+            try:
+                placed_try = build_chain(make_chain())
+            except ChainError:
+                return
+            ni = len(st["items"]) - 1
+            if ni < 0 or ni >= len(placed_try):
+                return
+            np_, e = placed_try[ni], sel_end()
+            d = tuple(np_.p2[k] - np_.p1[k] for k in range(3))
+            dl = math.sqrt(sum(v * v for v in d))
+            if dl < 1e-9:
+                return
+            d = tuple(v / dl for v in d)
+            for a in ends_cache:
+                if a is e:
+                    continue          # 放置端本身已被新件占用
+                # A 必须落在放置段轴线上（横向 ≤1mm）：
+                # s_proj=(A-S)·d ∈ (0.5, dl-0.5) → E 越过 A（对侧差）
+                # s_proj > dl+0.5 → E 未达 A（缺口）
+                # |s_proj-dl| ≤ 0.5 → E 恰好压 A（自然闭环）
+                # 其余（A 在 S 之后/附近）= 顺延，不动
+                w = tuple(a.pos[k] - np_.p1[k] for k in range(3))
+                s_proj = sum(w[k] * d[k] for k in range(3))
+                perp = math.sqrt(max(0.0, sum(v * v for v in w)
+                                     - s_proj * s_proj))
+                if perp > 1.0 or s_proj <= 0.5:
+                    continue
+                delta = abs(dl - s_proj)
+                if s_proj > dl + 0.5:
+                    # 缺口：延长本侧（新件须是可延长直管：弯管几何只由
+                    # R/转角定、length 只写料长，延长无效——复查修复）
+                    ni_it = st["items"][ni]
+                    if ni_it.material.category != "PIPE" \
+                            or ni_it.bend_radius > 0:
+                        messagebox.showinfo(
+                            tr("闭环检测"),
+                            tr("闭环差 {dt:g}mm：新件不是可延长的直管"
+                               "（弯管/腿长为固定尺寸），无法自动延长"
+                               "闭合").format(dt=delta),
+                            parent=dlg)
+                        return
+                    st["items"][ni].length += delta
+                elif s_proj >= dl - 0.5:
+                    pass              # 自然闭环：只绑定不补偿
+                else:
+                    # 越过：延长对面尖端直管（须与新件同向；对头交叠
+                    # 或弯头/三通腿尖端不可延）
+                    u = (tuple(-v for v in a.vec) if a.owner < 0
+                         else a.vec)
+                    if sum(d[k] * u[k] for k in range(3)) <= 0.0:
+                        messagebox.showinfo(
+                            tr("闭环检测"),
+                            tr("新件越过开放端 {lab} {dt:g}mm，但两端"
+                               "朝向不共线（对头/拐角），只延长无法闭"
+                               "合——请改短新件长度后重放"
+                               ).format(lab=a.label, dt=delta),
+                            parent=dlg)
+                        return
+                    t = (st["items"][0] if a.owner < 0
+                         else st["items"][a.owner])
+                    if t.material.category != "PIPE" or t.bend_radius > 0:
+                        bad = (tr("弯管") if t.material.category == "PIPE"
+                               else t.material.category)
+                        messagebox.showinfo(
+                            tr("闭环检测"),
+                            tr("闭环差 {dt:g}mm：对侧开放端紧贴"
+                               "{cat}（长度不可延长），请在其后"
+                               "加直管再闭合").format(dt=delta, cat=bad),
+                            parent=dlg)
+                        return
+                    t.length += delta
+                # 绑定闭环：两端从开放端集合消失（橙圈消失、不可放置）
+                st["items"][ni].close_owner = a.owner
+                st["items"][ni].close_kind = a.kind
+                self.status_var.set(tr("闭环：两端已对接"
+                                       "（补偿 {dt:g}mm）").format(dt=delta)
+                                    if delta > 0.5 else tr("闭环：两端"
+                                                           "已对接"))
+                return
 
         def place_part():
             mi = sel_part()
@@ -6832,6 +6948,7 @@ class PcfApp:
                                              ref_leg=ref_now,
                                              stem_dir=stem,
                                              flat_dir=flat))
+                _ring_close()
             refresh()
 
         # --- 已放置清单不进面板（链顺序是内部数据）：预览里点零件弹属性，
@@ -6966,10 +7083,16 @@ class PcfApp:
                     h = -1        # 宿主被删且挂件未级联（防御，不应发生）
                 elif h > i:
                     h -= sum(1 for r in removed if r < h)
+                co = x.close_owner
+                if co is not None:
+                    if co in removed:
+                        co = None     # 绑定目标被删 → 两端重开
+                    else:
+                        co -= sum(1 for r in removed if r < co)
                 # dataclasses.replace 保 bend_radius/flip 等全部字段
                 # （手工重建曾把弯管形态与参考端静默重置）
                 new_items.append(_dc_replace(x, parent=p, on_branch=ob,
-                                             host=h))
+                                             host=h, close_owner=co))
             st["items"][:] = new_items
             # 装饰级联：挂在被删件端点上的删，其余序号按删除量前移
             st["caps"][:] = [
@@ -6977,6 +7100,32 @@ class PcfApp:
                                              if r < c.owner),
                          on_branch=c.on_branch, kind=c.kind, ref=c.ref)
                 for c in st["caps"] if c.owner not in removed]
+            # 闭环绑定几何复核（复查修复）：删件重组后两端不再重合（差
+            # >1mm）→ 自动解绑（两端重开可续接）；目标件被删的绑定已在
+            # 上面清空
+            try:
+                _chk = make_chain()
+                _pchk = build_chain(_chk)
+            except ChainError:
+                _chk = _pchk = None
+            if _pchk is not None:
+                for k, x in enumerate(st["items"]):
+                    co = x.close_owner
+                    if co is None or k >= len(_pchk):
+                        continue
+                    if co < 0:
+                        tgt = tuple(float(v) for v in _chk.start)
+                    elif co >= len(_pchk):
+                        x.close_owner = None
+                        continue
+                    elif x.close_kind == "branch":
+                        tgt = _pchk[co].branch_point
+                    else:
+                        tgt = _pchk[co].p2
+                    own = _pchk[k].p2
+                    if tgt is None or max(
+                            abs(own[j] - tgt[j]) for j in range(3)) > 1.0:
+                        x.close_owner = None
             refresh()
 
         def _cap_on(e):

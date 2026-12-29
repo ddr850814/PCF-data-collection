@@ -560,6 +560,13 @@ class ChainItem:
                                 # 定稿「放置方向与尺寸无关」：语料
                                 # FLAT-DIRECTION 记录的是放置朝向，随图
                                 # 而异，不落元件库——放置时选 DOWN/UP）
+    close_owner: int | None = None   # 闭环绑定（2026-12-29）：本件远端与
+                                # 该序号件的开放端结构性对接（补偿拉长后
+                                # 坐标重合），两端从开放端集合消失——
+                                # 预览橙圈消失、端点不再开放放置；
+                                # None=未闭环
+    close_kind: str = "end"     # 绑定端类型：end=主端/管线起点、
+                                # branch=支管端
 
     @property
     def flip(self) -> bool:
@@ -1953,14 +1960,29 @@ def build_chain(chain: ChainModel,
                 "请在元件库录入该管径行的尺寸")
         span = span_of(mi, it.length)
         if cat == "ELBOW":
-            out = rotate_about(d, basis_for(d), it.angle)
+            # 弯曲角 θ 取元件库角度 mi.angle（0/空=90°）；it.angle 是方位
+            # 角（出腿绕进方向轴旋转，0°=上）。非 90° 弯曲：出腿方向=
+            # cosθ·进向+sinθ·方位向，占距=切线长 R·tan(θ/2)——语料 45°
+            # 弯头实测 CENTRE=切线交点、|EP-CENTRE|=R·tan(22.5°)。
+            # turn_angle 存弯曲角（写出 ANGLE 行用）
+            theta = mi.angle if 0.0 < mi.angle < 180.0 else 90.0
+            bear = rotate_about(d, basis_for(d), it.angle)
+            if abs(theta - 90.0) > 0.5:
+                span = elbow_radius(mi) * math.tan(
+                    math.radians(theta) / 2.0)
+                out = _norm(tuple(
+                    math.cos(math.radians(theta)) * d[k]
+                    + math.sin(math.radians(theta)) * bear[k]
+                    for k in range(3)))
+            else:
+                out = bear
             centre = (base[0] + d[0] * span, base[1] + d[1] * span,
                       base[2] + d[2] * span)
             p2 = (centre[0] + out[0] * span, centre[1] + out[1] * span,
                   centre[2] + out[2] * span)
             placed.append(PlacedItem(it, _q(base), _q(p2), centre=_q(centre),
                                      in_vec=tuple(d), out_vec=out,
-                                     turn_angle=it.angle))
+                                     turn_angle=theta))
             d = out
         elif cat == "TEE":
             # 三条腿（2026-12-28 定稿「腿1/腿2/腿3 三选」）：EP1=腿1、
@@ -2143,11 +2165,21 @@ def open_ends(chain: ChainModel, placed: list[PlacedItem]) -> list[OpenEnd]:
     for i, it in enumerate(chain.items):
         if it.host >= 0:
             continue          # 挂件：不占链，支端在 placed 循环里出
+        if it.on_branch:
+            last = i          # 支管接驳只占支端（并集处 (parent,True)），
+            continue          # 不占父件主端——三通支管接续后主尖仍开放
         p = it.parent if it.parent >= 0 else last
         taken.add((p, False))
         last = i
     taken |= {(it.parent, True) for i, it in enumerate(chain.items)
               if it.on_branch}
+    # 闭环绑定：闭环件远端与其对接端的开放标记同时占用——两端从
+    # 开放端集合消失（预览橙圈消失、端点不再开放放置）
+    for i, it in enumerate(chain.items):
+        if it.host >= 0 or it.close_owner is None:
+            continue
+        taken.add((it.close_owner, it.close_kind == "branch"))
+        taken.add((i, False))
     out: list[OpenEnd] = []
     if (-1, False) not in taken:
         sv = chain.start_vec

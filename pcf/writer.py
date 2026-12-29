@@ -424,6 +424,7 @@ def build_document(chain: ChainModel, reference: str,
             if cat == "ELBOW" and pi.centre is not None:
                 comp.attributes.append(AttrLine(_centre_point_line(pi.centre)))
                 # 语料惯例：45° 弯头带 ANGLE=度×100，90° 缺省不写行
+                # （弯头 turn_angle=元件库弯曲角 θ，不是放置方位角）
                 if abs(pi.turn_angle - 90.0) > 0.5:
                     comp.attributes.append(
                         _attr("ANGLE", f"{pi.turn_angle * 100:g}"))
