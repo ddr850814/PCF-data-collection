@@ -5842,7 +5842,7 @@ class PcfApp:
         clib_combo = ttkb.Combobox(top, textvariable=clib_var,
                                    state="readonly", width=14)
         clib_combo.pack(side=LEFT, padx=(4, 0))
-        ttkb.Label(top, text=tr("（新引用默认从此库选套）"),
+        ttkb.Label(top, text=tr("（新引用默认元件库）"),
                    bootstyle=SECONDARY).pack(side=LEFT, padx=4)
         row2 = ttkb.Frame(w)
         row2.pack(fill=X, padx=10, pady=(2, 0))
@@ -6234,10 +6234,15 @@ class PcfApp:
                 if tr("（未分配）") not in ratings:
                     ratings.insert(0, tr("（未分配）"))
                 # 添加流程自动选第一个实测等级；编辑回显值（实测等级）
-                # 不会被覆盖；「未分配」声明须手动点选
+                # 不会被覆盖；编辑「未分配」声明保持不动（否则打开即被
+                # 静默改写）；「未分配」声明须手动点选
                 real = [r for r in ratings if r != tr("（未分配）")]
                 if rating_var.get() not in real:
-                    rating_var.set(real[0] if real else tr("（未分配）"))
+                    if ref is not None and not ref.rating:
+                        rating_var.set(tr("（未分配）"))
+                    else:
+                        rating_var.set(real[0] if real
+                                       else tr("（未分配）"))
                 rating_combo.config(values=ratings)
 
             lib_combo = ttkb.Combobox(f, textvariable=ref_lib_var,

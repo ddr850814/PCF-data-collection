@@ -574,8 +574,7 @@ _EN = {
     "新建等级库...": "New Spec Library...",
     "新建等级库": "New Spec Library",
     "（导入自动建等级写入此库）": "(specs auto-created on import are written here)",
-    "（新引用默认从此库选套）":
-        "(new references pick sets from this library by default)",
+    "（新引用默认元件库）": "(default component library for new references)",
     "等级": "Spec",
     "等级库名称：": "Spec library name:",
     "删除等级库": "Delete Spec Library",
@@ -614,7 +613,10 @@ _EN = {
     "零件描述": "Description",
     "参照法兰等级（FL/WA 端面）": "Ref. flange spec (FL/WA ends)",
     "请选择元件": "Select a component",
+    "请选择元件类型": "Select a component type",
     "该元件已在本等级中": "This component is already in this spec",
+    "该类别该等级在本等级已有声明":
+        "This type/rating is already declared in this spec",
     "元件库为空：请先在元件库导入或新建":
         "Component library is empty: import into or create one first",
     # ---- 管线建模面板 ----
