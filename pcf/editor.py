@@ -45,7 +45,7 @@ REDUCING_CATEGORIES = ("REDUCER-CONCENTRIC", "REDUCER-ECCENTRIC")
 # 每类专属尺寸字段（GUI 编辑表单按类别动态渲染）
 CATEGORY_FIELDS: dict[str, tuple[str, ...]] = {
     "PIPE": ("weight",),
-    "ELBOW": ("bend_radius", "weight"),
+    "ELBOW": ("angle", "bend_radius", "weight"),
     "FLANGE": ("thickness", "weight"),
     "VALVE": ("thickness", "weight"),
     "GASKET": ("thickness", "weight"),
@@ -366,10 +366,11 @@ class MaterialItem:
     piping_spec: str = ""        # 等级名（PIPING-SPEC 语义）
     thickness: float = 0.0       # 轴向占距（语义随类别）
     bend_radius: float = 0.0     # ELBOW 弯径（0=1.5×NPS）
+    angle: float = 0.0           # ELBOW 角度（度；0=未标=90°，语料缺
+                                 # ANGLE 行即 90°）
     c_len: float = 0.0           # TEE C 距（0=1×NPS）
     m_len: float = 0.0           # TEE/OLET 支距 M（0=1×NPS支）
     ecc_drop: float = 0.0        # REDUCER-ECCENTRIC 偏心落差
-    flat_dir: str = ""
     rating: str = ""             # 压力等级（CL150/PN16/3000#…；导入后人工
                                  # 分配，新建必填；同口径不同压力等级并存）
     weight: float = 0.0
@@ -555,6 +556,10 @@ class ChainItem:
                                  # （支管口贴点，主管垂直延伸，链沿腿2 延
                                  # 续、腿1 复用支端字段开放）。非多腿零件
                                  # 只有 1/2 两态
+    flat_dir: str = "DOWN"      # REDUCER-ECCENTRIC 平侧朝向（2026-12-29
+                                # 定稿「放置方向与尺寸无关」：语料
+                                # FLAT-DIRECTION 记录的是放置朝向，随图
+                                # 而异，不落元件库——放置时选 DOWN/UP）
 
     @property
     def flip(self) -> bool:
@@ -786,6 +791,7 @@ class ComponentsLibrary:
                 bore2 REAL NOT NULL DEFAULT 0,
                 thickness REAL NOT NULL DEFAULT 0,
                 bend_radius REAL NOT NULL DEFAULT 0,
+                angle REAL NOT NULL DEFAULT 0,
                 c_len REAL NOT NULL DEFAULT 0,
                 m_len REAL NOT NULL DEFAULT 0,
                 ecc_drop REAL NOT NULL DEFAULT 0,
@@ -808,7 +814,8 @@ class ComponentsLibrary:
                           "REAL NOT NULL DEFAULT 0"),
                          ("bolt_hole_dia", "REAL NOT NULL DEFAULT 0"),
                          ("bolt_ref_rating", "TEXT NOT NULL DEFAULT ''"),
-                         ("root_conn", "TEXT NOT NULL DEFAULT ''")):
+                         ("root_conn", "TEXT NOT NULL DEFAULT ''"),
+                         ("angle", "REAL NOT NULL DEFAULT 0")):
             if col not in size_cols:
                 try:
                     conn.execute(f"ALTER TABLE sizes ADD COLUMN {col} {ddl}")
@@ -1083,20 +1090,21 @@ class ComponentsLibrary:
             self.items = [MaterialItem(
                 set_id=r[0], category=r[1], item_code=r[2], set_name=r[3],
                 bore=float(r[4]), bore2=float(r[5]), thickness=float(r[6]),
-                bend_radius=float(r[7]), c_len=float(r[8]),
-                m_len=float(r[9]), ecc_drop=float(r[10]),
-                rating=r[11], weight=float(r[12]),
-                bolt_holes=int(r[13] or 0),
-                flange_thickness=float(r[14] or 0),
-                bolt_hole_dia=float(r[15] or 0),
-                bolt_ref_rating=r[16] or "",
-                root_conn=r[17] or "")
+                bend_radius=float(r[7]), angle=float(r[8] or 0),
+                c_len=float(r[9]), m_len=float(r[10]),
+                ecc_drop=float(r[11]),
+                rating=r[12], weight=float(r[13]),
+                bolt_holes=int(r[14] or 0),
+                flange_thickness=float(r[15] or 0),
+                bolt_hole_dia=float(r[16] or 0),
+                bolt_ref_rating=r[17] or "",
+                root_conn=r[18] or "")
                 for r in conn.execute(
                 "SELECT s.set_id,t.category,t.item_code,t.set_name,"
-                "s.bore,s.bore2,s.thickness,s.bend_radius,s.c_len,s.m_len,"
-                "s.ecc_drop,s.rating,s.weight,s.bolt_holes,"
-                "s.flange_thickness,s.bolt_hole_dia,s.bolt_ref_rating,"
-                "s.root_conn "
+                "s.bore,s.bore2,s.thickness,s.bend_radius,s.angle,s.c_len,"
+                "s.m_len,s.ecc_drop,s.rating,s.weight,"
+                "s.bolt_holes,s.flange_thickness,s.bolt_hole_dia,"
+                "s.bolt_ref_rating,s.root_conn "
                 "FROM sizes s JOIN sets t ON t.id=s.set_id "
                 "ORDER BY t.category,t.item_code,t.set_name,s.bore,s.bore2,"
                 "s.rating"
@@ -1131,13 +1139,13 @@ class ComponentsLibrary:
                  item.rating or "")).fetchone()
             if existing:
                 conn.execute(
-                    "UPDATE sizes SET thickness=?,bend_radius=?,c_len=?,"
-                    "m_len=?,ecc_drop=?,weight=?,bolt_holes=?,"
-                    "flange_thickness=?,bolt_hole_dia=?,bolt_ref_rating=?,"
-                    "root_conn=? "
+                    "UPDATE sizes SET thickness=?,bend_radius=?,angle=?,"
+                    "c_len=?,m_len=?,ecc_drop=?,weight=?,"
+                    "bolt_holes=?,flange_thickness=?,bolt_hole_dia=?,"
+                    "bolt_ref_rating=?,root_conn=? "
                     "WHERE id=?",
-                    (item.thickness, item.bend_radius, item.c_len,
-                     item.m_len, item.ecc_drop, item.weight,
+                    (item.thickness, item.bend_radius, item.angle,
+                     item.c_len, item.m_len, item.ecc_drop, item.weight,
                      int(item.bolt_holes or 0),
                      float(item.flange_thickness or 0),
                      float(item.bolt_hole_dia or 0),
@@ -1147,13 +1155,14 @@ class ComponentsLibrary:
             else:
                 conn.execute(
                     "INSERT INTO sizes(set_id,bore,bore2,thickness,"
-                    "bend_radius,c_len,m_len,ecc_drop,rating,weight,"
-                    "bolt_holes,flange_thickness,bolt_hole_dia,"
-                    "bolt_ref_rating,root_conn) VALUES(?,?,?,?,?,?,?,?,?,?,"
-                    "?,?,?,?,?)",
+                    "bend_radius,angle,c_len,m_len,ecc_drop,"
+                    "rating,weight,bolt_holes,flange_thickness,"
+                    "bolt_hole_dia,bolt_ref_rating,root_conn) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (tid, item.bore, item.bore2, item.thickness,
-                     item.bend_radius, item.c_len, item.m_len,
-                     item.ecc_drop, item.rating or "", item.weight,
+                     item.bend_radius, item.angle, item.c_len, item.m_len,
+                     item.ecc_drop,
+                     item.rating or "", item.weight,
                      int(item.bolt_holes or 0),
                      float(item.flange_thickness or 0),
                      float(item.bolt_hole_dia or 0),
@@ -1238,9 +1247,12 @@ class ComponentsLibrary:
                 elif cat in ("TEE", "OLET") and branches:
                     bore2 = float(branches[0].bore or 0)
                 thk = c_len = m_len = ecc = 0.0
+                # 占距厚度=两端点距离；仪表/杂项同为 EP=2 直通占距件
+                # （2026-12-29 补：白名单原漏这两类，导入厚度恒 0）
                 if cat in ("FLANGE", "VALVE", "GASKET", "FLANGE-BLIND",
                            "CAP", "REDUCER-CONCENTRIC",
-                           "REDUCER-ECCENTRIC") and len(eps) >= 2:
+                           "REDUCER-ECCENTRIC", "INSTRUMENT",
+                           "MISC-COMPONENT") and len(eps) >= 2:
                     dist = math.dist(eps[0].xyz, eps[1].xyz)
                     if cat == "REDUCER-ECCENTRIC" and len(eps) >= 2:
                         # 偏心变径端点差含落差：厚度取轴向投影
@@ -1260,6 +1272,16 @@ class ComponentsLibrary:
                                             branches[0].xyz))
                 if cat == "ELBOW" and centres:
                     c_len = round(math.dist(eps[0].xyz, centres[0].xyz))
+                # 弯头角度（2026-12-29 入库）：语料 ANGLE=度×100（4500=45°），
+                # 90° 弯头缺 ANGLE 行（S3D 惯例）→ 默认 90
+                angle = 0.0
+                if cat == "ELBOW":
+                    try:
+                        angle = float(c.get("ANGLE") or 0) / 100.0
+                    except ValueError:
+                        angle = 0.0
+                    if angle <= 0:
+                        angle = 90.0
                 if cat == "REDUCER-ECCENTRIC" and len(eps) >= 2:
                     ecc = round(abs(eps[1].z - eps[0].z))
                 spec = (c.get("PIPING-SPEC") or "").strip()
@@ -1272,7 +1294,10 @@ class ComponentsLibrary:
                 if root:
                     set_name = f"{set_name}/{root}" if set_name else root
                 key = (cat, code, spec, round(bore, 1), round(bore2, 1),
-                       root)
+                       root,
+                       # 弯头 45°/90° 同料号并存时拆条聚合（落库行键仍是
+                       # 套+口径+压力等级，后导覆盖先导）
+                       round(angle, 1) if cat == "ELBOW" else 0.0)
                 if key not in out:
                     out[key] = MaterialItem(
                         category=cat, item_code=code,
@@ -1290,9 +1315,9 @@ class ComponentsLibrary:
                         or (c.get("TAG") or "").replace("$", "-") or "",
                         thickness=thk,
                         bend_radius=(c_len if cat == "ELBOW" else 0.0),
+                        angle=angle,
                         c_len=(c_len if cat == "TEE" else 0.0),
                         m_len=m_len, ecc_drop=ecc,
-                        flat_dir=(c.get("FLAT-DIRECTION") or ""),
                         weight=weight, root_conn=root)
         return list(out.values())
 
@@ -1677,9 +1702,9 @@ class SpecsLibrary:
                     connection=ref.connection,
                     piping_spec=name,
                     thickness=src.thickness, bend_radius=src.bend_radius,
+                    angle=src.angle,
                     c_len=src.c_len, m_len=src.m_len,
-                    ecc_drop=src.ecc_drop, flat_dir=src.flat_dir,
-                    rating=src.rating,
+                    ecc_drop=src.ecc_drop, rating=src.rating,
                     weight=src.weight, set_id=src.set_id,
                     bolt_holes=src.bolt_holes,
                     flange_thickness=src.flange_thickness,
@@ -2073,7 +2098,7 @@ def build_chain(chain: ChainModel,
             # 语料惯例「小端 DOWN」：正放（大端贴放置点）落差在小端=
             # 外侧 p2 向下；flip（小端贴放置点）平齐侧换到小端（内侧），
             # 外侧大端向上翘，方向取反
-            sign = -1.0 if (mi.flat_dir or "DOWN").upper() == "DOWN" \
+            sign = -1.0 if (it.flat_dir or "DOWN").upper() == "DOWN" \
                 else 1.0
             if it.flip:
                 sign = -sign

@@ -2262,6 +2262,10 @@ class PcfApp:
             sd = (item.stem_dir or "").strip().upper()
             txt = (tr("阀柄 {d}").format(d=sd) if sd
                    else tr("无阀柄（点预览阀门设方向）"))
+        elif mi.category == "REDUCER-ECCENTRIC":
+            txt = tr("DN{a:g}×DN{b:g} · 长 {l:g} mm · 平侧{d}").format(
+                a=mi.bore, b=mi.bore2, l=mi.thickness,
+                d=(item.flat_dir or "DOWN").upper())
         elif mi.category.startswith("REDUCER"):
             txt = tr("DN{a:g}×DN{b:g} · 长 {l:g} mm").format(
                 a=mi.bore, b=mi.bore2, l=mi.thickness)
@@ -4967,10 +4971,10 @@ class PcfApp:
                 "rating": tr("压力等级(CL150/PN16…)"),
                 "thickness": tr("占距(mm)"),
                 "bend_radius": tr("弯径(mm,0=1.5×NPS)"),
+                "angle": tr("弯头角度(度,空=90)"),
                 "c_len": tr("三通C距(mm,0=1×NPS)"),
                 "m_len": tr("支管距M(mm,0=1×NPS支)"),
                 "ecc_drop": tr("偏心落差(mm)"),
-                "flat_dir": tr("平直方向(DOWN/UP)"),
                 "weight": tr("重量(kg)"),
                 "bolt_holes": tr("螺栓孔数量(一组)"),
                 "flange_thickness": tr("法兰盘厚度(mm,算螺栓)"),
@@ -4988,7 +4992,7 @@ class PcfApp:
             cat_var = tk.StringVar(value=base.category)
             size_vars: dict[str, tk.StringVar] = {}
             for f in ("bore", "bore2", "rating", "thickness", "bend_radius",
-                      "c_len", "m_len", "ecc_drop", "flat_dir", "weight",
+                      "angle", "c_len", "m_len", "ecc_drop", "weight",
                       "bolt_holes", "flange_thickness", "bolt_hole_dia",
                       "root_conn"):
                 val = getattr(base, f, "")
@@ -5043,8 +5047,6 @@ class PcfApp:
                 # 压力等级恒显示（PCF 无专门字段，导入留空人工分配）
                 fields = ("bore", "rating") + CATEGORY_FIELDS.get(
                     cat, ("weight",))
-                if cat.startswith("REDUCER") and "flat_dir" not in fields:
-                    fields += ("flat_dir",)
                 # 法兰类追加螺栓数据字段：螺栓孔数量/法兰盘厚度/螺栓孔
                 # 孔径（「添加螺栓」功能的计算依据）+ 根部端面（管-法兰
                 # 接头焊缝判定用；其他类别不显示）
@@ -5105,10 +5107,10 @@ class PcfApp:
                     thickness=(num("thickness")
                                or default_thickness(cat, bore)),
                     bend_radius=num("bend_radius"),
+                    angle=num("angle"),
                     c_len=num("c_len"),
                     m_len=num("m_len"),
                     ecc_drop=num("ecc_drop"),
-                    flat_dir=size_vars["flat_dir"].get().strip().upper(),
                     weight=num("weight"),
                     # 螺栓数据只随法兰类保存（中途切走类别时清零，避免
                     # 消失的输入框残留值写进其他类别行）
@@ -6610,6 +6612,16 @@ class PcfApp:
                 dir_hint_var.set(
                     tr("支距 M={m:g}mm；") .format(m=m) + tip
                     + (tr("｜") + ex if ex else ""))
+            elif cat == "REDUCER-ECCENTRIC":
+                # 偏心变径平侧朝向走转角框（2026-12-29 定稿「不添加下拉，
+                # 方向由零件角度输入窗口决定」）：0°=平侧朝下（默认）、
+                # 180°=平侧朝上，绕管轴右手定则；语料取值只有 DOWN/UP
+                angle_entry.config(state=NORMAL)
+                if not angle_var.get().strip():
+                    angle_var.set("0")
+                dir_hint_var.set(
+                    tr("偏心落差 {e:g}mm｜平侧朝向=转角：0° 朝下、"
+                       "180° 朝上").format(e=mi.ecc_drop))
             else:
                 # 弯管形态的直管同样要转角：填了弯管半径即启用转角输入
                 bend_r = 0.0
@@ -6731,7 +6743,7 @@ class PcfApp:
                 # 三通式在属性框手动切
                 valve_leg = "angle" \
                     if (mi.skey or "").upper().startswith("VA") else ""
-            if mi.category in ("ELBOW", "TEE", "OLET") \
+            if mi.category in ("ELBOW", "TEE", "OLET", "REDUCER-ECCENTRIC") \
                     or (mi.category == "PIPE" and bend_var.get().strip()) \
                     or (mi.category == "VALVE" and valve_leg):
                 try:
@@ -6747,6 +6759,7 @@ class PcfApp:
                 return
             angle = 90.0
             branch_angle = 90.0
+            flat = "DOWN"    # 偏心变径平侧：转角映射（0°下/180°上）
             stem = None    # 阀柄方向：放置时不设（None=无柄），预览点阀门循环切换
             length = 0.0
             if mi.category == "ELBOW":
@@ -6755,6 +6768,11 @@ class PcfApp:
                 angle = angle_in
             elif mi.category in ("TEE", "OLET"):
                 branch_angle = angle_in
+            elif mi.category == "REDUCER-ECCENTRIC":
+                a = angle_in % 360.0
+                if a < 0:
+                    a += 360.0
+                flat = "UP" if 90.0 <= a < 270.0 else "DOWN"
             elif mi.category == "PIPE":
                 try:
                     length = float(len_var.get())
@@ -6812,7 +6830,8 @@ class PcfApp:
                                              bend_radius=bend_r
                                              if mi.category == "PIPE" else 0,
                                              ref_leg=ref_now,
-                                             stem_dir=stem))
+                                             stem_dir=stem,
+                                             flat_dir=flat))
             refresh()
 
         # --- 已放置清单不进面板（链顺序是内部数据）：预览里点零件弹属性，

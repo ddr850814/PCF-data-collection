@@ -423,6 +423,10 @@ def build_document(chain: ChainModel, reference: str,
                 AttrLine(_end_point_line(qb, b2, cb)))
             if cat == "ELBOW" and pi.centre is not None:
                 comp.attributes.append(AttrLine(_centre_point_line(pi.centre)))
+                # 语料惯例：45° 弯头带 ANGLE=度×100，90° 缺省不写行
+                if abs(pi.turn_angle - 90.0) > 0.5:
+                    comp.attributes.append(
+                        _attr("ANGLE", f"{pi.turn_angle * 100:g}"))
             if cat == "VALVE":
                 leg = pi.item.leg
                 if leg == "angle":
@@ -453,7 +457,9 @@ def build_document(chain: ChainModel, reference: str,
                 comp.attributes.append(AttrLine(_branch1_point_line(
                     b1pt, mi.bore2 or mi.bore, mi.connection)))
             if cat == "REDUCER-ECCENTRIC":
-                flat = (mi.flat_dir or "DOWN").upper()
+                # 平侧朝向是放置参数（ChainItem.flat_dir，2026-12-29 定稿
+                # 「放置方向与尺寸无关」），不是元件库数据
+                flat = (pi.item.flat_dir or "DOWN").upper()
                 if flat in ("DOWN", "UP"):
                     comp.attributes.append(_attr("FLAT-DIRECTION", flat))
         # SKEY：等级引用行配；全元件/自由等级名路径元件库不存 SKEY，
