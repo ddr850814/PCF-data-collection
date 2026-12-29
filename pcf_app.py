@@ -5853,7 +5853,6 @@ class PcfApp:
         ttkb.Label(row2, text=tr("描述")).pack(side=LEFT, padx=(8, 0))
         ttkb.Entry(row2, textvariable=desc_var, width=32).pack(
             side=LEFT, padx=4)
-
         def refresh_lib_combo():
             slib_combo.config(values=self._lib_names("specs"))
             clib_combo.config(values=self._lib_names("components"))
@@ -5940,6 +5939,49 @@ class PcfApp:
             ref_tree.column(cid, width=wd, anchor=anchor, stretch=False)
         ref_tree.pack(fill=BOTH, expand=True, padx=10, pady=4)
         refs_cache: list = []
+
+        def add_ref():
+            if not spec_var.get():
+                messagebox.showinfo(tr("等级管理"), tr("请先新建等级"),
+                                    parent=w)
+                return
+            if not comp_lib_map():
+                messagebox.showinfo(tr("等级管理"),
+                                    tr("元件库为空：请先在元件库导入或新建"),
+                                    parent=w)
+                return
+            ref_dialog(None)
+
+        def edit_ref():
+            sel = ref_tree.selection()
+            if sel:
+                ref_dialog(refs_cache[int(sel[0])])
+
+        def del_ref():
+            sel = ref_tree.selection()
+            if not sel:
+                return
+            if len(sel) > 1 and not messagebox.askyesno(
+                    tr("等级管理"),
+                    tr("删除选中的 {n} 条引用？").format(n=len(sel)),
+                    parent=w):
+                return
+            for iid in sel:
+                specs.remove_ref(refs_cache[int(iid)].ref_id)
+            notify()
+            refresh_refs()
+
+        # 引用按钮行紧贴引用表（原在弹窗最底、与表隔了螺栓表区，整理后
+        # 归位；引用表默认可多选，删除按钮支持批量）
+        btns = ttkb.Frame(w)
+        btns.pack(fill=X, padx=10, pady=(2, 6))
+        ttkb.Button(btns, text=tr("添加引用..."),
+                    command=add_ref).pack(side=LEFT, padx=2)
+        ttkb.Button(btns, text=tr("编辑引用..."),
+                    command=edit_ref).pack(side=LEFT, padx=2)
+        ttkb.Button(btns, text=tr("移除引用"),
+                    command=del_ref,
+                    bootstyle=(DANGER, OUTLINE)).pack(side=LEFT, padx=2)
 
         # 螺栓表引用区：等级按管径范围圈定可用螺栓表（螺栓无端口类型/
         # SKEY 概念），每张表的圆整值存于元件库 bolt_tables
@@ -6062,10 +6104,17 @@ class PcfApp:
 
         def del_bolt_ref_row():
             sel = bolt_tree.selection()
-            if sel:
-                specs.remove_bolt_ref(bolt_refs_cache[int(sel[0])].ref_id)
-                notify()
-                refresh_bolt_refs()
+            if not sel:
+                return
+            if len(sel) > 1 and not messagebox.askyesno(
+                    tr("等级管理"),
+                    tr("删除选中的 {n} 条螺栓表引用？").format(n=len(sel)),
+                    parent=w):
+                return
+            for iid in sel:
+                specs.remove_bolt_ref(bolt_refs_cache[int(iid)].ref_id)
+            notify()
+            refresh_bolt_refs()
 
         bbtns2 = ttkb.Frame(w)
         bbtns2.pack(fill=X, padx=10, pady=(2, 6))
@@ -6125,9 +6174,10 @@ class PcfApp:
                 notify()
                 refresh_specs()
 
-        ttkb.Button(top, text=tr("新建等级..."),
-                    command=new_spec).pack(side=LEFT, padx=2)
-        ttkb.Button(top, text=tr("删除等级"), command=del_spec,
+        # 等级操作按钮与等级下拉同排（原挤在库行，整理后紧贴等级区）
+        ttkb.Button(row2, text=tr("新建等级..."),
+                    command=new_spec).pack(side=LEFT, padx=(10, 2))
+        ttkb.Button(row2, text=tr("删除等级"), command=del_spec,
                     bootstyle=(DANGER, OUTLINE)).pack(side=LEFT, padx=2)
         desc_var.trace_add("write", save_desc)
 
@@ -6307,39 +6357,6 @@ class PcfApp:
             ttkb.Button(btns2, text=tr("取消"), command=ww.destroy,
                         bootstyle=(SECONDARY, OUTLINE)).pack(side=RIGHT)
 
-        def add_ref():
-            if not spec_var.get():
-                messagebox.showinfo(tr("等级管理"), tr("请先新建等级"),
-                                    parent=w)
-                return
-            if not comp_lib_map():
-                messagebox.showinfo(tr("等级管理"),
-                                    tr("元件库为空：请先在元件库导入或新建"),
-                                    parent=w)
-                return
-            ref_dialog(None)
-
-        def edit_ref():
-            sel = ref_tree.selection()
-            if sel:
-                ref_dialog(refs_cache[int(sel[0])])
-
-        def del_ref():
-            sel = ref_tree.selection()
-            if sel:
-                specs.remove_ref(refs_cache[int(sel[0])].ref_id)
-                notify()
-                refresh_refs()
-
-        btns = ttkb.Frame(w)
-        btns.pack(fill=X, padx=10, pady=(2, 10))
-        ttkb.Button(btns, text=tr("添加引用..."),
-                    command=add_ref).pack(side=LEFT, padx=2)
-        ttkb.Button(btns, text=tr("编辑引用..."),
-                    command=edit_ref).pack(side=LEFT, padx=2)
-        ttkb.Button(btns, text=tr("移除引用"),
-                    command=del_ref,
-                    bootstyle=(DANGER, OUTLINE)).pack(side=LEFT, padx=2)
         spec_combo.config(postcommand=refresh_specs)
         refresh_lib_combo()
         refresh_specs()
