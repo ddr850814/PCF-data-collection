@@ -4995,8 +4995,23 @@ class PcfApp:
         # 压力等级 tab 标签翻页：选完类型后按等级翻页，新增直接落到
         # 当前页的等级（不用再填）
         def rating_pages():
-            """等级翻页序列（全部+声明及已用等级+未分配）。"""
-            return [ALL_RATING] + lib.ratings() + [UNASSIGNED]
+            """等级翻页序列（全部+等级+未分配）；选了类型后只剩该类型
+            实际用到的等级（全部页保持全库等级全集）。"""
+            cat = cat_filter_var.get()
+            if cat == ALL_CAT:
+                return [ALL_RATING] + lib.ratings() + [UNASSIGNED]
+            seen: list[str] = []
+            has_unassigned = False
+            for m in lib.items:
+                if m.category != cat:
+                    continue
+                if m.rating:
+                    if m.rating not in seen:
+                        seen.append(m.rating)
+                else:
+                    has_unassigned = True
+            return ([ALL_RATING] + seen
+                    + ([UNASSIGNED] if has_unassigned else []))
 
         rating_nb = ttkb.Notebook(filt)
         rating_nb.pack(side=LEFT, padx=(4, 0))
