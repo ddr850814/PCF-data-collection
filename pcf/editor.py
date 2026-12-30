@@ -1474,11 +1474,8 @@ class ComponentsLibrary:
                     ecc = round(abs(eps[1].z - eps[0].z))
                 spec = (c.get("PIPING-SPEC") or "").strip()
                 # 法兰根端面（2026-12-28 定稿「根部端面入元件库」）：从
-                # SKEY 尾码提取，存尺寸行 root_conn 列。2026-12-29 定稿
-                # 「等级名=PIPING-SPEC 原样」：套名不再拼 /SW /BW 后缀，
-                # 法兰的自分类改挂压力等级列——占位名 FLANGE 1/2/…（按
-                # 根端面排序定序，跨批次稳定；行键含 rating 天然不互覆
-                # 盖），导入后用户在元件库改成真实等级（CL150 等）
+                # SKEY 尾码提取，存尺寸行 root_conn 列（等级名=PIPING-SPEC
+                # 原样，套名不拼后缀）
                 root = (flange_root_conn(c.get("SKEY") or "")
                         if cat in ("FLANGE", "FLANGE-BLIND") else "")
                 # 支口端面（TEE 支管口/三通仪表第三端；空=与主端同码）
@@ -1516,14 +1513,12 @@ class ComponentsLibrary:
                         branch_conn=(bconn
                                      if bconn != (eps[0].connection_type
                                                   if eps else "") else ""))
-        # 法兰根端面 → 压力等级占位名（排序定序：BW=FLANGE 1、SW=FLANGE
-        # 2…跨批次一致，旧库后导不与先导行冲突）
-        fl_roots = sorted({m.root_conn for m in out.values()
-                           if m.root_conn
-                           and m.category in ("FLANGE", "FLANGE-BLIND")})
+        # 压力等级=料号（2026-12-30 定稿「干脆拿料号当压力等级 相同料号
+        # 的算一个压力等级」）：PCF 无压力等级属性，料号即该件的唯一规格
+        # 身份——同料号全部尺寸行归同一压力等级，等级展开去重键
+        # (rating,类别,口径) 下同口径天然唯一
         for m in out.values():
-            if m.root_conn and m.category in ("FLANGE", "FLANGE-BLIND"):
-                m.rating = f"FLANGE {fl_roots.index(m.root_conn) + 1}"
+            m.rating = m.item_code
         return list(out.values())
 
     def import_document(self, doc, specs: "SpecsLibrary | None" = None,
