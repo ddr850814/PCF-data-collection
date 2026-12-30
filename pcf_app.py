@@ -4979,27 +4979,25 @@ class PcfApp:
         body = ttkb.Frame(dlg)
         body.pack(fill=BOTH, expand=True, padx=10, pady=(8, 0))
         # 过滤行：类型×压力等级分开预览；选中的等级即「当前压力等级」，
-        # 新增尺寸自动预填（不用再选）
-        ALL_CAT = tr("（全部类型）")
-        ALL_RATING = tr("（全部等级）")
+        # 新增尺寸自动预填（不用再选）。不设「全部」视角（2026-12-30
+        # 定稿「去掉全部类型/全部等级 不需要看全部」）——类型恒选中、
+        # 等级 tab 只出该类型的等级
         UNASSIGNED = tr("（未分配）")
-        cat_filter_var = tk.StringVar(value=ALL_CAT)
-        rating_filter_var = tk.StringVar(value=ALL_RATING)
+        cat_filter_var = tk.StringVar(value=CATEGORIES[0])
+        rating_filter_var = tk.StringVar()
         filt = ttkb.Frame(dlg)
         filt.pack(fill=X, padx=10, pady=(8, 0))
         ttkb.Label(filt, text=tr("类型")).pack(side=LEFT)
         cat_filter_combo = ttkb.Combobox(
             filt, textvariable=cat_filter_var, state="readonly", width=18,
-            values=[ALL_CAT] + list(CATEGORIES))
+            values=list(CATEGORIES))
         cat_filter_combo.pack(side=LEFT, padx=(4, 12))
         # 压力等级 tab 标签翻页：选完类型后按等级翻页，新增直接落到
         # 当前页的等级（不用再填）
         def rating_pages():
-            """等级翻页序列（全部+等级+未分配）；选了类型后只剩该类型
-            实际用到的等级（全部页保持全库等级全集）。"""
+            """等级翻页序列（恒按当前类型过滤）：该类型实际用到的等级
+            +未分配页（有未分配件才显示）。"""
             cat = cat_filter_var.get()
-            if cat == ALL_CAT:
-                return [ALL_RATING] + lib.ratings() + [UNASSIGNED]
             seen: list[str] = []
             has_unassigned = False
             for m in lib.items:
@@ -5010,8 +5008,7 @@ class PcfApp:
                         seen.append(m.rating)
                 else:
                     has_unassigned = True
-            return ([ALL_RATING] + seen
-                    + ([UNASSIGNED] if has_unassigned else []))
+            return seen + ([UNASSIGNED] if has_unassigned else [])
 
         rating_nb = ttkb.Notebook(filt)
         rating_nb.pack(side=LEFT, padx=(4, 0))
@@ -5066,14 +5063,14 @@ class PcfApp:
         tree.pack(side=LEFT, fill=BOTH, expand=True)
 
         def refresh_filters():
-            """等级 tab 序列跟类型联动；当前选中失效回「全部」。
+            """等级 tab 序列跟类型联动；当前选中失效回第一页。
 
             tab 序列未变则只校正选中页（每次 refresh 全量重建会不断
             排队 TabChanged 事件，靠 on_tab_changed 同值短路收敛）。"""
             vals = rating_pages()
             cur = rating_filter_var.get()
             if cur not in vals:
-                cur = ALL_RATING
+                cur = vals[0] if vals else UNASSIGNED
             if [rating_nb.tab(t, "text") for t in rating_nb.tabs()] == vals:
                 if rating_nb.tab(rating_nb.select(), "text") != cur:
                     for t in rating_nb.tabs():
@@ -5103,11 +5100,11 @@ class PcfApp:
             tree.delete(*tree.get_children())
             for i, mi in enumerate(lib.items):
                 # iid=items 原始索引（过滤后仍与 sel_item 对齐）
-                if cat != ALL_CAT and mi.category != cat:
+                if cat and mi.category != cat:
                     continue
                 if rt == UNASSIGNED and mi.rating:
                     continue
-                if rt not in (ALL_RATING, UNASSIGNED) and mi.rating != rt:
+                if rt and rt != UNASSIGNED and mi.rating != rt:
                     continue
                 tree.insert("", END, iid=str(i), values=(
                     mi.category, mi.item_code,
@@ -5233,13 +5230,11 @@ class PcfApp:
                                and val else str(val or "")))
             lock_rating = False
             if item is None:
-                # 新增尺寸直接落当前页：类型=类型过滤选中项（（全部类型）
-                # 时用默认类别）、压力等级=当前等级 tab（不用再填）
-                cur_cat = cat_filter_var.get()
-                if cur_cat != ALL_CAT:
-                    cat_var.set(cur_cat)
+                # 新增尺寸直接落当前页：类型=类型过滤选中项、压力等级=
+                # 当前等级 tab（不用再填；未分配页不预填）
+                cat_var.set(cat_filter_var.get())
                 cur = rating_filter_var.get()
-                if cur not in ("", ALL_RATING, UNASSIGNED):
+                if cur and cur != UNASSIGNED:
                     size_vars["rating"].set(cur)
                     lock_rating = True
             grid = ttkb.Frame(w)
