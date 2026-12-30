@@ -1537,7 +1537,8 @@ class ComponentsLibrary:
         返回条数；等级操作结果经 log(str) 回报。"""
         # 螺栓表同步收集：PCF 的 BOLT 记录自带螺栓直径与料号，同孔径
         # 重录即改料号（异文件冲突以后到为准）；脏数据跳过不中断导入。
-        # 描述存主干（长度尾巴截掉——长度随对接几何现算）
+        # 描述存主干（长度尾巴截掉——长度随对接几何现算）。
+        # 表名恒「导入」（等级引用弹窗按命名表选，未分组行不可引用）
         for c in doc.all_components():
             if c.type != "BOLT":
                 continue
@@ -1546,8 +1547,9 @@ class ComponentsLibrary:
             if not dia_t or not code:
                 continue
             try:
-                self.add_bolt(float(dia_t), code,
-                              description=c.get("BOLT-ITEM-DESCRIPTION") or "")
+                self.add_bolt(float(dia_t), code, table=tr("导入"),
+                              description=c.get("BOLT-ITEM-DESCRIPTION")
+                              or "")
             except (ValueError, TypeError):
                 continue
         items = self.from_document(doc)
