@@ -5066,13 +5066,18 @@ class PcfApp:
             """等级 tab 序列跟类型联动；当前选中失效回第一页。
 
             tab 序列未变则只校正选中页（每次 refresh 全量重建会不断
-            排队 TabChanged 事件，靠 on_tab_changed 同值短路收敛）。"""
+            排队 TabChanged 事件，靠 on_tab_changed 同值短路收敛）。
+            空库/该类型无尺寸行时 vals=[]——Notebook 零 tab 下 select()
+            返回空串，tab("") 会越界，须先判有 tab 再校正。"""
             vals = rating_pages()
             cur = rating_filter_var.get()
             if cur not in vals:
                 cur = vals[0] if vals else UNASSIGNED
-            if [rating_nb.tab(t, "text") for t in rating_nb.tabs()] == vals:
-                if rating_nb.tab(rating_nb.select(), "text") != cur:
+            tabs_txt = [rating_nb.tab(t, "text")
+                        for t in rating_nb.tabs()]
+            if tabs_txt == vals:
+                sel = rating_nb.select()
+                if sel and rating_nb.tab(sel, "text") != cur:
                     for t in rating_nb.tabs():
                         if rating_nb.tab(t, "text") == cur:
                             nb_busy["v"] = True
@@ -5080,6 +5085,10 @@ class PcfApp:
                                 rating_nb.select(t)
                             finally:
                                 nb_busy["v"] = False
+                if rating_filter_var.get() != cur:
+                    # 零 tab/选中已是目标页时没有 TabChanged 可依，直写
+                    # 同步（trace→refresh 二跳后 var==cur 不再写，收敛）
+                    rating_filter_var.set(cur)
                 return
             nb_busy["v"] = True
             try:
@@ -5092,6 +5101,8 @@ class PcfApp:
                         rating_nb.select(t)
             finally:
                 nb_busy["v"] = False
+            if rating_filter_var.get() != cur:
+                rating_filter_var.set(cur)
 
         def refresh():
             refresh_filters()
