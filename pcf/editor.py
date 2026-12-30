@@ -1484,8 +1484,13 @@ class ComponentsLibrary:
                     bconn = branches[0].connection_type or ""
                 elif raw == "INSTRUMENT-3WAY" and len(eps) >= 3:
                     bconn = eps[2].connection_type or ""
-                set_name = spec
-                key = (cat, code, spec, round(bore, 1), round(bore2, 1),
+                set_name = code
+                # 套按料号分组（2026-12-30 定稿「同料号=一个压力等级」：
+                # 材料等级 PIPING-SPEC 是另一个库的概念，不再作为套的
+                # 分组键——同料号跨 PCF/跨材料等级归并同套，尺寸行
+                # (套,口径,压力等级) 唯一，元件库不再出现同料号同口径
+                # 的重复行）
+                key = (cat, code, round(bore, 1), round(bore2, 1),
                        root,
                        # 弯头 45°/90° 同料号并存时拆条聚合（落库行键仍是
                        # 套+口径+压力等级，后导覆盖先导）
