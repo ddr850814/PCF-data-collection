@@ -311,15 +311,21 @@ def _paper_display(key):
     return f"{size[0]:g}×{size[1]:g}" if size else str(key).upper()
 
 
-def _numeric_entry(parent, var, width=14, integer=False, **kw):
-    """只允许数字的 Entry（尺寸/孔径/螺栓等数值输入框）：键入/粘贴
-    非数字字符直接拒绝；integer=True 只收整数（如螺栓孔数量）。
-    绑在控件属性上保活 validatecommand 回调，防 Tk 回收。"""
+def _numeric_entry(parent, var, width=14, integer=False, negative=False,
+                   **kw):
+    """只允许数字的 Entry（尺寸/孔径/螺栓/角度等数值输入框）：键入/
+    粘贴非数字字符直接拒绝；integer=True 只收整数（如螺栓孔数量）；
+    negative=True 允许前导负号（坐标位置类）。绑在控件属性上保活
+    validatecommand 回调，防 Tk 回收。"""
     ent = ttkb.Entry(parent, textvariable=var, width=width, **kw)
-    pat = re.compile(r"^\d*$" if integer else r"^\d*\.?\d*$")
+    if negative:
+        pat = r"^-?\d*$" if integer else r"^-?\d*\.?\d*$"
+    else:
+        pat = r"^\d*$" if integer else r"^\d*\.?\d*$"
+    rx = re.compile(pat)
 
-    def _ok(proposed, _pat=pat):
-        return _pat.fullmatch(proposed) is not None
+    def _ok(proposed, _rx=rx):
+        return _rx.fullmatch(proposed) is not None
 
     ent._num_ok = _ok
     ent.configure(validate="key",
@@ -2272,8 +2278,14 @@ class PcfApp:
                 lbl, cur = tr("新支管转角(°)"), f"{pi.item.branch_angle:g}"
             ttkb.Label(f, text=lbl).grid(row=rrow, column=0, sticky=W,
                                          pady=(8, 0))
-            ttkb.Entry(f, textvariable=val_var, width=12).grid(
-                row=rrow, column=1, sticky=W, padx=(0, 6), pady=(8, 0))
+            if mi.category == "VALVE":
+                # 阀柄方向名是文字（UP/NORTH…），其余=长度/转角数值
+                ttkb.Entry(f, textvariable=val_var, width=12).grid(
+                    row=rrow, column=1, sticky=W, padx=(0, 6), pady=(8, 0))
+            else:
+                _numeric_entry(f, val_var, width=12).grid(
+                    row=rrow, column=1, sticky=W, padx=(0, 6),
+                    pady=(8, 0))
             val_var.set(cur)
             if mi.category in ("VALVE", "INSTRUMENT"):
                 # 出腿形态 + 出腿转角（2026-12-27 定稿「有出腿的 skey 都
@@ -2293,7 +2305,7 @@ class PcfApp:
                 ang2_var = tk.StringVar(value=f"{cur_ang:g}")
                 ttkb.Label(f, text=tr("出腿转角(°)")).grid(
                     row=r2, column=0, sticky=W)
-                ttkb.Entry(f, textvariable=ang2_var, width=12).grid(
+                _numeric_entry(f, ang2_var, width=12).grid(
                     row=r2, column=1, sticky=W)
         else:
             ttkb.Label(f, text=tr("该类别参数在元件库维护"),
@@ -2328,7 +2340,7 @@ class PcfApp:
                 value=direction_turn(_stem, pi.in_vec, pi.item.direction))
             ttkb.Label(f, text=tr("柄转角(°)")).grid(row=fer + 2,
                                                      column=0, sticky=W)
-            ttkb.Entry(f, textvariable=turn_var, width=12).grid(
+            _numeric_entry(f, turn_var, width=12, negative=True).grid(
                 row=fer + 2, column=1, sticky=W, padx=(0, 6))
         else:
             ttkb.Label(f, text=tr("柄转方向")).grid(row=fer + 2, column=0,
@@ -2408,7 +2420,7 @@ class PcfApp:
                              bootstyle=SUCCESS).pack(side=LEFT)
             ttkb.Label(prow, text=tr("重量")).pack(side=LEFT, padx=(12, 2))
             padw_var = tk.StringVar(value=f"{pi.item.pad_weight:g}")
-            ttkb.Entry(prow, textvariable=padw_var, width=8).pack(side=LEFT)
+            _numeric_entry(prow, padw_var, width=8).pack(side=LEFT)
         f.columnconfigure(1, weight=1)
 
         def on_flags():
@@ -4013,10 +4025,10 @@ class PcfApp:
             ef = ttkb.Frame(frm)
             ef.pack(pady=(6, 2))
             ew, eh = tk.StringVar(), tk.StringVar()
-            ew_entry = ttkb.Entry(ef, textvariable=ew, width=7)
+            ew_entry = _numeric_entry(ef, ew, width=7)
             ew_entry.pack(side=LEFT)
             ttkb.Label(ef, text="×").pack(side=LEFT, padx=4)
-            ttkb.Entry(ef, textvariable=eh, width=7).pack(side=LEFT)
+            _numeric_entry(ef, eh, width=7).pack(side=LEFT)
             ttkb.Label(frm, text=tr("范围 {}–{} mm").format(
                 int(_CUSTOM_PAPER_MIN), int(_CUSTOM_PAPER_MAX)),
                 bootstyle=SECONDARY).pack()
@@ -4144,7 +4156,8 @@ class PcfApp:
                            (tr("宽:"), w_var), (tr("高:"), h_var)):
             ttkb.Label(f, text=label, bootstyle=PRIMARY).pack(
                 side=LEFT, padx=(0, 2))
-            ttkb.Entry(f, textvariable=var, width=5).pack(
+            _numeric_entry(f, var, width=5,
+                           negative=label in (tr("X:"), tr("Y:"))).pack(
                 side=LEFT, padx=(0, 6))
 
         dx_var, dy_var = tk.StringVar(), tk.StringVar()
@@ -4156,7 +4169,8 @@ class PcfApp:
                            (tr("宽:"), dw_var), (tr("高:"), dh_var)):
             ttkb.Label(f, text=label, bootstyle=PRIMARY).pack(
                 side=LEFT, padx=(0, 2))
-            ttkb.Entry(f, textvariable=var, width=5).pack(
+            _numeric_entry(f, var, width=5,
+                           negative=label in (tr("X:"), tr("Y:"))).pack(
                 side=LEFT, padx=(0, 6))
 
         def load_fields():
@@ -4204,7 +4218,7 @@ class PcfApp:
         ttkb.Label(f, text=tr("分割线:"), width=10, anchor=W,
                    bootstyle=PRIMARY).pack(side=LEFT)
         div_var = tk.StringVar()
-        ttkb.Entry(f, textvariable=div_var, width=6).pack(side=LEFT)
+        _numeric_entry(f, div_var, width=6).pack(side=LEFT)
 
         def load_divider():
             dv = block().get("bom_cut_divider")
@@ -4241,15 +4255,15 @@ class PcfApp:
         bom_title_var, cut_title_var = tk.StringVar(), tk.StringVar()
         ttkb.Label(f, text=tr("材料表"), bootstyle=PRIMARY).pack(
             side=LEFT, padx=(0, 2))
-        ttkb.Entry(f, textvariable=bom_font_var, width=5).pack(
+        _numeric_entry(f, bom_font_var, width=5).pack(
             side=LEFT, padx=(0, 6))
         ttkb.Label(f, text=tr("BOM标题"), bootstyle=PRIMARY).pack(
             side=LEFT, padx=(0, 2))
-        ttkb.Entry(f, textvariable=bom_title_var, width=5).pack(
+        _numeric_entry(f, bom_title_var, width=5).pack(
             side=LEFT, padx=(0, 6))
         ttkb.Label(f, text=tr("CUT标题"), bootstyle=PRIMARY).pack(
             side=LEFT, padx=(0, 2))
-        ttkb.Entry(f, textvariable=cut_title_var, width=5).pack(
+        _numeric_entry(f, cut_title_var, width=5).pack(
             side=LEFT, padx=(0, 6))
 
         def load_fonts():
@@ -4523,9 +4537,9 @@ class PcfApp:
             ev.insert(0, value)
             ttkb.Label(f, text=tr("字号(pt)")).grid(row=2, column=0,
                                                     sticky=W, pady=3)
-            ef = ttkb.Entry(f, width=30)
+            ef_var = tk.StringVar(value=font)
+            ef = _numeric_entry(f, ef_var, width=30)
             ef.grid(row=2, column=1, sticky=EW, pady=3, padx=(8, 0))
-            ef.insert(0, font)
             ttkb.Label(f, text=tr("键名可下拉选常驻/默认键（可重复添加），"
                                   "或输入自定义键；值留空=自动取 PCF "
                                   "同名字段或固定字段口径；字号留空="
@@ -4756,13 +4770,13 @@ class PcfApp:
         f = row(g2)
         ttkb.Label(f, text=tr("最短管段(mm):"), bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 2))
         nts_min_var = tk.StringVar(value=str(s["nts_min"]))
-        ttkb.Entry(f, textvariable=nts_min_var, width=6).pack(side=LEFT, padx=(0, 12))
+        _numeric_entry(f, nts_min_var, width=6).pack(side=LEFT, padx=(0, 12))
         ttkb.Label(f, text=tr("最长管段(mm):"), bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 2))
         nts_max_var = tk.StringVar(value=str(s["nts_max"]))
-        ttkb.Entry(f, textvariable=nts_max_var, width=6).pack(side=LEFT, padx=(0, 12))
+        _numeric_entry(f, nts_max_var, width=6).pack(side=LEFT, padx=(0, 12))
         ttkb.Label(f, text=tr("斜管倾斜(°):"), bootstyle=PRIMARY).pack(side=LEFT, padx=(0, 2))
         skew_var = tk.StringVar(value=str(s["skew"]))
-        ttkb.Entry(f, textvariable=skew_var, width=6).pack(side=LEFT)
+        _numeric_entry(f, skew_var, width=6, negative=True).pack(side=LEFT)
 
         # --- 分段与焊缝 ---
         g3 = ttkb.Labelframe(dlg, text=tr("分段与焊缝"), padding=10)
@@ -6656,7 +6670,7 @@ class PcfApp:
                                            ("EL", sz_var, 9))):
             ttkb.Label(startf, text=lbl).grid(row=0, column=j * 2,
                                               padx=(10 if j else 0, 3))
-            ttkb.Entry(startf, textvariable=var, width=w).grid(
+            _numeric_entry(startf, var, width=w, negative=True).grid(
                 row=0, column=j * 2 + 1)
         # 首段方向向量（三分量，仅比值有效）：正交填单轴 1/0/0，斜向如 1/1/0
         for j, (lbl, var, w) in enumerate((
@@ -6666,7 +6680,7 @@ class PcfApp:
             ttkb.Label(startf, text=lbl).grid(row=1, column=j * 2,
                                               padx=(10 if j else 0, 3),
                                               pady=(4, 0))
-            ttkb.Entry(startf, textvariable=var, width=w).grid(
+            _numeric_entry(startf, var, width=w, negative=True).grid(
                 row=1, column=j * 2 + 1, pady=(4, 0))
         ttkb.Label(startf, text=tr("方向=向量比值（支持斜向）"),
                    bootstyle=SECONDARY).grid(row=1, column=6, padx=(8, 0),
@@ -6814,7 +6828,7 @@ class PcfApp:
                                                         sticky=W,
                                                         pady=(4, 0))
         len_var = tk.StringVar(value="500")
-        ttkb.Entry(placef, textvariable=len_var, width=9).grid(
+        _numeric_entry(placef, len_var, width=9).grid(
             row=1, column=1, sticky=W, padx=(4, 0), pady=(4, 0))
         ttkb.Label(placef, text=tr("转角(°)")).grid(row=1, column=2,
                                                        sticky=W,
@@ -6826,12 +6840,13 @@ class PcfApp:
         # 立管朝东，右手定则正方向）
         angle_var = tk.StringVar(value="90")
         turn_sig = [None]   # 上次选中零件的转角签名（切换重置转角框防残留）
-        angle_entry = ttkb.Entry(placef, textvariable=angle_var, width=9)
+        angle_entry = _numeric_entry(placef, angle_var, width=9,
+                                     negative=True)
         angle_entry.grid(row=1, column=3, sticky=W, padx=(4, 0), pady=(4, 0))
         ttkb.Label(placef, text=tr("弯管半径(mm,空=直管)")).grid(
             row=2, column=0, sticky=W)
         bend_var = tk.StringVar()
-        bend_entry = ttkb.Entry(placef, textvariable=bend_var, width=9)
+        bend_entry = _numeric_entry(placef, bend_var, width=9)
         bend_entry.grid(row=2, column=1, sticky=W, padx=(4, 0))
         # 弯管半径填值/清空即重算放置提示（直管弯管形态要转角输入）
         bend_var.trace_add("write", lambda *_a: refresh_turn())
@@ -6999,7 +7014,11 @@ class PcfApp:
                 ttkb.Label(f, text=lab).grid(
                     row=r // 3, column=(r % 3) * 2, sticky=W,
                     padx=(0, 2), pady=2)
-                ttkb.Entry(f, textvariable=var, width=wdt).grid(
+                if var in (soff_var, swei_var):
+                    ent = _numeric_entry(f, var, width=wdt)
+                else:
+                    ent = ttkb.Entry(f, textvariable=var, width=wdt)
+                ent.grid(
                     row=r // 3, column=(r % 3) * 2 + 1, sticky=W,
                     padx=(0, 8), pady=2)
             bb = ttkb.Frame(f)

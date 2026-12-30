@@ -106,6 +106,17 @@ def bore_value(text: str) -> float:
     t = (text or "").strip().replace('"', "").replace("”", "")
     return float(t.replace("DN", "").replace("dn", "").strip())
 
+
+def _num_bound(v) -> float:
+    """数值列入库校验：口径范围等数值字段只收有限非负数字。"""
+    try:
+        f = float(v if v not in (None, "") else 0)
+    except (TypeError, ValueError):
+        raise ValueError("数值字段必须是数字")
+    if not math.isfinite(f) or f < 0:
+        raise ValueError("数值字段必须是不小于 0 的数字")
+    return f
+
 # 端口对接表缺省白名单（放置校验：两端端面声明齐全时必须在表内才可
 # 直接对接）。任一端空=未声明放行。承口(SW)只能插平端(PE)，故无 SW-SW。
 # WA=对夹端（2026-12-27 定稿「对夹只用一组螺栓贯穿」）：阀体无法兰面，
@@ -845,6 +856,7 @@ class ComponentsLibrary:
             CREATE TABLE IF NOT EXISTS bolt_tables (
                 name TEXT PRIMARY KEY,
                 rounding REAL NOT NULL DEFAULT 5
+                    CHECK(typeof(rounding) IN ('integer','real'))
             )""")
         bolt_cols = {r[1] for r in conn.execute(
             "PRAGMA table_info(bolts)").fetchall()}
@@ -857,11 +869,14 @@ class ComponentsLibrary:
                 CREATE TABLE bolts (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     set_name TEXT NOT NULL DEFAULT '',
-                    hole_dia REAL NOT NULL,
+                    hole_dia REAL NOT NULL
+                        CHECK(typeof(hole_dia) IN ('integer','real')),
                     item_code TEXT NOT NULL DEFAULT '',
                     description TEXT NOT NULL DEFAULT '',
-                    nut_len REAL NOT NULL DEFAULT 0,
-                    exposed_len REAL NOT NULL DEFAULT 0,
+                    nut_len REAL NOT NULL DEFAULT 0
+                        CHECK(typeof(nut_len) IN ('integer','real')),
+                    exposed_len REAL NOT NULL DEFAULT 0
+                        CHECK(typeof(exposed_len) IN ('integer','real')),
                     UNIQUE(set_name, hole_dia)
                 )""")
             # 旧表缺 nut_len/exposed_len/description 列时（更早结构）按
@@ -884,11 +899,14 @@ class ComponentsLibrary:
                 CREATE TABLE IF NOT EXISTS bolts (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     set_name TEXT NOT NULL DEFAULT '',
-                    hole_dia REAL NOT NULL,
+                    hole_dia REAL NOT NULL
+                        CHECK(typeof(hole_dia) IN ('integer','real')),
                     item_code TEXT NOT NULL DEFAULT '',
                     description TEXT NOT NULL DEFAULT '',
-                    nut_len REAL NOT NULL DEFAULT 0,
-                    exposed_len REAL NOT NULL DEFAULT 0,
+                    nut_len REAL NOT NULL DEFAULT 0
+                        CHECK(typeof(nut_len) IN ('integer','real')),
+                    exposed_len REAL NOT NULL DEFAULT 0
+                        CHECK(typeof(exposed_len) IN ('integer','real')),
                     UNIQUE(set_name, hole_dia)
                 )""")
         bolt_cols = {r[1] for r in conn.execute(
@@ -919,17 +937,27 @@ class ComponentsLibrary:
                     CHECK(typeof(bore) IN ('integer','real')),
                 bore2 REAL NOT NULL DEFAULT 0
                     CHECK(typeof(bore2) IN ('integer','real')),
-                thickness REAL NOT NULL DEFAULT 0,
-                bend_radius REAL NOT NULL DEFAULT 0,
-                angle REAL NOT NULL DEFAULT 0,
-                c_len REAL NOT NULL DEFAULT 0,
-                m_len REAL NOT NULL DEFAULT 0,
-                ecc_drop REAL NOT NULL DEFAULT 0,
+                thickness REAL NOT NULL DEFAULT 0
+                    CHECK(typeof(thickness) IN ('integer','real')),
+                bend_radius REAL NOT NULL DEFAULT 0
+                    CHECK(typeof(bend_radius) IN ('integer','real')),
+                angle REAL NOT NULL DEFAULT 0
+                    CHECK(typeof(angle) IN ('integer','real')),
+                c_len REAL NOT NULL DEFAULT 0
+                    CHECK(typeof(c_len) IN ('integer','real')),
+                m_len REAL NOT NULL DEFAULT 0
+                    CHECK(typeof(m_len) IN ('integer','real')),
+                ecc_drop REAL NOT NULL DEFAULT 0
+                    CHECK(typeof(ecc_drop) IN ('integer','real')),
                 rating TEXT NOT NULL DEFAULT '',
-                weight REAL NOT NULL DEFAULT 0,
-                bolt_holes INTEGER NOT NULL DEFAULT 0,
-                flange_thickness REAL NOT NULL DEFAULT 0,
-                bolt_hole_dia REAL NOT NULL DEFAULT 0,
+                weight REAL NOT NULL DEFAULT 0
+                    CHECK(typeof(weight) IN ('integer','real')),
+                bolt_holes INTEGER NOT NULL DEFAULT 0
+                    CHECK(typeof(bolt_holes) IN ('integer','real')),
+                flange_thickness REAL NOT NULL DEFAULT 0
+                    CHECK(typeof(flange_thickness) IN ('integer','real')),
+                bolt_hole_dia REAL NOT NULL DEFAULT 0
+                    CHECK(typeof(bolt_hole_dia) IN ('integer','real')),
                 bolt_ref_rating TEXT NOT NULL DEFAULT ''
             )""")
         # 旧 sizes 表缺 rating/bolt_holes/flange_thickness/bolt_hole_dia/
@@ -1145,6 +1173,9 @@ class ComponentsLibrary:
             exposed_len = float(exposed_len or 0)
         except (TypeError, ValueError):
             raise ValueError("螺母长度/外露长度必须是数字")
+        if not (math.isfinite(nut_len) and math.isfinite(exposed_len)) \
+                or nut_len < 0 or exposed_len < 0:
+            raise ValueError("螺母长度/外露长度必须是不小于 0 的数字")
         with self._connect() as conn:
             if table and not conn.execute(
                     "SELECT 1 FROM bolt_tables WHERE name=?",
@@ -1742,8 +1773,10 @@ class SpecsLibrary:
                 set_id INTEGER NOT NULL DEFAULT 0,
                 category TEXT NOT NULL DEFAULT '',
                 rating TEXT NOT NULL DEFAULT '',
-                bore_min REAL NOT NULL DEFAULT 0,
-                bore_max REAL NOT NULL DEFAULT 0,
+                bore_min REAL NOT NULL DEFAULT 0
+                    CHECK(typeof(bore_min) IN ('integer','real')),
+                bore_max REAL NOT NULL DEFAULT 0
+                    CHECK(typeof(bore_max) IN ('integer','real')),
                 connection TEXT NOT NULL DEFAULT '',
                 skey TEXT NOT NULL DEFAULT '',
                 description TEXT NOT NULL DEFAULT '',
@@ -1772,8 +1805,10 @@ class SpecsLibrary:
                     ON DELETE CASCADE,
                 table_name TEXT NOT NULL,
                 lib TEXT NOT NULL DEFAULT '',
-                bore_min REAL NOT NULL DEFAULT 0,
-                bore_max REAL NOT NULL DEFAULT 0,
+                bore_min REAL NOT NULL DEFAULT 0
+                    CHECK(typeof(bore_min) IN ('integer','real')),
+                bore_max REAL NOT NULL DEFAULT 0
+                    CHECK(typeof(bore_max) IN ('integer','real')),
                 UNIQUE(spec_id, table_name)
             )""")
         # 库级绑定（2026-12-30 定稿）：整库唯一绑定元件库，绑定名自述
@@ -1903,6 +1938,8 @@ class SpecsLibrary:
         category = (category or "").strip()
         if not category:
             raise ValueError("引用行必须声明元件类别")
+        bore_min = _num_bound(bore_min)
+        bore_max = _num_bound(bore_max)
         bound = self.comp_lib
         with self._connect() as conn:
             sid = conn.execute("SELECT id FROM specs WHERE name=?",
@@ -1958,6 +1995,8 @@ class SpecsLibrary:
                    bore_min: float, bore_max: float, connection: str,
                    skey: str = "", description: str = "",
                    bolt_ref: str = "") -> None:
+        bore_min = _num_bound(bore_min)
+        bore_max = _num_bound(bore_max)
         with self._connect() as conn:
             conn.execute(
                 "UPDATE spec_refs SET category=?,rating=?,bore_min=?,"
@@ -1992,6 +2031,8 @@ class SpecsLibrary:
         table_name = (table_name or "").strip()
         if not table_name:
             return False
+        bore_min = _num_bound(bore_min)
+        bore_max = _num_bound(bore_max)
         bound = self.comp_lib
         with self._connect() as conn:
             sid = conn.execute("SELECT id FROM specs WHERE name=?",
@@ -2012,6 +2053,8 @@ class SpecsLibrary:
     def update_bolt_ref(self, ref_id: int, bore_min: float,
                         bore_max: float) -> None:
         """螺栓表引用只改范围（表/库归属建后固定，改就删了重加）。"""
+        bore_min = _num_bound(bore_min)
+        bore_max = _num_bound(bore_max)
         with self._connect() as conn:
             conn.execute(
                 "UPDATE spec_bolts SET bore_min=?,bore_max=? WHERE id=?",
