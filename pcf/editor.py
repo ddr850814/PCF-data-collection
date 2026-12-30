@@ -45,6 +45,10 @@ CATEGORIES = ("PIPE", "ELBOW", "FLANGE", "VALVE", "GASKET",
 REDUCING_CATEGORIES = ("REDUCER-CONCENTRIC", "REDUCER-ECCENTRIC",
                        "COUPLING")
 
+# 功能件类别：等级展开去重键=料号（位号/型式选料，不同料号同径并列保留；
+# 管件类同口径唯一化——规格决定料号，2026-12-30 定稿「A+B 都治」）
+SELECTION_BY_CODE_CATEGORIES = ("VALVE", "INSTRUMENT", "MISC-COMPONENT")
+
 # 每类专属尺寸字段（GUI 编辑表单按类别动态渲染）
 CATEGORY_FIELDS: dict[str, tuple[str, ...]] = {
     "PIPE": ("weight",),
@@ -1987,8 +1991,7 @@ class SpecsLibrary:
             return []
         if not lib.items:
             lib.load()
-        out: list[MaterialItem] = []
-        seen: set[tuple] = set()
+        out_by_key: dict[tuple, MaterialItem] = {}
         for ref in self.spec_refs(name):
             for src in lib.items:
                 if src.category != ref.category:
@@ -2016,12 +2019,21 @@ class SpecsLibrary:
                     root_conn=src.root_conn,
                     branch_conn=src.branch_conn,
                     bolt_ref_rating=ref.bolt_ref)
-                key = (mi.category, mi.item_code, mi.set_name, mi.bore,
-                       mi.bore2, mi.rating)
-                if key not in seen:
-                    seen.add(key)
-                    out.append(mi)
-        return out
+                if src.category in SELECTION_BY_CODE_CATEGORIES:
+                    # 功能件（阀门/仪表/杂项）：选料按料号（位号/型式）
+                    # 选——同料号同规格多套只留一条，不同料号同径并列保留
+                    key = (mi.item_code, mi.rating, mi.bore, mi.bore2)
+                else:
+                    # 管件类：规格决定料号——同类别同等级同口径唯一化
+                    # （item_code 升序最小；消除长/短半径型式并列与
+                    # 同料号跨套重复）
+                    key = (mi.category, mi.rating, mi.bore, mi.bore2)
+                old = out_by_key.get(key)
+                if old is None or mi.item_code < old.item_code:
+                    out_by_key[key] = mi
+        return sorted(out_by_key.values(),
+                      key=lambda m: (m.category, m.bore, m.bore2,
+                                     m.item_code))
 
     def allowed_bores(self, name: str) -> list[float]:
         """等级可选大端管径：声明匹配的尺寸行 bore ∩ 范围（去重升序）。"""
