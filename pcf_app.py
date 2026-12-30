@@ -311,6 +311,22 @@ def _paper_display(key):
     return f"{size[0]:g}×{size[1]:g}" if size else str(key).upper()
 
 
+def _numeric_entry(parent, var, width=14, integer=False, **kw):
+    """只允许数字的 Entry（尺寸/孔径/螺栓等数值输入框）：键入/粘贴
+    非数字字符直接拒绝；integer=True 只收整数（如螺栓孔数量）。
+    绑在控件属性上保活 validatecommand 回调，防 Tk 回收。"""
+    ent = ttkb.Entry(parent, textvariable=var, width=width, **kw)
+    pat = re.compile(r"^\d*$" if integer else r"^\d*\.?\d*$")
+
+    def _ok(proposed, _pat=pat):
+        return _pat.fullmatch(proposed) is not None
+
+    ent._num_ok = _ok
+    ent.configure(validate="key",
+                  validatecommand=(ent.register(_ok), "%P"))
+    return ent
+
+
 def _sheet_title(name: str, used: set[str]) -> str:
     """PCF 类型名 → 合法 Excel sheet 名（导出兜底）。
 
@@ -5310,11 +5326,17 @@ class PcfApp:
                                             state="readonly", width=14)
                         ent.config(values=["", "BW", "SW", "FL", "THD",
                                            "PE", "PL", "WA"])
-                    else:
+                    elif f == "rating":
                         ent = ttkb.Entry(fields_frame,
                                          textvariable=size_vars[f], width=14)
-                        if f == "rating" and lock_rating:
+                        if lock_rating:
                             ent.config(state="readonly")
+                    else:
+                        # 数值字段只收数字（含法兰三螺栓字段，不再接受
+                        # M20 之类带字母写法；螺栓孔数量只收整数）
+                        ent = _numeric_entry(
+                            fields_frame, size_vars[f], width=14,
+                            integer=(f == "bolt_holes"))
                     ent.grid(row=i, column=1, sticky=EW, pady=2)
                 fields_frame.columnconfigure(1, weight=1)
             cat_var.trace_add("write", rebuild_size_fields)
@@ -5496,8 +5518,8 @@ class PcfApp:
                                         state="readonly", width=20)
             table_combo.pack(side=LEFT, padx=(4, 2))
             ttkb.Label(tabrow, text=tr("圆整值")).pack(side=LEFT, padx=(8, 0))
-            ttkb.Entry(tabrow, textvariable=round_var,
-                       width=5).pack(side=LEFT, padx=(4, 0))
+            _numeric_entry(tabrow, round_var, width=5).pack(
+                side=LEFT, padx=(4, 0))
 
             def save_rounding():
                 name = table_var.get()
@@ -5614,16 +5636,16 @@ class PcfApp:
             nut_var, exp_var = tk.StringVar(), tk.StringVar()
             desc_var = tk.StringVar()
             ttkb.Label(form, text=tr("孔径")).pack(side=LEFT)
-            ttkb.Entry(form, textvariable=dia_var, width=7).pack(
+            _numeric_entry(form, dia_var, width=7).pack(
                 side=LEFT, padx=(4, 2))
             ttkb.Label(form, text=tr("料号")).pack(side=LEFT)
             ttkb.Entry(form, textvariable=code_var, width=12).pack(
                 side=LEFT, padx=4)
             ttkb.Label(form, text=tr("螺母长")).pack(side=LEFT)
-            ttkb.Entry(form, textvariable=nut_var, width=6).pack(
+            _numeric_entry(form, nut_var, width=6).pack(
                 side=LEFT, padx=4)
             ttkb.Label(form, text=tr("外露")).pack(side=LEFT)
-            ttkb.Entry(form, textvariable=exp_var, width=6).pack(
+            _numeric_entry(form, exp_var, width=6).pack(
                 side=LEFT, padx=4)
             form2 = ttkb.Frame(w)
             form2.pack(fill=X, padx=10, pady=(4, 0))
@@ -5999,12 +6021,10 @@ class PcfApp:
                     btable_var.set(names[0] if names else "")
 
             brow(0, tr("螺栓表"), btable_combo)
-            brow(1, tr("口径范围下限 DN"), ttkb.Entry(bf,
-                                                      textvariable=bmin_var,
-                                                      width=10))
-            brow(2, tr("口径范围上限 DN"), ttkb.Entry(bf,
-                                                      textvariable=bmax_var,
-                                                      width=10))
+            brow(1, tr("口径范围下限 DN"), _numeric_entry(
+                bf, bmin_var, width=10))
+            brow(2, tr("口径范围上限 DN"), _numeric_entry(
+                bf, bmax_var, width=10))
             bf.columnconfigure(1, weight=1)
             if ref:
                 pass                        # 编辑回显，表不刷新覆盖
@@ -6195,10 +6215,10 @@ class PcfApp:
                 values=list(CATEGORIES)))
             row(1, tr("压力等级"), ttkb.Combobox(
                 f, textvariable=rating_var, state="readonly", width=16))
-            row(2, tr("口径范围下限 DN"), ttkb.Entry(f, textvariable=min_var,
-                                                     width=10))
-            row(3, tr("口径范围上限 DN"), ttkb.Entry(f, textvariable=max_var,
-                                                     width=10))
+            row(2, tr("口径范围下限 DN"), _numeric_entry(f, min_var,
+                                                       width=10))
+            row(3, tr("口径范围上限 DN"), _numeric_entry(f, max_var,
+                                                       width=10))
             row(4, tr("端口类型（BW/FL/SW…）"), ttkb.Entry(
                 f, textvariable=conn_var, width=10))
             row(5, tr("SKEY（空=类别缺省）"), ttkb.Entry(
