@@ -5142,7 +5142,7 @@ class PcfApp:
             slib_name = slib_var.get()
             specs = None
             if slib_name:
-                specs = SpecsLibrary(spec_lib_path(slib_name),
+                specs = SpecsLibrary(path=spec_lib_path(slib_name),
                                      name=slib_name)
                 specs.libs = {lib.lib_name: lib}
             n = fail = skipped = 0
@@ -5743,7 +5743,7 @@ class PcfApp:
             messagebox.showerror(tr("等级管理"), str(exc), parent=self.root)
             return
         sname = self._current_lib_name("specs")
-        specs = SpecsLibrary(spec_lib_path(sname), name=sname)
+        specs = SpecsLibrary(path=spec_lib_path(sname), name=sname)
         self._spec_manager_dialog(self.root, comps, specs, lambda: None)
 
     def _spec_manager_dialog(self, parent, comps, specs, on_change):
@@ -5815,7 +5815,7 @@ class PcfApp:
             if not name or name == specs.lib_name:
                 return
             self._select_lib_name("specs", name)
-            specs = SpecsLibrary(spec_lib_path(name), name=name)
+            specs = SpecsLibrary(path=spec_lib_path(name), name=name)
             bind_all(specs)
             bind_var.set(specs.comp_lib)
             refresh_specs()
@@ -6324,7 +6324,8 @@ class PcfApp:
             messagebox.showerror(tr("管线建模"), str(exc), parent=self.root)
             return
         spec_name = self._current_lib_name("specs")
-        specs = SpecsLibrary(spec_lib_path(spec_name), name=spec_name)
+        specs = SpecsLibrary(path=spec_lib_path(spec_name),
+                             name=spec_name)
 
         def bind_comp_libs(target):
             """等级库绑全元件库映射：跨库引用展开时按名解析。"""
@@ -6592,7 +6593,7 @@ class PcfApp:
             if not name or (specs.lib_name == name and specs.specs()):
                 return
             self._select_lib_name("specs", name)
-            specs = SpecsLibrary(spec_lib_path(name), name=name)
+            specs = SpecsLibrary(path=spec_lib_path(name), name=name)
             bind_comp_libs(specs)
             specs.comps = comps
             spec_var.set(tr(ALL_SPEC))
