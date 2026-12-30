@@ -22,7 +22,7 @@ import math
 import os
 import re
 import sqlite3
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 
 from .i18n import tr
 
@@ -578,13 +578,21 @@ class ChainItem:
                                 # None=未闭环
     close_kind: str = "end"     # 绑定端类型：end=主端/管线起点、
                                 # branch=支管端
-    tap_host: int = -1          # TAP 引管（2026-12-29 定稿「预览 tap 菜
-                                # 单选支管台」）：宿=支管台 placed 序号
-                                # （>=0），起点=支管台根部（挂点 centre）、
-                                # 方向=绕宿主管轴 angle 方位角——磨平焊接
-                                # 连接（不能焊的地方磨平强焊），与支管台
-                                # 之间不放焊（writer 写 TAP-CONNECTION，
-                                # 端面 PL 对齐语料）；占链节点末端照常开放
+    tap_host: int = -1          # TAP 引管（2026-12-30 定稿「预览菜单
+                                # 引出，宿主不限于支管台」）：宿=任意
+                                # 已放链件 placed 序号（>=0）——支管台/
+                                # 三通短节=根部（挂点 centre）、直管=
+                                # 距宿主起点 tap_pos 处、其他有中心点
+                                # 零件=中心点；方向=绕宿主轴 angle 方
+                                # 位角（转角框向量语义）——磨平焊接连
+                                # 接，与宿主间不放焊（writer 写
+                                # TAP-CONNECTION，端面 PL 对齐语料）；
+                                # 占链节点末端照常开放续接
+    tap_pos: float = 0.0        # TAP 挂点：宿主为直管时距宿主管起点
+                                # 距离(mm)（预览点击投影预填；OLET 等
+                                # 中心点宿主忽略）
+    tap_conn: str = "PL"        # TAP 引出端面码（CO-ORDS 行尾；语料
+                                # 全 PL=平端焊，放置时可改 BW/SW 等）
     erection: bool = True       # 施工标记（2026-12-29 定稿对齐语料主流）：
                                 # True=现场安装件（ERECTION-ITEM）、
                                 # False=预制件（FABRICATION-ITEM）
@@ -607,9 +615,6 @@ class ChainItem:
                                 # writer 在该挂件记录后写 REINFORCEMENT-
                                 # PAD 块，MATERIAL-LIST EXCLUDE 不进 BOM）
     pad_weight: float = 0.0     # 补板圈重量（WEIGHT 行，语料实测有值）
-    insulation: bool = False    # 保温层（2026-12-29 语料实锤：裸 INSULATION
-                                # 行只落在部分零件上——保温分段，逐件勾选，
-                                # 写出该件 INSULATION ON 裸行）
     spec_overrides: dict = field(default_factory=dict)
                                 # 件级规格覆盖（2026-12-29 语料实锤：五个
                                 # SPEC 每件一行且同管线内值变化 3815 组——
@@ -677,6 +682,53 @@ class ChainModel:
     start_vec: tuple | None = None
     items: list[ChainItem] = field(default_factory=list)
     caps: list[ChainCap] = field(default_factory=list)
+
+
+def chain_to_json(chain: ChainModel) -> dict:
+    """ChainModel → JSON 可序列化 dict（建模会话自动保存，2026-12-30）。
+
+    material/装饰全字段快照——恢复不依赖元件库/等级库还在不在。"""
+    return {
+        "start": [int(x) for x in chain.start],
+        "start_vec": list(chain.start_vec) if chain.start_vec else None,
+        "items": [asdict(it) for it in chain.items],
+        "caps": [asdict(c) for c in chain.caps],
+    }
+
+
+def chain_from_json(data: dict) -> ChainModel:
+    """chain_to_json 逆运算（会话恢复）：存档缺的字段落 dataclass 默认
+    值（字段增删的旧档兼容），多余键忽略；形状不对抛 ValueError——
+    调用方捕获后丢弃存档即可。"""
+    if not isinstance(data, dict) or not isinstance(
+            data.get("items"), list):
+        raise ValueError("bad autosave shape")
+
+    def _fields_of(cls, d):
+        return {f.name: d[f.name] for f in fields(cls) if f.name in d}
+
+    items = []
+    for d in data["items"]:
+        if not isinstance(d, dict) or not isinstance(d.get("material"),
+                                                     dict):
+            raise ValueError("bad autosave item")
+        kw = _fields_of(ChainItem, d)
+        kw.pop("material", None)          # material 单独构造，避免重复参数
+        items.append(ChainItem(
+            material=MaterialItem(**_fields_of(MaterialItem,
+                                               d["material"])),
+            **kw))
+    caps = []
+    for d in data.get("caps") or []:
+        if not isinstance(d, dict):
+            raise ValueError("bad autosave cap")
+        caps.append(ChainCap(**_fields_of(ChainCap, d)))
+    start = data.get("start") or (0, 0, 0)
+    vec = data.get("start_vec")
+    return ChainModel(
+        start=tuple(int(x) for x in start),
+        start_vec=tuple(float(x) for x in vec) if vec else None,
+        items=items, caps=caps)
 
 
 def cap_point(placed: list[PlacedItem], cap: ChainCap,
@@ -1546,7 +1598,7 @@ class ComponentsLibrary:
                 bores = [r.bore for r in rows_ if r.bore]
                 specs.add_ref(spec, cat, rating, min(bores) if bores else 0,
                               max(bores) if bores else 0, conn, sk,
-                              rows_[0].description, lib=self.lib_name)
+                              rows_[0].description)
         return len(items)
 
 
@@ -1557,15 +1609,19 @@ class ComponentsLibrary:
 class SpecsLibrary:
     """等级库：按类别+压力等级+口径范围声明引用（不绑元件套）。
 
-    引用行带 lib 列（所属元件库名）：等级可跨元件库引用，展开时按名
-    解析——libs 映射优先，回退构造传入的 comps（旧数据空 lib=默认绑
-    定）；解析不到（库已删除）的引用行在展开时跳过。"""
+    **整库绑定唯一元件库**（2026-12-30 定稿「一个等级库只能绑定一个
+    元件库」）：绑定名存 meta.comp_lib，全部引用行/螺栓表引用行恒指
+    该库——旧库（引用行带各自 lib）首次访问自愈：取首个引用行 lib
+    归一并按（等级，类别，压力等级）去重；此后绑定名只随导入期首次
+    触发落定，UI 无改绑入口。绑定库被删：展开为空（引用行仍在，重建
+    同名元件库即恢复）。"""
 
     def __init__(self, comps: ComponentsLibrary | None = None,
                  path: str | None = None, name: str | None = None):
         self.comps = comps
         self.libs: dict[str, ComponentsLibrary] = {}   # 名→元件库实例
         self.path = path or specs_db_path()
+        self._comp_lib_name: str | None = None   # 绑定元件库名（懒读）
         if name:
             self.lib_name = name
         else:
@@ -1583,6 +1639,60 @@ class SpecsLibrary:
                                        or self.comps.lib_name == libname):
             return self.comps
         return None
+
+    @property
+    def comp_lib(self) -> str:
+        """绑定元件库名：懒读 meta；空（旧库/未绑）自愈——取首个引用行
+        lib，否则构造传入 comps，否则「默认」；自愈时把全部引用行/
+        螺栓行归一到绑定名并按（等级，类别，压力等级）去重。"""
+        if self._comp_lib_name is None:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT value FROM meta WHERE key='comp_lib'"
+                ).fetchone()
+            name = (row[0] if row else "").strip()
+            heal = not name
+            if heal:
+                with self._connect() as conn:
+                    r = conn.execute(
+                        "SELECT lib FROM spec_refs WHERE lib<>'' "
+                        "LIMIT 1").fetchone()
+                name = ((r[0] if r else "") or
+                        (self.comps.lib_name if self.comps else "") or
+                        DEFAULT_LIB_NAME)
+            self._comp_lib_name = name
+            self._save_comp_lib(name)
+            if heal:
+                self._normalize_binding(name)
+        return self._comp_lib_name
+
+    def set_comp_lib(self, name: str) -> None:
+        """绑定名落盘（仅**自动**路径使用：首次访问自愈/导入期首次触
+        发；UI 无手动改绑入口——2026-12-30 定稿「不允许改绑」）。"""
+        name = (name or "").strip()
+        self._comp_lib_name = name
+        self._save_comp_lib(name)
+        self._normalize_binding(name)
+
+    def _save_comp_lib(self, name: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO meta(key,value) VALUES('comp_lib',?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (name,))
+
+    def _normalize_binding(self, name: str) -> None:
+        """引用行/螺栓行 lib 列归一到绑定名 + 旧跨库重复行去重（绑定
+        唯一库后（等级，类别，压力等级）重复无意义，保留最早行）。"""
+        with self._connect() as conn:
+            conn.execute("UPDATE spec_refs SET lib=? WHERE lib<>?",
+                         (name, name))
+            conn.execute("UPDATE spec_bolts SET lib=? WHERE lib<>?",
+                         (name, name))
+            conn.execute(
+                "DELETE FROM spec_refs WHERE id NOT IN ("
+                "SELECT MIN(id) FROM spec_refs "
+                "GROUP BY spec_id, category, rating)")
 
     def _connect(self) -> sqlite3.Connection:
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
@@ -1623,7 +1733,8 @@ class SpecsLibrary:
                 except sqlite3.OperationalError:
                     pass
         # 螺栓表引用行：等级按管径范围圈定可用螺栓表（无端面/SKEY——
-        # 螺栓不参与端口匹配），lib 跨库按名解析，同 spec 同库同表唯一
+        # 螺栓不参与端口匹配），lib 恒写绑定库（列保留兼容），同 spec
+        # 同表唯一（绑定唯一库后 lib 维度无意义）
         conn.execute("""
             CREATE TABLE IF NOT EXISTS spec_bolts (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1633,7 +1744,13 @@ class SpecsLibrary:
                 lib TEXT NOT NULL DEFAULT '',
                 bore_min REAL NOT NULL DEFAULT 0,
                 bore_max REAL NOT NULL DEFAULT 0,
-                UNIQUE(spec_id, table_name, lib)
+                UNIQUE(spec_id, table_name)
+            )""")
+        # 库级绑定（2026-12-30 定稿）：整库唯一绑定元件库，绑定名自述
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL DEFAULT ''
             )""")
         self._migrate_legacy(conn)
         return conn
@@ -1716,13 +1833,13 @@ class SpecsLibrary:
                 "JOIN specs s ON s.id=r.spec_id "
                 "WHERE s.name=? ORDER BY r.id", (name,)).fetchall()
         refs = []
+        bound = self.comp_lib          # 全部引用恒指绑定库（列已废弃）
         for r in rows:
-            libname = r[8] or (self.comps.lib_name if self.comps else "")
             cat, rt = r[1] or "", r[2] or ""
             # 旧模型旧行（只绑套、无类别声明）：按 set_id 回填类别/等级
             # 并落库——旧库打开即自愈，无需专门迁移时机
             if not cat and r[10]:
-                lib = self._comp_lib(libname)
+                lib = self._comp_lib(bound)
                 if lib is not None:
                     if not lib.sets:
                         lib.load()
@@ -1732,15 +1849,13 @@ class SpecsLibrary:
                         cat = meta.category
                         rt = next((m.rating or "" for m in lib.items
                                    if m.set_id == r[10] and m.rating), "")
-                        # lib 一并归一化落库（旧行空串=默认绑定），保证
-                        # 新旧声明判重同键
                         with self._connect() as conn:
                             conn.execute(
-                                "UPDATE spec_refs SET category=?,rating=?,"
-                                "lib=? WHERE id=?", (cat, rt, libname, r[0]))
+                                "UPDATE spec_refs SET category=?,rating=? "
+                                "WHERE id=?", (cat, rt, r[0]))
             refs.append(SpecRef(
                 ref_id=r[0], category=cat, rating=rt,
-                lib=libname,
+                lib=bound,
                 bore_min=float(r[3]), bore_max=float(r[4]),
                 connection=r[5], skey=r[6], description=r[7],
                 bolt_ref=r[9] or ""))
@@ -1749,13 +1864,15 @@ class SpecsLibrary:
     def add_ref(self, name: str, category: str, rating: str = "",
                 bore_min: float = 0.0, bore_max: float = 0.0,
                 connection: str = "", skey: str = "",
-                description: str = "", lib: str = "",
+                description: str = "",
                 bolt_ref: str = "") -> bool:
-        """声明一条引用：（等级，类别，压力等级，元件库）唯一——重复时
-        仅补空字段（重导入自愈，手工值不覆盖），返回 False。"""
+        """声明一条引用：（等级，类别，压力等级）唯一（等级库绑定唯一
+        元件库，lib 维度消失）——重复时仅补空字段（重导入自愈，手工值
+        不覆盖），返回 False。lib 列恒写绑定名（兼容列保留）。"""
         category = (category or "").strip()
         if not category:
             raise ValueError("引用行必须声明元件类别")
+        bound = self.comp_lib
         with self._connect() as conn:
             sid = conn.execute("SELECT id FROM specs WHERE name=?",
                                (name,)).fetchone()
@@ -1763,9 +1880,8 @@ class SpecsLibrary:
                 return False
             dup = conn.execute(
                 "SELECT id,connection,skey,description FROM spec_refs "
-                "WHERE spec_id=? AND category=? AND rating=? AND lib=?",
-                (sid[0], category, (rating or "").strip(),
-                 (lib or "").strip())).fetchone()
+                "WHERE spec_id=? AND category=? AND rating=?",
+                (sid[0], category, (rating or "").strip())).fetchone()
             if dup:
                 # 重导入自愈：引用行已在时仅补空字段——手工维护过的值
                 # 不被导入覆盖，旧行缺描述/SKEY 重导入即自动补齐
@@ -1784,7 +1900,7 @@ class SpecsLibrary:
                 "VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (sid[0], category, (rating or "").strip(), bore_min,
                  bore_max, connection, skey.strip(), description.strip(),
-                 (lib or "").strip(), (bolt_ref or "").strip()))
+                 bound, (bolt_ref or "").strip()))
         return True
 
     def update_ref(self, ref_id: int, category: str, rating: str,
@@ -1807,39 +1923,39 @@ class SpecsLibrary:
     # -- 螺栓表引用行 ---------------------------------------------------------
 
     def bolt_refs(self, name: str) -> list[SpecBoltRef]:
-        """等级的螺栓表引用行（管径范围圈定可用螺栓表，无端口概念）。"""
+        """等级的螺栓表引用行（管径范围圈定可用螺栓表，无端口概念）；
+        lib 恒=绑定库。"""
+        bound = self.comp_lib
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT b.id,b.table_name,b.lib,b.bore_min,b.bore_max "
+                "SELECT b.id,b.table_name,b.bore_min,b.bore_max "
                 "FROM spec_bolts b JOIN specs s ON s.id=b.spec_id "
                 "WHERE s.name=? ORDER BY b.id", (name,)).fetchall()
-        return [SpecBoltRef(ref_id=r[0], table_name=r[1], lib=r[2],
-                            bore_min=float(r[3]), bore_max=float(r[4]))
+        return [SpecBoltRef(ref_id=r[0], table_name=r[1], lib=bound,
+                            bore_min=float(r[2]), bore_max=float(r[3]))
                 for r in rows]
 
     def add_bolt_ref(self, name: str, table_name: str,
-                     bore_min: float = 0.0, bore_max: float = 0.0,
-                     lib: str = "") -> bool:
-        """等级里登记一张螺栓表的适用管径范围；同表同库重复返回 False。"""
+                     bore_min: float = 0.0, bore_max: float = 0.0) -> bool:
+        """等级里登记一张螺栓表的适用管径范围；同表重复返回 False。"""
         table_name = (table_name or "").strip()
         if not table_name:
             return False
+        bound = self.comp_lib
         with self._connect() as conn:
             sid = conn.execute("SELECT id FROM specs WHERE name=?",
                                (name,)).fetchone()
             if not sid:
                 return False
             dup = conn.execute(
-                "SELECT 1 FROM spec_bolts WHERE spec_id=? AND table_name=? "
-                "AND lib=?", (sid[0], table_name,
-                              (lib or "").strip())).fetchone()
+                "SELECT 1 FROM spec_bolts WHERE spec_id=? AND table_name=?",
+                (sid[0], table_name)).fetchone()
             if dup:
                 return False
             conn.execute(
                 "INSERT INTO spec_bolts(spec_id,table_name,lib,bore_min,"
                 "bore_max) VALUES(?,?,?,?,?)",
-                (sid[0], table_name, (lib or "").strip(),
-                 bore_min, bore_max))
+                (sid[0], table_name, bound, bore_min, bore_max))
         return True
 
     def update_bolt_ref(self, ref_id: int, bore_min: float,
@@ -1864,15 +1980,16 @@ class SpecsLibrary:
         """等级展开：元件库「类别+压力等级」匹配声明、口径 ∩ 范围的全部
         尺寸行；SKEY/描述/端面/规格全部取自等级引用行（SKEY 空=类别缺省
         兜底），元件库不携带表现属性。库内新增同类别同等级料号自动进入
-        等级。引用行按 lib 名解析元件库（可跨库），解析不到即跳过。"""
+        等级。只解析**绑定元件库**（2026-12-30 定稿：整库唯一绑定）；
+        绑定库被删（解析不到）展开为空，重新绑定即恢复。"""
+        lib = self._comp_lib(self.comp_lib)
+        if lib is None:
+            return []
+        if not lib.items:
+            lib.load()
         out: list[MaterialItem] = []
         seen: set[tuple] = set()
         for ref in self.spec_refs(name):
-            lib = self._comp_lib(ref.lib)
-            if lib is None:
-                continue
-            if not lib.items:
-                lib.load()
             for src in lib.items:
                 if src.category != ref.category:
                     continue
@@ -1908,13 +2025,13 @@ class SpecsLibrary:
 
     def allowed_bores(self, name: str) -> list[float]:
         """等级可选大端管径：声明匹配的尺寸行 bore ∩ 范围（去重升序）。"""
+        lib = self._comp_lib(self.comp_lib)
+        if lib is None:
+            return []
+        if not lib.items:
+            lib.load()
         out: set[float] = set()
         for ref in self.spec_refs(name):
-            lib = self._comp_lib(ref.lib)
-            if lib is None:
-                continue
-            if not lib.items:
-                lib.load()
             for src in lib.items:
                 if src.category != ref.category:
                     continue
@@ -1956,6 +2073,123 @@ def rotate_about(v: tuple[float, float, float],
     k = _cross(v, base)
     c, s = math.cos(t), math.sin(t)
     return _norm(tuple(b * c + kk * s for b, kk in zip(base, k)))
+
+
+# DIRECTION 柄转（2026-12-30 用户定稿「UI 填角度，程序算 PCF 写法」）：
+# DIRECTION=手柄绕阀杆（SPINDLE-DIRECTION）自转后的指向。UI 只收转角
+# 度数，文本由此编码——六向全写名（指向落世界轴，语料主流）或
+# 「A a B」角度语法（N 45 E=北偏东 45°，语料 66 值的第二形态）
+_DIR_AXES: tuple[tuple[str, tuple[float, float, float]], ...] = (
+    ("UP", (0.0, 0.0, 1.0)), ("DOWN", (0.0, 0.0, -1.0)),
+    ("NORTH", (0.0, 1.0, 0.0)), ("SOUTH", (0.0, -1.0, 0.0)),
+    ("EAST", (1.0, 0.0, 0.0)), ("WEST", (-1.0, 0.0, 0.0)))
+_DIR_BY_NAME = dict(_DIR_AXES)
+_DIR_BY_LETTER = {n[0]: v for n, v in _DIR_AXES}    # U D N S E W
+
+
+def _dir_vec(text) -> tuple[float, float, float] | None:
+    """DIRECTION 文本 → 单位向量（六向全写名 / A a B 角度语法，缩写或
+    全写均可）；解析失败返回 None。与渲染端 _isogen_direction 同语义。"""
+    t = (text or "").strip().upper()
+    if not t:
+        return None
+    if t in _DIR_BY_NAME:
+        return _DIR_BY_NAME[t]
+    if t in _DIR_BY_LETTER:
+        return _DIR_BY_LETTER[t]
+    parts = t.split()
+    if len(parts) != 3:
+        return None
+    a = _DIR_BY_LETTER.get(parts[0]) or _DIR_BY_NAME.get(parts[0])
+    b = _DIR_BY_LETTER.get(parts[2]) or _DIR_BY_NAME.get(parts[2])
+    if a is None or b is None:
+        return None
+    try:
+        ang = float(parts[1])
+    except ValueError:
+        return None
+    dot = sum(a[i] * b[i] for i in range(3))
+    perp = tuple(b[i] - dot * a[i] for i in range(3))
+    ln = math.sqrt(sum(x * x for x in perp))
+    if ln < 1e-9:                  # A∥B 无定义
+        return None
+    r = math.radians(ang)
+    v = tuple(math.cos(r) * a[i] + math.sin(r) * perp[i] / ln
+              for i in range(3))
+    ln = math.sqrt(sum(x * x for x in v))
+    return tuple(x / ln for x in v) if ln > 1e-9 else None
+
+
+def _dir_stem_base(stem, base):
+    """(阀杆向量, 默认臂=base 去阀杆分量归一)；任一退化返回 None。"""
+    sd = _DIR_BY_NAME.get((stem or "").strip().upper())
+    if sd is None:
+        return None
+    b = _norm(tuple(base or (0.0, 0.0, 0.0)))
+    if b == (0.0, 0.0, 0.0):
+        return None
+    d = sum(b[i] * sd[i] for i in range(3))
+    b = _norm(tuple(b[i] - d * sd[i] for i in range(3)))
+    if b == (0.0, 0.0, 0.0):
+        return None                # 默认臂∥阀杆：无自转基准
+    return sd, b
+
+
+def direction_text(stem: str, base: tuple, turn) -> str:
+    """手柄绕阀杆自转 turn 度后的 DIRECTION 文本（「柄转角」编码器）：
+    h=默认臂（管轴投影）绕阀杆（stem 六向名）右手转 turn；h 落世界轴
+    写六向全写名，否则按轮盘平面两轴「竖直>南北>东西」优先取 A 编成
+    「A a B」角度语法。turn 空/0 → ""（不写行=渲染落回默认顺管臂）。"""
+    try:
+        deg = float(turn)
+    except (TypeError, ValueError):
+        return ""
+    if not deg:
+        return ""
+    sb = _dir_stem_base(stem, base)
+    if sb is None:
+        return ""
+    sd, b = sb
+    h = rotate_about(sd, b, deg)
+    d = sum(h[i] * sd[i] for i in range(3))
+    h = _norm(tuple(h[i] - d * sd[i] for i in range(3)))
+    # 轮盘平面（⊥阀杆）的两根世界轴：竖直轴为 sd 时取南北+东西，
+    # 否则取竖直+另一根水平轴（语料形态：水平阀 N 45 E、立管阀 U 45 S）
+    if abs(sd[2]) > 0.5:
+        an, bn = ("NORTH", "SOUTH"), ("EAST", "WEST")
+        ac, bc = h[1], h[0]
+    elif abs(sd[1]) > 0.5:
+        an, bn = ("UP", "DOWN"), ("EAST", "WEST")
+        ac, bc = h[2], h[0]
+    else:
+        an, bn = ("UP", "DOWN"), ("NORTH", "SOUTH")
+        ac, bc = h[2], h[1]
+    if abs(ac) > 0.999999:         # 恰落 A 轴 → 全写名
+        return an[0] if ac > 0 else an[1]
+    if abs(bc) > 0.999999:         # 恰落 B 轴 → 全写名
+        return bn[0] if bc > 0 else bn[1]
+    a = math.degrees(math.atan2(abs(bc), abs(ac)))
+    return f"{an[0][0] if ac > 0 else an[1][0]} {a:g} " \
+           f"{bn[0][0] if bc > 0 else bn[1][0]}"
+
+
+def direction_turn(stem: str, base: tuple, text) -> str:
+    """DIRECTION 文本 → 相对默认臂 base 的自转角数字串（属性框回显）；
+    文本空/非法/与阀杆同值（渲染落默认的占位写法）→ ""。"""
+    h = _dir_vec(text)
+    if h is None:
+        return ""
+    sb = _dir_stem_base(stem, base)
+    if sb is None:
+        return ""
+    sd, b = sb
+    d = sum(h[i] * sd[i] for i in range(3))
+    hp = _norm(tuple(h[i] - d * sd[i] for i in range(3)))
+    if hp == (0.0, 0.0, 0.0):
+        return ""                  # 同值占位：分量≈0=默认
+    cosv = sum(b[i] * hp[i] for i in range(3))
+    sinv = sum(_cross(sd, b)[i] * hp[i] for i in range(3))
+    return f"{math.degrees(math.atan2(sinv, cosv)):g}"
 
 
 def vec_label(v: tuple[float, float, float]) -> str:
@@ -2095,20 +2329,35 @@ def build_chain(chain: ChainModel,
                                      branch_vec=bvec, branch_point=_q(bpt),
                                      end_closed=True))
             continue
-        # TAP 引管：起点=支管台根部（挂点 centre），方向=绕宿主管轴
-        # it.angle 方位角（转角框，同支管方位语义）。不消费任何端点
-        # （磨平连接非焊接非端口对接），占链节点（末端照常开放续接）
+        # TAP 引管（2026-12-30 定稿「宿主不限于支管台」）：支管台/三通
+        # 短节=根部（挂点 centre）、直管=沿轴 tap_pos 处（夹紧到管长）、
+        # 其他有中心点零件=中心点；方向=绕宿主轴 it.angle 方位角（转角
+        # 框，向量语义）。不消费任何端点（磨平连接非焊接非端口对接），
+        # 占链节点（末端照常开放续接）
         if it.tap_host >= 0:
-            if not (0 <= it.tap_host < len(placed)) \
-                    or placed[it.tap_host].item.material.category \
-                    not in ("OLET", "TEE-STUB") \
-                    or placed[it.tap_host].centre is None:
+            if not (0 <= it.tap_host < len(placed)):
                 raise ChainError(
                     f"第 {i + 1} 件 TAP 连接无效：#{it.tap_host + 1} 不是"
-                    "已放置的支管台")
-            ole = placed[it.tap_host]
-            base = ole.centre
-            d = rotate_about(ole.in_vec, basis_for(ole.in_vec), it.angle)
+                    "已放置的零件")
+            hp = placed[it.tap_host]
+            hc = hp.item.material.category
+            if hc in ("OLET", "TEE-STUB"):
+                if hp.centre is None:
+                    raise ChainError(
+                        f"第 {i + 1} 件 TAP 连接无效：#{it.tap_host + 1} "
+                        "无挂点")
+                base, axis = hp.centre, hp.in_vec
+            elif hc in ("PIPE", "PIPE-FIXED") and hp.item.bend_radius <= 0:
+                tp = min(max(it.tap_pos, 0.0), hp.item.length)
+                base = tuple(a + b * tp for a, b in zip(hp.p1, hp.in_vec))
+                axis = hp.in_vec
+            elif hp.centre is not None:
+                base, axis = hp.centre, hp.in_vec
+            else:
+                raise ChainError(
+                    f"第 {i + 1} 件 TAP 连接无效：#{it.tap_host + 1} "
+                    "（该零件无中心点，不支持引出 TAP）")
+            d = rotate_about(axis, basis_for(axis), it.angle)
             owner_kind = None
         elif it.on_branch:
             if not (0 <= it.parent < len(placed)) \

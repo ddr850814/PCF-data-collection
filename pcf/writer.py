@@ -385,8 +385,9 @@ def build_document(chain: ChainModel, reference: str,
     ``spec_group``：规格组（动态字段集 {KEY: value}，键集由调用方按图框
     设置标题栏管线级字段给出，如 {"INSULATION-SPEC": "C", ...}）：值=
     管线默认（写管线头+每件兜底），每件可被 ChainItem.spec_overrides
-    非空值覆盖；保温层开关是 ChainItem.insulation 零件级属性（写裸
-    INSULATION ON 行）。空值不写行。"""
+    非空值覆盖；该件生效的 INSULATION-SPEC 非空（字面 None 也算）自动
+    附写裸 INSULATION ON 行（2026-12-30 定稿「选了自动带 ON」，无独立
+    开关）。空值不写行。"""
     placed = build_chain(chain)
     auto_bolts = _auto_bolts(placed, bolt_lookup or {})
     welds_after = _auto_welds(placed, chain)
@@ -584,13 +585,21 @@ def build_document(chain: ChainModel, reference: str,
         # SPEC 每件一行且同管线内值变化——件级 spec_overrides 非空值优先
         # 于管线默认，None/UNDEFINED 等显式值照写；空值不写行）
         _ov = pi.item.spec_overrides or {}
-        for skey, sval in sg.items():
+        # 键集=管线默认 ∪ 本件覆盖（只覆盖的键也写行——管线默认留空、
+        # 个别件自己有规格是语料常态）
+        for skey in dict.fromkeys(
+                list(sg) + [k for k in _ov if k not in sg]):
             # 空白覆盖=回管线默认（与 set_flags 清除语义一致）
-            val = (_ov.get(skey) or "").strip() or (sval or "").strip()
+            val = ((_ov.get(skey) or "").strip()
+                   or (sg.get(skey) or "").strip())
             if skey and val:
                 comp.attributes.append(_attr(str(skey), val))
-        # 保温层（零件级属性：语料裸 INSULATION 行只落在部分零件上）
-        if pi.item.insulation:
+        # 保温层随规格（2026-12-30 定稿「选了自动带 ON」）：该件生效的
+        # INSULATION-SPEC 非空（管线默认或本件覆盖，字面 None 也算有
+        # 值）即写裸 INSULATION ON——不再有独立开关字段
+        _ins_val = ((_ov.get("INSULATION-SPEC") or "").strip()
+                    or (sg.get("INSULATION-SPEC") or "").strip())
+        if _ins_val:
             comp.attributes.append(AttrLine(f"{_INDENT}INSULATION ON"))
         if piping_spec:
             comp.attributes.append(_attr("PIPING-SPEC", piping_spec))
@@ -643,25 +652,35 @@ def build_document(chain: ChainModel, reference: str,
             n += 1
             pl.components.append(_weld_component(n, peer_no, wpt, wbore))
 
-    # TAP 连接声明（2026-12-29 定稿「tap 菜单选支管台，根部连接 tap」）：
-    # 磨平焊接连接点——支管台根部（直焊端）在不允许焊接的场合磨平后
-    # 强焊引出管，用独立记录声明（对齐语料形态 CO-ORDS 带口径+端面
-    # PL + 规格组 + PIPING-SPEC + FABRICATION-ITEM + WEIGHT + UCI；
-    # 无 COMPONENT-IDENTIFIER 不占组件序号）。放在实体组件流之后、
-    # 螺栓之前；渲染端 classify 不占位，BOM 不受影响
+    # TAP 连接声明（2026-12-30 定稿「宿主不限于支管台」）：磨平焊接
+    # 连接点——挂点=支管台/三通短节根部（centre）、直管=沿轴 tap_pos
+    # 夹紧到管长、其他有中心点零件=中心点；独立记录声明（对齐语料形态
+    # CO-ORDS 带口径+端面 PL + 规格组 + PIPING-SPEC + FABRICATION-ITEM
+    # + WEIGHT + UCI；无 COMPONENT-IDENTIFIER 不占组件序号）。放在实体
+    # 组件流之后、螺栓之前；渲染端 classify 不占位，BOM 不受影响
     for k, pi in enumerate(placed):
         if pi.item.tap_host < 0 or pi.item.tap_host >= len(placed):
             continue
         host_pi = placed[pi.item.tap_host]
-        if host_pi.item.material.category not in ("OLET", "TEE-STUB") \
-                or host_pi.centre is None:
+        hc = host_pi.item.material.category
+        if hc in ("OLET", "TEE-STUB") and host_pi.centre is not None:
+            tpt = host_pi.centre
+        elif hc in ("PIPE", "PIPE-FIXED") \
+                and host_pi.item.bend_radius <= 0:
+            tp = min(max(pi.item.tap_pos, 0.0), host_pi.item.length)
+            tpt = tuple(a + b * tp for a, b in
+                        zip(host_pi.p1, host_pi.in_vec))
+        elif host_pi.centre is not None:
+            tpt = host_pi.centre
+        else:
             continue
         tb = pi.item.material.bore
+        tend = (pi.item.tap_conn or "PL").strip().upper() or "PL"
         tc = Component(type="TAP-CONNECTION")
         tc.attributes.append(AttrLine(
-            f"{_INDENT}CO-ORDS    {_fmt_coord(host_pi.centre[0])}    "
-            f"{_fmt_coord(host_pi.centre[1])}    "
-            f"{_fmt_coord(host_pi.centre[2])}     {_fmt_bore(tb)}    PL"))
+            f"{_INDENT}CO-ORDS    {_fmt_coord(tpt[0])}    "
+            f"{_fmt_coord(tpt[1])}    "
+            f"{_fmt_coord(tpt[2])}     {_fmt_bore(tb)}    {tend}"))
         for skey, sval in sg.items():
             sval = (sval or "").strip()
             if skey and sval:

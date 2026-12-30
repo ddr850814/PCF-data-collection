@@ -378,16 +378,17 @@ _EN = {
     "保温层": "Insulation",
     "空值不写行 · 保温层 ON 出 INSULATION ON":
         "Empty = omit line · ON emits INSULATION ON",
-    # ---- 规格组动态化 / 零件级保温与逐件覆盖 / 候选列表（2026-12-29） ----
+    # ---- 规格组动态化 / 零件级保温与本件规格 / 候选列表（2026-12-29） ----
     "规格组（管线默认，写入管线头与每件）":
         "Spec group (pipeline default, header + every item)",
-    "空值不写行 · 保温层与逐件覆盖在零件属性框":
-        "Empty = omit line · insulation & per-item override live in the "
-        "part properties dialog",
-    "本件保温（写 INSULATION ON）":
-        "Insulated item (emits INSULATION ON)",
-    "规格组覆盖（空=管线默认）":
-        "Spec overrides (empty = pipeline default)",
+    "空值不写行 · 保温 ON 随保温规格自动带出":
+        "Empty = omit line · INSULATION ON follows a non-empty "
+        "insulation spec",
+    # ---- 规格组动态化 / 本件规格 / 候选列表（2026-12-29/30） ----
+    "规格组（管线默认，写入管线头与每件）":
+        "Spec group (pipeline default, header + every item)",
+    "本件规格（空=与管线默认一致）":
+        "This item's specs (empty = same as pipeline default)",
     "建模规格候选": "Modeling spec candidates",
     "保温规格可选(逗号分隔):": "Insulation spec options (comma-separated):",
     "油漆规格可选(逗号分隔):": "Painting spec options (comma-separated):",
@@ -412,7 +413,6 @@ _EN = {
     "注释": "Note",
     "注释随零件写入 MESSAGE，预览不显示":
         "Note is written as MESSAGE with the part; hidden in preview",
-    "支撑点": "Support points",
     "位置(mm)": "Offset (mm)",
     "管架符号": "Support SKEY",
     "料号": "Item code",
@@ -421,12 +421,10 @@ _EN = {
     "重量": "Weight",
     "补板圈": "Reinforcement pad",
     "✕ 删除": "✕ Delete",
-    "＋添加支撑": "＋ Add support",
+    "添加支撑点": "Add support point",
+    "删除支撑点": "Delete support point",
+    "支撑点已删除": "Support point deleted",
     "位置/重量需为数字": "Offset / weight must be numbers",
-    "（无）": "(none)",
-    "⛰ 放支撑点": "⛰ Place support",
-    "支撑点：在预览里点直管段选位置":
-        "Support: click a straight pipe in the preview to pick position",
     "支管台：预览点直管弹菜单挂；活动端在直管上时面板放置直接挂该管":
         "Olet: click a pipe in preview for the menu; panel place uses "
         "the pipe at the active end",
@@ -447,12 +445,17 @@ _EN = {
         "(no olet — place one first)",
     "TAP 引管暂不支持弯管":
         "TAP branch does not support bent pipe yet",
-    "支撑点：零件 #{n} 距段起点 {d:g} mm（属性框中确认）":
-        "Support: part #{n} at {d:g} mm from segment start (confirm in props)",
-    "支撑点：零件 #{n} 锚 CENTRE（补管架符号后保存）":
-        "Support: part #{n} anchored at CENTRE (fill SKEY then save)",
-    "该零件无中心点——支撑位置(mm)在属性框里填":
-        "This part has no centre point — fill support offset (mm) in props",
+    "支撑点已添加：零件 #{n} 距段起点 {d:g} mm":
+        "Support added: part #{n} at {d:g} mm from segment start",
+    "检测到未完成的建模进度（{n} 件）。\n恢复继续？":
+        "Unfinished modeling session found ({n} parts).\nResume?",
+    "已恢复建模进度：{n} 件": "Resumed modeling session: {n} parts",
+    "存档无法读取，已放弃恢复":
+        "Autosave is unreadable; resume skipped",
+    "柄转角(°)": "Handle turn (°)",
+    "手柄绕阀杆自转角，空=默认顺管（程序按角度算 DIRECTION 写法）":
+        "Handle rotation about the stem; empty = default along pipe "
+        "(DIRECTION text derived from the angle)",
     "保存标记": "Save Flags",
     # ---- 元件库弹窗 ----
     "元件库": "Component Library",
@@ -691,11 +694,54 @@ _EN = {
         "3-way instrument branch = rotated about the run axis",
     "TAP 引管只支持直管/定长短节":
         "Tap branch pipes only support PIPE / fixed-length nipples",
-    "TAP 引管：转角=出管方位（绕支管台宿主管轴）":
-        "Tap branch: turn angle = branch azimuth (about the olet's host "
-        "pipe axis)",
-    "取消 TAP 模式": "Cancel TAP mode",
-    "已取消 TAP 模式": "TAP mode cancelled",
+    "TAP 引管：转角=出管方位（绕宿主轴）":
+        "Tap branch: turn angle = branch azimuth (about the host axis)",
+    "已取消 TAP": "TAP cancelled",
+    "根部": "root",
+    "距段起点 {d:g} mm": "{d:g}mm from segment start",
+    "TAP 已就绪：#{n} {w} 引出——转角=出管方位，选直管点「放置」；再选其他位置可改向":
+        "TAP armed: branching from #{n} {w} — turn angle = azimuth; "
+        "select a PIPE and click Place; pick another point to re-aim",
+    "TAP 已就绪：#{n} {w} 引出（端面 {c}）——转角=出管方位，选直管点「放置」；再选其他位置可改向":
+        "TAP armed: branching from #{n} {w} (end {c}) — turn angle = "
+        "azimuth; select a PIPE and click Place; pick another point "
+        "to re-aim",
+    "TAP 端面码": "TAP end connection",
+    "引出端面码（如 PL/BW/SW/SC/THD/FL，默认 PL）":
+        "Branch end code (PL/BW/SW/SC/THD/FL; default PL)",
+    "直管 #{n} {c} L={l:g}": "PIPE #{n} {c} L={l:g}",
+    "挂支管台": "Mount branch olet",
+    "加支撑点": "Add support",
+    "放 TAP": "Start TAP",
+    "取消 TAP": "Cancel TAP",
+    "属性": "Properties",
+    "支管台 #{n} {c}（DN{b:g}）": "Branch olet #{n} {c} (DN{b:g})",
+    "根部放 TAP": "Start TAP from root",
+    "支管台在预览里挂：点直管段弹菜单选「挂支管台」":
+        "Branch olets are mounted in the preview: click a straight "
+        "segment and choose Mount branch olet",
+    "删除选中的 {n} 条引用？": "Delete {n} selected reference(s)?",
+    "删除选中的 {n} 条螺栓表引用？":
+        "Delete {n} selected bolt-table reference(s)?",
+    "删除元件库 {n}（含全部尺寸）？绑定该库的等级库展开为空，需在等级管理里改绑。":
+        "Delete component library {n} (all sizes)? Spec libraries bound "
+        "to it will expand to empty — rebind them in Spec Manager.",
+    "删除元件库 {n}（含全部尺寸）？绑定该库的等级库将无法取料——重建同名元件库即恢复。":
+        "Delete component library {n} (all sizes)? Spec libraries bound "
+        "to it will lose their source — recreate a library with the "
+        "same name to restore.",
+    "取自元件库": "From component library",
+    "（导入时自动绑定，不可改）": "(bound automatically at import; not "
+        "editable)",
+    "绑定元件库": "Bound component library",
+    "（等级库唯一绑定——改绑后全部引用随之）":
+        "(sole binding — rebinding redirects every reference)",
+    "改绑元件库": "Rebind component library",
+    "改绑到「{n}」？本等级库的全部引用行将随之只解析该库":
+        "Rebind to '{n}'? All references in this spec library will "
+        "resolve against that library only",
+    "绑定元件库「{n}」不存在——请先改绑":
+        "Bound component library '{n}' does not exist — rebind first",
     "支口端面(空=同主端)": "Branch-end face (blank = same as run end)",
     "柄转方向=手柄/指针自转偏转（可填 N 45 E 等角度语法）":
         "Direction = handle/pointer twist offset "

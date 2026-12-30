@@ -17,9 +17,9 @@ PCF → 单线轴测图（ISO）渲染器：`pcf/` 渲染引擎 + ttkbootstrap G
 - `pcf/asc_symbols.py` + `symbols/ALIAS.asc` — Isogen .ASC 符号库单源（315 符号，先到先得）+ 阀体→阀柄 skey 厂商配对
 - `pcf/skeys.py` — 分类/连接语义 + mirror 权威表（mirror_from_skey：skeys.json symbols 段，源 Smart3D SystemMaterialData.xml，0=none/1=flow dependent/2=reducing/3=flanged end；先精确后 `**` 通配，缺表 None）
 - `pcf_renderer.py` — CLI 批量渲染与 GUI 预览适配层（render_set 按目录缓存、作用域=目录本身非递归；render_pcf_files 批量=续接严格作用域+输出镜像输入目录；render_merged_pdf 合并出图）
-- `pcf/editor.py` — **管线建模数据层**：元件库 components.db（bore_table/sets/sizes——库只存尺寸；另有 bolts 螺栓表：孔径→料号/螺母长/外露长）+ 等级库 specs.db（specs/spec_refs **声明式引用：类别+压力等级+口径范围，不绑元件套**，选料=「类别+等级匹配声明」∩范围，库内新增同类别同等级料号自动进等级）+ 放置模型（ChainItem/ChainCap/build_chain 逐件几何重放+校验，ChainError 中文报错）；建模无持久化（内存会话）
+- `pcf/editor.py` — **管线建模数据层**：元件库 components.db（bore_table/sets/sizes——库只存尺寸；另有 bolts 螺栓表：孔径→料号/螺母长/外露长）+ 等级库 specs.db（specs/spec_refs **声明式引用：类别+压力等级+口径范围，不绑元件套**；**整库唯一绑定元件库**（2026-12-30 定稿）——绑定名存 meta.comp_lib（导入期首次访问自愈落定：首个引用行 lib→构造 comps→「默认」），旧库（行带各自 lib）自愈归一+按（等级，类别，等级）去重；**UI 无改绑入口**（等级管理只读显示「取自元件库」；删元件库→绑定悬空展开为空，重建同名元件库即恢复），选料=「类别+等级匹配声明」∩范围只解析绑定库，库内新增同类别同等级料号自动进等级）+ 放置模型（ChainItem/ChainCap/build_chain 逐件几何重放+校验，ChainError 中文报错）+ 会话自动保存纯函数 chain_to_json/chain_from_json（全字段快照，缺字段落默认旧档兼容）+ 柄转角编码 direction_text/direction_turn（UI 填角度→DIRECTION 六向名/A a B 语法，见建模定稿）
 - `pcf/writer.py` — **建模链→合成 PCF**（build_document/save_chain）：类型名映射、双 EP、_auto_welds 自动焊（两边可焊才有焊点）、_auto_bolts 法兰螺栓、TAP-CONNECTION/END-POSITION/SUPPORT/MESSAGE/MATERIALS 段
-- `pcf_app.py` — GUI（管线清单勾选出图、合并出图、矢量预览、单击焊点改号 + 编号 JSON 导入导出、**管线建模面板**——builder 闭包 st["items"] → make_chain → build_chain → build_document → 预览）
+- `pcf_app.py` — GUI（管线清单勾选出图、合并出图、矢量预览、单击焊点改号 + 编号 JSON 导入导出、**管线建模面板**——builder 闭包 st["items"] → make_chain → build_chain → build_document → 预览；**会话自动保存**：save_autosave 挂 refresh() 尾随+关窗协议+generate 成功后，落 %APPDATA%\PCF收集\builder_autosave.json，重开询问恢复）
 - `PCF收集器.spec` + `version_info.py` — PyInstaller 打包配置与版本信息
 
 ## 符号库同步（vendor 更新 BSF.asc 后）
@@ -38,14 +38,14 @@ PATH="$HOME/upx:$PATH" py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 
 - onefile → `dist/PCF收集器.exe`；symbols/ 目录、ttkbootstrap 全量已随 spec 打入；pymupdf/fitz 显式排除
 - 换 Python 环境必装全套：`py -3.x -m pip install ttkbootstrap openpyxl pillow fpdf2 pymupdf pyinstaller`（fpdf2 是 render.py 惰性导入，漏装则 exe 启动正常一出图即 ModuleNotFoundError）；镜像卡死换清华源
-- UPX：本机 upx.exe 在 `C:\Users\jiazheng\upx\`，打包前注入 `PATH="$HOME/upx:$PATH"`（Git Bash）；无 UPX 27.9MB、有 22.4MB
+- UPX：当前机（jiazheng100002）无 upx，直接打包 ~23.5MB 功能无损；旧机 jiazheng 曾在 `C:\Users\jiazheng\upx\`（无 UPX 27.9MB、有 22.4MB）
 - 版本号在 `version_info.py`，升级时同步四处 filevers/prodvers 与 `pcf/__init__.py __version__`（关于弹窗读后者）
 
 ## 流程规则（用户定稿 2026-12-10）
 
 - **全量回归与 git push 仅在用户明确要求时执行**——平时改完直接提交 + 按需打包 exe
 - 冒烟/小样本自测不受此限，但别自行扩大到全量
-- 建模冒烟基线（全 PASS）：`for f in tap support note spec_flags rootconn auto_weld tee_leg3 auto_bolt types8 types8_render; do py -3 temp/${f}_smoke.py; done` + 探针 `py -3 temp/{delete_cascade_probe,writer_endseq_probe}.py`；翻译缺口 `py -3 temp/i18n_check.py`（tr(变量) 15 处为已核对误报）
+- 建模冒烟基线（全 PASS）：`for f in tap support note spec_flags rootconn auto_weld tee_leg3 auto_bolt types8 types8_render autosave autosave_gui direction_turn; do py -3 temp/${f}_smoke.py; done` + 探针 `py -3 temp/{delete_cascade_probe,writer_endseq_probe,direction_turn_probe}.py`；翻译缺口 `py -3 temp/i18n_check.py`（tr(变量) 16 处为已核对误报，多为 tr(ALL_SPEC) 模式）
 - GUI 测试取二级弹窗：**ttkbootstrap.Toplevel 全部挂 root 命名空间**（路径 .!toplevel2 非 .!toplevel.!toplevel2）——按 `root.winfo_children() 过滤 Toplevel 取[-1]`，不能按父弹窗 w.winfo_children() 找；隔离环境冒烟模板：`TMPD=$(mktemp -d) && APPDATA="$TMPD" py -3 - <<'PY'`（临时 APPDATA 防污染真实库）
 - 出图回归（9 样本）：`py -3 temp/regress_alias.py temp/regress_checkNN` → `py -3 temp/cmp_pdfs.py temp/regress_base2 temp/regress_checkNN`（BR3S-00002 1 异=DIRECTION 柄转预期修正，用户已认可）；语料在 `C:\新建文件夹\童轶苓`
 
@@ -65,10 +65,14 @@ PATH="$HOME/upx:$PATH" py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
 - **出腿变体类型名**（writer）：VALVE+leg=angle→`VALVE-ANGLE`、INSTRUMENT+angle→`INSTRUMENT-ANGLE`（双 EP 异径 EP1 大端+CENTRE 拐点）、INSTRUMENT+tee→`INSTRUMENT-3WAY`（三 END-POINT+CENTRE，语料无 BRANCH1）；SKEY 兜底 AV\*\*/CA\*\*/S3\*\*；放置按 skey 前缀自动判腿（VA/CA=angle、S3=tee）；`from_document` 变体归主类入库（leg 是放置参数不入库）
 - **REINFORCEMENT-PAD**：OLET/TEE-STUB 属性框勾「补板圈」（ChainItem.pad/pad_weight）→ writer 跟随挂件占号写独立组件（MASTER=挂件号、CO-ORDS+宿主径、MATERIAL-LIST EXCLUDE 不进 BOM、CONTINUATION、WEIGHT）；渲染 SUPPORT 分支拦截画支口方向半月弧
 - **END-POSITION-OPEN/CLOSED**（writer 顶层块、无组件号）：开放端 OPEN（起点物理开放+open_ends 端点；管口/接图线 cap 占用的端不写——END-CONNECTION 已表达；挂件贴主管中心不是端）；CAP/盲板端 CLOSED；语料序 END-POSITION→END-CONNECTION
-- **TAP 连接**（磨平焊接）：预览 ☆放TAP 菜单选支管台→`tap_to`（预填支管方位角+启用转角框；「取消 TAP 模式」菜单项退出）→ 放置**限直管/定长短节**→ChainItem.tap_host（起点=支管台根部、方位角=转角框）→ writer 写 TAP-CONNECTION（CO-ORDS+口径+端面 PL；连接由记录声明不放焊）；级联删：支管台删→TAP 引管删→引出链删
-- **支撑点**：属性框「支撑点」区管理（沿段偏移/SKEY/料号/描述/方向/重量/注释，ChainCap support 字段）；CENTRE 类件（弯头/三通/OLET 挂点）锚中心不可选位；writer 写完整 SUPPORT 记录（CO-ORDS+口径+SUPPORT-DIRECTION+NAME+MESSAGE/TEXT 注释内嵌）
+- **预览驱动三入口（2026-12-30 定稿「都从预览里上，不加到面板里」，面板 ⛰放支撑点/☆放TAP 复选框已删）**：①预览**点直管段**弹统一菜单（pipe_menu）——挂支管台（选料列表 OLET/TEE-STUB 候选级联，点击位置沿管仿射投影预填挂点距离 askfloat）/加支撑点（投影距离进属性框确认）/放 TAP（arm_tap armed）/属性/取消 TAP（armed 时）；②**点支管台零件**弹菜单（olet_tap_menu）——根部放 TAP/属性；③面板「放置」不再承担挂件（选 OLET 提示去预览）。armed 态 `st["tap_active"]=(宿主序号, 挂点距离)` 元组（删件级联时宿主序号前移重绑定）
+- **TAP 连接**（磨平焊接，2026-12-30 宿主放宽）：放置**限直管/定长短节**（选料类别，弯管拒）→ ChainItem.tap_host（宿主=**任意有中心点或直管的已放件**：支管台/三通短节=根部 centre、直管=沿轴 tap_pos（夹紧 0~管长）、其他中心件=中心点；方位角=转角框绕宿主轴）+ **tap_conn 引出端面码**（arm_tap 时 askstring 弹输入 PL/BW/SW/SC/THD/FL 等，默认 PL=语料实测唯一值；写 CO-ORDS 行尾）→ writer 写 TAP-CONNECTION（CO-ORDS=实际挂点+口径+端面码；连接由记录声明不放焊）；级联删：宿主删→TAP 引管删→引出链删
+- **支撑点**（2026-12-30 定稿「全走预览菜单」）：**属性框支撑点区已删**（set_flags 无 supports 参数、_builder_api 无 caps 桥）；添加=预览点直管→菜单「加支撑点」→ 六字段小窗（位置预填点击投影夹紧 0~管长/SKEY/料号/描述/方向/重量）确认即 st["caps"] 直加+refresh()；删除=同菜单「删除支撑点」级联（该管 support caps 逐条直删）；CENTRE 类件（弯头/三通/OLET 挂点）锚中心不可选位；writer 写完整 SUPPORT 记录（CO-ORDS+口径+SUPPORT-DIRECTION+NAME+MESSAGE/TEXT 注释内嵌）
+- **会话自动保存**（2026-12-30「没建完关闭再打开不丢」）：save_autosave 挂 **refresh() 末尾**（一切链变更必经）+ **WM_DELETE_WINDOW 关窗协议**（兜底规格组等纯 UI 值）+ generate() 成功后；存档=%APPDATA%\PCF收集\builder_autosave.json——UI 会话值按**字符串原样**存（ref/起点 N/E/EL/首段方向 ΔN/ΔE/ΔEL/等级名/元件库名/等级库名/规格组/支管转角），items/caps 走 chain_to_json **全字段快照**（恢复不依赖库在不在）；打开时询问恢复→确认才切库名（库已删留当前库）；恢复只回填当前动态键集∩存档规格组键；**空链也落盘=自然作废旧进度**（「清空」后/选「否」后下次不再问）；坏档 ValueError 弹「存档无法读取」丢弃
+- **柄转角**（2026-12-30 定稿「UI 填角度，程序算 PCF 写法」）：DIRECTION=手柄绕阀杆（SPINDLE-DIRECTION）自转后的指向，渲染端取**垂直阀杆分量**做手柄横杆、与阀杆同值=占位落默认顺管；属性框对 **VALVE 且 stem_dir 非空**只收「柄转角(°)」数字（direction_turn 反解回显，同值占位/空/非法=空），保存走 direction_text(stem, 管轴投影, 角)编码——h 落世界轴写六向全写名，否则轮盘平面（⊥阀杆）两轴按「竖直>南北>东西」优先取 A 编成 `N 45 W`/`U 45 E` 角度语法（语料 66 值两形态对齐）；空/0=不写行=默认顺管；仪表/无柄阀保留文本下拉兜底
+- **轴序对齐**（2026-12-30 修正「ΔN/ΔE 标签与实际轴向错位」）：链内/CO-ORDS 是 (x,y,z)=(东,北,上)，make_chain 组装时 **N→y、E→x**（此前 sn/se/sdn/sde 直进 x,y 曾致 ΔN 落东轴）；起点 N/E/EL 与首段 ΔN/ΔE/ΔEL 同一换序；自动保存存的是 UI 原字符串，旧档（轴序修正前）恢复后北东意义对调
 - **零件注释**：ChainItem.note → writer 紧跟该件写 MESSAGE（锚点=零件点下偏 95mm，语料摆放惯例）；预览剥除
-- **规格组**（2026-12-29 动态化+零件级定稿）：`spec_group` 形状=`{KEY: value}` 动态字典；字段集=图框设置各幅面 title_fields 键并集**排除七图级常驻键**（PROJECT/JOB/DRAWING NO./LINE/DATE/SHEET/REV；空图框回退四 SPEC 种子），值=管线默认（管线头+每件同写，空值不写行）；**件级覆盖** ChainItem.spec_overrides 非空值优先于管线默认（属性框「规格组覆盖」区，空=清除回默认；writer 空白覆盖同语义）；**INSULATION ON 是零件级** ChainItem.insulation 勾选（属性框「本件保温」，语料裸行只落部分零件，管线级开关已删）；候选列表 render_settings insulation_specs/painting_specs/tracing_specs（**建模面板「规格候选...」弹窗逗号分隔配置、settings.json 持久化，2026-12-29 自出图设置迁入建图侧**）→ 保温/油漆/伴热 SPEC 在面板与覆盖区渲染成可编辑下拉（Combobox **postcommand 每次展开重取**：候选编辑/换等级库即时生效，`_builder_api` 桥 spec_keys/spec_cands）；**PIPING-SPEC 不配候选**——恒实时取当前等级库等级名（`specs.specs()`，换库即换候选）；字段>8 键时规格组/覆盖区经 `_scroll_rows`（pcf_app 模块级）收进 Canvas 滚动子区——弹窗不再无限长高，提示行/候选按钮钉在滚动区外
+- **规格组**（2026-12-29 动态化 + 2026-12-30 零件级定稿）：`spec_group` 形状=`{KEY: value}` 动态字典；**面板字段集**=图框设置各幅面 title_fields 键并集**排除七图级常驻键**（PROJECT/JOB/DRAWING NO./LINE/DATE/SHEET/REV；空图框回退四 SPEC 种子），值=管线默认（管线头+每件同写，空值不写行）；**本件规格** ChainItem.spec_overrides（属性框**固定三键 INSULATION/PAINTING/TRACING-SPEC，与面板动态字段集处理不同；PIPING-SPEC 不列——该件属哪个等级由绑定库与管线定，无数值可改**；语义=零件自己的属性非覆盖管线头——两级独立互不修改，空=与管线默认一致；**组件行键集=管线默认 ∪ 本件覆盖**——只覆盖的键也写行）；**INSULATION ON 无独立开关**（2026-12-30 定稿「选了自动带 ON」，ChainItem.insulation 字段已删）：该件生效 INSULATION-SPEC 非空（管线默认或本件覆盖，字面 None 也算有值）→ writer 自动附写裸 INSULATION ON；候选列表 render_settings insulation_specs/painting_specs/tracing_specs（**建模面板「规格候选...」弹窗逗号分隔配置、settings.json 持久化，2026-12-29 自出图设置迁入建图侧**）→ 保温/油漆/伴热 SPEC 在面板与本件规格区渲染成可编辑下拉（Combobox **postcommand 每次展开重取**：候选编辑/换等级库即时生效，`_builder_api` 桥 spec_cands）；**PIPING-SPEC 不配候选**——面板恒实时取当前等级库等级名（`specs.specs()`，换库即换候选）；面板字段>8 键时规格组经 `_scroll_rows`（pcf_app 模块级）收进 Canvas 滚动子区——弹窗不再无限长高，提示行/候选按钮钉在滚动区外
 - **支口端面 branch_conn**（2026-12-29 复查补）：MaterialItem 字段+sizes 表列（旧库 ALTER 自动迁移）+表单下拉（TEE/INSTRUMENT）；writer TEE BRANCH1 与 3WAY 第三 EP 优先用（空=主端码）；导入按 TEE BRANCH1 尾码/3WAY 第三 EP 尾码提取（语料实测主端 FL×支口 SW 异码）
 - **导入回读**（from_document）：变体归主类；INSTRUMENT-3WAY 支径=第三 EP（EP1/EP2=直通同径）；TEE-STUB 宿主径=过挂点（距段≤1mm）同管线直管推断（语料 CENTRE 无尾随宿主径），推断不到跳过——**不得用支径冒充宿主径**；角式变体占距=拐点两侧较长腿
 - **导入套名/等级名=PIPING-SPEC 原样（2026-12-29 定稿，废弃 /SW /BW 后缀拆套）**：法兰根端面仍从 SKEY 尾码提取存尺寸行 root_conn 列，但**不再拼进套名**——同料号不同根端面=同套两行，靠**压力等级占位名**区分（`FLANGE 1/2/…` 按根端面**排序定序**，BW=1、SW=2，跨批次稳定；行键含 rating 不互覆盖），导入后用户在元件库压力等级 tab 改真实等级（CL150 等）；元件归等级=按 PIPING-SPEC 与压力等级无关；等级展开 members_for_spec 携带 root_conn+rating，选料列表行尾注非空 rating 区分同套法兰；**旧库已存在的 /SW /BW 套不自动迁移**（重新导入生成纯等级名新套并存，旧套人工清理）
