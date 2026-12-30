@@ -1531,10 +1531,11 @@ class ComponentsLibrary:
     def import_document(self, doc, specs: "SpecsLibrary | None" = None,
                         log=None) -> int:
         """导入并落库：尺寸入元件库（套名=料号，同料号跨文件归并同套，
-        实测口径自动补管径表）；等级库按料号自动建等级（等级名=压力等
-        级=料号）并写范围声明（实测端面/SKEY/描述）。BOLT 记录顺手补进
-        螺栓表（孔径→料号，「添加螺栓」功能的数据源随导入自动积累）。
-        返回条数；等级操作结果经 log(str) 回报。"""
+        实测口径自动补管径表）；等级库三级分层——等级名=材料等级
+        （PIPING-SPEC，空回退料号）、声明行压力等级=料号、套=料号——
+        并按（等级,类别,料号）写范围声明（实测端面/SKEY/描述）。BOLT
+        记录顺手补进螺栓表「导入」命名表（孔径→料号）。返回条数；等级
+        操作结果经 log(str) 回报。"""
         # 螺栓表同步收集：PCF 的 BOLT 记录自带螺栓直径与料号，同孔径
         # 重录即改料号（异文件冲突以后到为准）；脏数据跳过不中断导入。
         # 描述存主干（长度尾巴截掉——长度随对接几何现算）。
@@ -1586,6 +1587,11 @@ class ComponentsLibrary:
                             code=code, b=r.bore, d="、".join(diffs)))
                 self.add(r)
         if specs is not None:            # 声明式引用聚合：同（材料等级, 类别, 压力等级, 端面, SKEY）
+            if specs.comp_lib != self.lib_name and log:
+                log(tr("等级库 {s} 已绑定元件库「{b}」，本次导入的「{c}」"
+                       "零件不会进入该等级库").format(
+                           s=specs.lib_name, b=specs.comp_lib,
+                           c=self.lib_name))
             # 合并为一条范围声明 [实测min, 实max]——不绑定元件套。三级
             # 分层定稿：**等级名=材料等级（PIPING-SPEC，空回退料号）**、
             # 声明行压力等级 rating=料号、套=料号——材料等级是库的分组
@@ -1875,8 +1881,9 @@ class SpecsLibrary:
                 description: str = "",
                 bolt_ref: str = "") -> bool:
         """声明一条引用：（等级，类别，压力等级）唯一（等级库绑定唯一
-        元件库，lib 维度消失）——重复时仅补空字段（重导入自愈，手工值
-        不覆盖），返回 False。lib 列恒写绑定名（兼容列保留）。"""
+        元件库，lib 维度消失）——重复时补空字段（重导入自愈，手工值
+        不覆盖）并把新口径并入口径范围（只扩不缩，0=不限保持 0），
+        返回 False。lib 列恒写绑定名（兼容列保留）。"""
         category = (category or "").strip()
         if not category:
             raise ValueError("引用行必须声明元件类别")
@@ -1887,20 +1894,40 @@ class SpecsLibrary:
             if not sid:
                 return False
             dup = conn.execute(
-                "SELECT id,connection,skey,description FROM spec_refs "
+                "SELECT id,connection,skey,description,bore_min,bore_max,"
+                "bolt_ref FROM spec_refs "
                 "WHERE spec_id=? AND category=? AND rating=?",
                 (sid[0], category, (rating or "").strip())).fetchone()
             if dup:
                 # 重导入自愈：引用行已在时仅补空字段——手工维护过的值
-                # 不被导入覆盖，旧行缺描述/SKEY 重导入即自动补齐
-                rid, rconn, rskey, rdesc = dup
+                # 不被导入覆盖，旧行缺描述/SKEY 重导入即自动补齐；
+                # 口径范围取并集（跨文件重导入实测到新口径时范围要
+                # 跟着扩，否则库里有行但声明范围不覆盖 → 等级展开漏件）
+                rid, rconn, rskey, rdesc, rmin, rmax, rbolt = dup
                 merged = (rconn or connection.strip(),
                           rskey or skey.strip(),
                           rdesc or description.strip())
-                if merged != (rconn, rskey, rdesc):
+                if rmin == 0:
+                    nmin = 0.0
+                elif bore_min and bore_min > 0:
+                    nmin = min(float(rmin), float(bore_min))
+                else:
+                    nmin = float(rmin)
+                if rmax == 0:
+                    nmax = 0.0
+                elif bore_max and bore_max > 0:
+                    nmax = max(float(rmax), float(bore_max))
+                else:
+                    nmax = float(rmax)
+                nbolt = rbolt or (bolt_ref or "").strip()
+                if merged != (rconn, rskey, rdesc) or \
+                        (nmin, nmax) != (float(rmin), float(rmax)) or \
+                        nbolt != rbolt:
                     conn.execute(
                         "UPDATE spec_refs SET connection=?,skey=?,"
-                        "description=? WHERE id=?", (*merged, rid))
+                        "description=?,bore_min=?,bore_max=?,bolt_ref=? "
+                        "WHERE id=?",
+                        (*merged, nmin, nmax, nbolt, rid))
                 return False
             conn.execute(
                 "INSERT INTO spec_refs(spec_id,category,rating,bore_min,"

@@ -5142,7 +5142,10 @@ class PcfApp:
             slib_name = slib_var.get()
             specs = None
             if slib_name:
-                specs = SpecsLibrary(path=spec_lib_path(slib_name),
+                # comps=lib：首次绑定自愈取当前元件库名（原先未传，
+                # 非「默认」元件库会被绑定到「默认」→ 等级展开为空）
+                specs = SpecsLibrary(comps=lib,
+                                     path=spec_lib_path(slib_name),
                                      name=slib_name)
                 specs.libs = {lib.lib_name: lib}
             n = fail = skipped = 0
@@ -5367,6 +5370,7 @@ class PcfApp:
                     # 防残留值写入）
                     branch_conn=(size_vars["branch_conn"].get().strip().upper()
                                  if cat in ("TEE", "INSTRUMENT") else ""),
+                    bolt_ref_rating=base.bolt_ref_rating,
                     set_id=base.set_id,
                 )
                 try:

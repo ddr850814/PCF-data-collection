@@ -297,12 +297,16 @@ def _auto_bolts(placed, bolt_lookup: dict) -> list[tuple]:
     （B 标记打在第一片法兰出端）；中间遇其他类别断开。bolt_lookup 为
     空（等级没配螺栓表引用）→ 全跳过。"""
     # p2 后继映射（与 build_chain 接驳分派同构）：顺延=上一链节点、
-    # 显式 parent=指定件；支管接驳不占 p2
+    # 显式 parent=指定件；支管接驳不占 p2；TAP 引管不接父件 p2（磨平
+    # 连接），只占链节点供后续顺延（同 _auto_welds/open_ends）
     succ: dict[int, int] = {}
     last_chain = -1
     for j, pj in enumerate(placed):
         it = pj.item
         if it.host >= 0:
+            continue
+        if it.tap_host >= 0:
+            last_chain = j
             continue
         if it.on_branch:
             pass
