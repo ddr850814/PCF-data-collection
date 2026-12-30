@@ -827,6 +827,7 @@ class ComponentsLibrary:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS bore_table (
                 bore REAL PRIMARY KEY
+                    CHECK(typeof(bore) IN ('integer','real'))
             )""")
         if not conn.execute("SELECT 1 FROM bore_table LIMIT 1").fetchone():
             seed = (DEFAULT_BORE_TABLE if self._unit == "MM"
@@ -914,8 +915,10 @@ class ComponentsLibrary:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 set_id INTEGER NOT NULL REFERENCES sets(id)
                     ON DELETE CASCADE,
-                bore REAL NOT NULL,
-                bore2 REAL NOT NULL DEFAULT 0,
+                bore REAL NOT NULL
+                    CHECK(typeof(bore) IN ('integer','real')),
+                bore2 REAL NOT NULL DEFAULT 0
+                    CHECK(typeof(bore2) IN ('integer','real')),
                 thickness REAL NOT NULL DEFAULT 0,
                 bend_radius REAL NOT NULL DEFAULT 0,
                 angle REAL NOT NULL DEFAULT 0,
@@ -1023,9 +1026,15 @@ class ComponentsLibrary:
 
     def add_bore(self, bore: float) -> bool:
         try:
+            v = float(bore)
+        except (TypeError, ValueError):
+            raise ValueError("口径必须是数字")
+        if not math.isfinite(v) or v <= 0:
+            raise ValueError("口径必须是大于 0 的数字")
+        try:
             with self._connect() as conn:
                 conn.execute("INSERT OR IGNORE INTO bore_table(bore) "
-                             "VALUES(?)", (round(float(bore), 1),))
+                             "VALUES(?)", (round(v, 1),))
             return True
         except sqlite3.Error:
             return False
@@ -1246,9 +1255,25 @@ class ComponentsLibrary:
         """新增/覆盖尺寸行；口径必须在管径表中（否则抛 ValueError）。
 
         行键 =（套, 主径, 副径, 压力等级）：同口径不同压力等级并存为
-        不同行（PCF 无压力字段，导入留空后人工分配），不互相覆盖。"""
+        不同行（PCF 无压力字段，导入留空后人工分配），不互相覆盖。
+        数值字段入库前统一转成数字（口径/尺寸列不接受字符，口径必须
+        是大于 0 的有限数）。"""
+        try:
+            bore = float(item.bore)
+            bore2 = float(item.bore2 or 0)
+            (thk, br, ang, cl, ml, ecc, wt, fthk, hdia) = [
+                float(getattr(item, f) or 0) for f in (
+                    "thickness", "bend_radius", "angle", "c_len", "m_len",
+                    "ecc_drop", "weight", "flange_thickness",
+                    "bolt_hole_dia")]
+            holes = int(item.bolt_holes or 0)
+        except (TypeError, ValueError):
+            raise ValueError("口径与尺寸字段必须是数字")
+        if not (math.isfinite(bore) and math.isfinite(bore2)) \
+                or bore <= 0 or bore2 < 0:
+            raise ValueError("口径必须是大于 0 的数字")
         with self._connect() as conn:
-            self._check_bore(conn, item.bore, item.bore2)
+            self._check_bore(conn, bore, bore2)
             row = conn.execute(
                 "SELECT id FROM sets WHERE category=? AND item_code=? "
                 "AND set_name=?",
@@ -1264,7 +1289,7 @@ class ComponentsLibrary:
             existing = conn.execute(
                 "SELECT id FROM sizes WHERE set_id=? AND ABS(bore-?)<0.05 "
                 "AND ABS(bore2-?)<0.05 AND rating=?",
-                (tid, round(item.bore, 1), round(item.bore2, 1),
+                (tid, round(bore, 1), round(bore2, 1),
                  item.rating or "")).fetchone()
             if existing:
                 conn.execute(
@@ -1273,11 +1298,7 @@ class ComponentsLibrary:
                     "bolt_holes=?,flange_thickness=?,bolt_hole_dia=?,"
                     "bolt_ref_rating=?,root_conn=?,branch_conn=? "
                     "WHERE id=?",
-                    (item.thickness, item.bend_radius, item.angle,
-                     item.c_len, item.m_len, item.ecc_drop, item.weight,
-                     int(item.bolt_holes or 0),
-                     float(item.flange_thickness or 0),
-                     float(item.bolt_hole_dia or 0),
+                    (thk, br, ang, cl, ml, ecc, wt, holes, fthk, hdia,
                      item.bolt_ref_rating or "",
                      (item.root_conn or "").strip().upper(),
                      (item.branch_conn or "").strip().upper(),
@@ -1289,13 +1310,8 @@ class ComponentsLibrary:
                     "rating,weight,bolt_holes,flange_thickness,"
                     "bolt_hole_dia,bolt_ref_rating,root_conn,branch_conn) "
                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (tid, item.bore, item.bore2, item.thickness,
-                     item.bend_radius, item.angle, item.c_len, item.m_len,
-                     item.ecc_drop,
-                     item.rating or "", item.weight,
-                     int(item.bolt_holes or 0),
-                     float(item.flange_thickness or 0),
-                     float(item.bolt_hole_dia or 0),
+                    (tid, bore, bore2, thk, br, ang, cl, ml, ecc,
+                     item.rating or "", wt, holes, fthk, hdia,
                      item.bolt_ref_rating or "",
                      (item.root_conn or "").strip().upper(),
                      (item.branch_conn or "").strip().upper()))

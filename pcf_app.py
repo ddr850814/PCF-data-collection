@@ -5252,8 +5252,8 @@ class PcfApp:
                 val = getattr(base, f, "")
                 if f in ("bore", "bore2") and isinstance(val, (int, float)) \
                         and val:
-                    size_vars[f] = tk.StringVar(value=bore_label(val,
-                                                                 lib.unit))
+                    # 口径编辑框只显示纯数字（DN50/2" 仅列表/展示用）
+                    size_vars[f] = tk.StringVar(value=f"{val:g}")
                 else:
                     size_vars[f] = tk.StringVar(
                         value=(f"{val:g}" if isinstance(val, (int, float))
@@ -5286,7 +5286,7 @@ class PcfApp:
                                                  columnspan=2, sticky=W,
                                                  pady=(6, 0))
             # 尺寸字段区：按类别动态渲染（类别切换即刷新字段集）；
-            # 口径字段用管径表下拉（可编辑，值必须 ∈ 管径表）
+            # 口径字段=管径表只读下拉（纯数字，值必须 ∈ 管径表）
             fields_frame = ttkb.Labelframe(w, text=tr("尺寸（该类别专属，"
                                                        "口径取自管径表）"),
                                            padding=6)
@@ -5305,16 +5305,17 @@ class PcfApp:
                 if cat in ("FLANGE", "FLANGE-BLIND"):
                     fields += ("bolt_holes", "flange_thickness",
                                "bolt_hole_dia", "root_conn")
-                bore_values = [bore_label(b, lib.unit) for b in lib.bores()]
+                bore_values = [f"{b:g}" for b in lib.bores()]
                 for i, f in enumerate(fields):
                     ttkb.Label(fields_frame,
                                text=FIELD_LABELS.get(f, f)).grid(
                         row=i, column=0, sticky=W, pady=2, padx=(0, 8))
                     if f in ("bore", "bore2"):
-                        ent = ttkb.Combobox(fields_frame,
-                                            textvariable=size_vars[f],
-                                            width=14)
-                        ent.config(values=bore_values)
+                        ent = ttkb.Combobox(
+                            fields_frame, textvariable=size_vars[f],
+                            state="readonly", width=14,
+                            values=(bore_values if f == "bore"
+                                    else [""] + bore_values))
                     elif f == "root_conn":
                         ent = ttkb.Combobox(fields_frame,
                                             textvariable=size_vars[f],
@@ -5471,10 +5472,11 @@ class PcfApp:
                     else tr("口径值（英寸）："), parent=w)
                 if s:
                     try:
-                        lib.add_bore(bore_value(s))
-                    except ValueError:
+                        # 只收纯数字（不再解析 DN/引号前缀）
+                        lib.add_bore(float(s.strip()))
+                    except ValueError as exc:
                         messagebox.showwarning(tr("管径表"),
-                                               tr("必须是数字"), parent=w)
+                                               str(exc), parent=w)
                         return
                     refresh_bores()
 
