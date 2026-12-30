@@ -45,10 +45,6 @@ CATEGORIES = ("PIPE", "ELBOW", "FLANGE", "VALVE", "GASKET",
 REDUCING_CATEGORIES = ("REDUCER-CONCENTRIC", "REDUCER-ECCENTRIC",
                        "COUPLING")
 
-# 功能件类别：等级展开去重键=料号（位号/型式选料，不同料号同径并列保留；
-# 管件类同口径唯一化——规格决定料号，2026-12-30 定稿「A+B 都治」）
-SELECTION_BY_CODE_CATEGORIES = ("VALVE", "INSTRUMENT", "MISC-COMPONENT")
-
 # 每类专属尺寸字段（GUI 编辑表单按类别动态渲染）
 CATEGORY_FIELDS: dict[str, tuple[str, ...]] = {
     "PIPE": ("weight",),
@@ -2019,15 +2015,11 @@ class SpecsLibrary:
                     root_conn=src.root_conn,
                     branch_conn=src.branch_conn,
                     bolt_ref_rating=ref.bolt_ref)
-                if src.category in SELECTION_BY_CODE_CATEGORIES:
-                    # 功能件（阀门/仪表/杂项）：选料按料号（位号/型式）
-                    # 选——同料号同规格多套只留一条，不同料号同径并列保留
-                    key = (mi.item_code, mi.rating, mi.bore, mi.bore2)
-                else:
-                    # 管件类：规格决定料号——同类别同等级同口径唯一化
-                    # （item_code 升序最小；消除长/短半径型式并列与
-                    # 同料号跨套重复）
-                    key = (mi.category, mi.rating, mi.bore, mi.bore2)
+                # 去重键=(压力等级,类别,主径,支径)：一个压力等级内同口径
+                # 只留一条（item_code 升序最小胜出）——2026-12-30 定稿
+                # 「一个压力等级不允许有重复口径」（PCF 读不到压力等级，
+                # 元件库 rating 列人工维护，声明按压力等级分条即天然唯一）
+                key = (mi.rating, mi.category, mi.bore, mi.bore2)
                 old = out_by_key.get(key)
                 if old is None or mi.item_code < old.item_code:
                     out_by_key[key] = mi
