@@ -1472,10 +1472,12 @@ class ComponentsLibrary:
                         angle = 90.0
                 if cat == "REDUCER-ECCENTRIC" and len(eps) >= 2:
                     ecc = round(abs(eps[1].z - eps[0].z))
+                # 来源材料等级（PIPING-SPEC）：元件库不考虑材料等级
+                # （2026-12-30 定稿「材料等级是另外一个库」）——只入
+                # piping_spec 列存档备查，不参与套分组/去重/展开任何逻辑
                 spec = (c.get("PIPING-SPEC") or "").strip()
                 # 法兰根端面（2026-12-28 定稿「根部端面入元件库」）：从
-                # SKEY 尾码提取，存尺寸行 root_conn 列（等级名=PIPING-SPEC
-                # 原样，套名不拼后缀）
+                # SKEY 尾码提取，存尺寸行 root_conn 列（套名不拼后缀）
                 root = (flange_root_conn(c.get("SKEY") or "")
                         if cat in ("FLANGE", "FLANGE-BLIND") else "")
                 # 支口端面（TEE 支管口/三通仪表第三端；空=与主端同码）
@@ -1528,11 +1530,11 @@ class ComponentsLibrary:
 
     def import_document(self, doc, specs: "SpecsLibrary | None" = None,
                         log=None) -> int:
-        """导入并落库：尺寸入元件库（套名=PIPING-SPEC，实测口径自动补
-        管径表）；同时按 PIPING-SPEC 自动建等级并引用各套（实测 SKEY/
-        描述/端面写入引用行）。BOLT 记录顺手补进螺栓表（孔径→料号，
-        「添加螺栓」功能的数据源随导入自动积累）。返回条数；等级操作
-        结果经 log(str) 回报。"""
+        """导入并落库：尺寸入元件库（套名=料号，同料号跨文件归并同套，
+        实测口径自动补管径表）；等级库按料号自动建等级（等级名=压力等
+        级=料号）并写范围声明（实测端面/SKEY/描述）。BOLT 记录顺手补进
+        螺栓表（孔径→料号，「添加螺栓」功能的数据源随导入自动积累）。
+        返回条数；等级操作结果经 log(str) 回报。"""
         # 螺栓表同步收集：PCF 的 BOLT 记录自带螺栓直径与料号，同孔径
         # 重录即改料号（异文件冲突以后到为准）；脏数据跳过不中断导入。
         # 描述存主干（长度尾巴截掉——长度随对接几何现算）
@@ -1581,9 +1583,9 @@ class ComponentsLibrary:
                         log(tr("{code} DN{b:g} 尺寸被覆盖：{d}").format(
                             code=code, b=r.bore, d="、".join(diffs)))
                 self.add(r)
-        if specs is not None:            # 声明式引用聚合：同（等级, 类别, 压力等级, 端面, SKEY）合并
-            # 为一条范围声明 [实测min, 实测max]——不绑定元件套，库里同
-            # 类别同等级料号自动进入等级
+        if specs is not None:            # 声明式引用聚合：同（套=料号, 类别, 压力等级, 端面, SKEY）
+            # 合并为一条范围声明 [实测min, 实测max]——不绑定元件套，库
+            # 里同类别同等级料号自动进入等级
             agg: dict[tuple, list] = {}
             for mi in items:
                 if not mi.set_name:
@@ -1591,12 +1593,13 @@ class ComponentsLibrary:
                 key = (mi.set_name, mi.category, mi.rating,
                        mi.connection, mi.skey)
                 agg.setdefault(key, []).append(mi)
-            for (spec, cat, rating, conn, sk), rows_ in agg.items():
-                if specs.add_spec(spec):
+            for (set_name, cat, rating, conn, sk), rows_ in agg.items():
+                if specs.add_spec(set_name):
                     if log:
-                        log(tr("已建等级 {s}").format(s=spec))
+                        log(tr("已建等级 {s}").format(s=set_name))
                 bores = [r.bore for r in rows_ if r.bore]
-                specs.add_ref(spec, cat, rating, min(bores) if bores else 0,
+                specs.add_ref(set_name, cat, rating,
+                              min(bores) if bores else 0,
                               max(bores) if bores else 0, conn, sk,
                               rows_[0].description)
         return len(items)
