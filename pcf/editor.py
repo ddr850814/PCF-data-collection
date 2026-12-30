@@ -1585,22 +1585,25 @@ class ComponentsLibrary:
                         log(tr("{code} DN{b:g} 尺寸被覆盖：{d}").format(
                             code=code, b=r.bore, d="、".join(diffs)))
                 self.add(r)
-        if specs is not None:            # 声明式引用聚合：同（套=料号, 类别, 压力等级, 端面, SKEY）
-            # 合并为一条范围声明 [实测min, 实测max]——不绑定元件套，库
-            # 里同类别同等级料号自动进入等级
+        if specs is not None:            # 声明式引用聚合：同（材料等级, 类别, 压力等级, 端面, SKEY）
+            # 合并为一条范围声明 [实测min, 实max]——不绑定元件套。三级
+            # 分层定稿：**等级名=材料等级（PIPING-SPEC，空回退料号）**、
+            # 声明行压力等级 rating=料号、套=料号——材料等级是库的分组
+            # 维度，料号只是行属性，两者不可混用。
             agg: dict[tuple, list] = {}
             for mi in items:
                 if not mi.set_name:
                     continue
-                key = (mi.set_name, mi.category, mi.rating,
+                grp = (mi.piping_spec or "").strip() or mi.set_name
+                key = (grp, mi.category, mi.rating,
                        mi.connection, mi.skey)
                 agg.setdefault(key, []).append(mi)
-            for (set_name, cat, rating, conn, sk), rows_ in agg.items():
-                if specs.add_spec(set_name):
+            for (grp, cat, rating, conn, sk), rows_ in agg.items():
+                if specs.add_spec(grp):
                     if log:
-                        log(tr("已建等级 {s}").format(s=set_name))
+                        log(tr("已建等级 {s}").format(s=grp))
                 bores = [r.bore for r in rows_ if r.bore]
-                specs.add_ref(set_name, cat, rating,
+                specs.add_ref(grp, cat, rating,
                               min(bores) if bores else 0,
                               max(bores) if bores else 0, conn, sk,
                               rows_[0].description)
