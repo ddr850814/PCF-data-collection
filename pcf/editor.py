@@ -102,9 +102,14 @@ def bore_label(bore: float, unit: str = "MM") -> str:
 
 
 def bore_value(text: str) -> float:
-    """解析 bore_label 产物或裸数值（DN50 / 2\" / 2 → 数值）。"""
-    t = (text or "").strip().replace('"', "").replace("”", "")
-    return float(t.replace("DN", "").replace("dn", "").strip())
+    """解析 bore_label 产物或裸数值（DN50 / 2\" / 2 → 数值）。负值拒绝
+    （复查修复：左全角引号一并剥除、负数抛 ValueError）。"""
+    t = (text or "").strip().replace('"', "").replace("”", "") \
+        .replace("“", "")
+    v = float(t.replace("DN", "").replace("dn", "").strip())
+    if not math.isfinite(v) or v < 0:
+        raise ValueError("口径必须是不小于 0 的数字")
+    return v
 
 
 def _num_bound(v) -> float:
@@ -330,42 +335,52 @@ def create_spec_lib(name: str) -> SpecsLibrary:
     return specs
 
 
-def _try_remove_db(file: str) -> None:
+def _try_remove_db(file: str) -> bool:
     """删库文件：库方法用 with 连接不显式 close，连接对象回收时机不定
-    （Windows 上未关连接锁文件）——删除前强制 GC 回收全部连接再试。"""
+    （Windows 上未关连接锁文件）——删除前强制 GC 回收全部连接再试。
+    返回是否已删除（文件本就不存在也算成功）；仍被占用返回 False。"""
     import gc
     path = os.path.join(data_dir(), file)
+    if not os.path.exists(path):
+        return True
     for _ in range(3):
         gc.collect()
         try:
             os.remove(path)
-            return
+            return True
         except PermissionError:
             pass
         except OSError:
-            return
+            return False
+    return False
+
+
+def _remove_lib_entry(kind: str, name: str) -> None:
+    """清单移除条目 + 删库文件（复查修复：先删文件，删不掉保留条目并
+    抛错——原实现先删清单再静默放弃删文件，残留 db 在重建同名「默认」
+    库时会整套复活旧数据）。"""
+    data, _ = _load_manifest()
+    hit = next((e for e in data[kind] if e["name"] == name), None)
+    if hit is None:
+        raise ValueError(
+            (f"元件库 {name} 不存在" if kind == "components"
+             else f"等级库 {name} 不存在"))
+    file = hit.get("file") or ""
+    if file and not _try_remove_db(file):
+        raise OSError(
+            f"库文件 {file} 仍被占用，删除失败——请关闭占用后重试（库条目保留）")
+    data[kind].remove(hit)
+    _save_manifest(data)
 
 
 def remove_component_lib(name: str) -> None:
     """从清单移除并删除元件库文件。等级库引用该库的引用行失效
     （展开时按名解析不到即跳过），不自动清理。"""
-    data, _ = _load_manifest()
-    hit = next((e for e in data["components"] if e["name"] == name), None)
-    if hit is None:
-        raise ValueError(f"元件库 {name} 不存在")
-    data["components"].remove(hit)
-    _save_manifest(data)
-    _try_remove_db(hit.get("file") or "")
+    _remove_lib_entry("components", name)
 
 
 def remove_spec_lib(name: str) -> None:
-    data, _ = _load_manifest()
-    hit = next((e for e in data["specs"] if e["name"] == name), None)
-    if hit is None:
-        raise ValueError(f"等级库 {name} 不存在")
-    data["specs"].remove(hit)
-    _save_manifest(data)
-    _try_remove_db(hit.get("file") or "")
+    _remove_lib_entry("specs", name)
 
 
 @dataclass
@@ -412,15 +427,18 @@ class MaterialItem:
                                  # BRANCH1/第三 EP 尾码提取，写出时优先）
     set_id: int = 0              # 元件库 sets.id（入库定位）
 
+    def display_text(self, unit: str = "MM") -> str:
+        """显示文本（复查修复：按库单位出 DN/英寸，原硬编码 DN 把英制
+        2\" 显成 DN2）。"""
+        code = self.item_code or "（无料号）"
+        bore = bore_label(self.bore, unit)
+        if self.bore2:
+            bore += f"×{bore_label(self.bore2, unit)}"
+        return f"[{self.category}] {bore}  {code}"
+
     @property
     def display(self) -> str:
-        # 套名不出现在显示里：套=等级名（导入定稿），分组概念由压力
-        # 等级承担
-        code = self.item_code or "（无料号）"
-        bore = f"DN{self.bore:g}"
-        if self.bore2:
-            bore += f"×DN{self.bore2:g}"
-        return f"[{self.category}] {bore}  {code}"
+        return self.display_text()
 
     def to_size_row(self) -> tuple:
         return (self.bore, self.bore2, self.thickness, self.bend_radius,
@@ -448,11 +466,14 @@ class SpecRef:
     bolt_ref: str = ""           # 参照法兰压力等级：端面 FL/WA 的引用按某
                                  # 压力等级法兰算螺栓孔数（空=按自身）
 
+    def range_text(self, unit: str = "MM") -> str:
+        lo = bore_label(self.bore_min, unit) if self.bore_min else "—"
+        hi = bore_label(self.bore_max, unit) if self.bore_max else "—"
+        return f"{lo}~{hi}"
+
     @property
     def range_label(self) -> str:
-        lo = f"DN{self.bore_min:g}" if self.bore_min else "—"
-        hi = f"DN{self.bore_max:g}" if self.bore_max else "—"
-        return f"{lo}~{hi}"
+        return self.range_text()
 
     def covers(self, bore: float) -> bool:
         if self.bore_min and bore < self.bore_min - 0.05:
@@ -475,11 +496,14 @@ class SpecBoltRef:
     bore_min: float = 0.0        # 0=不限下限
     bore_max: float = 0.0        # 0=不限上限
 
+    def range_text(self, unit: str = "MM") -> str:
+        lo = bore_label(self.bore_min, unit) if self.bore_min else "—"
+        hi = bore_label(self.bore_max, unit) if self.bore_max else "—"
+        return f"{lo}~{hi}"
+
     @property
     def range_label(self) -> str:
-        lo = f"DN{self.bore_min:g}" if self.bore_min else "—"
-        hi = f"DN{self.bore_max:g}" if self.bore_max else "—"
-        return f"{lo}~{hi}"
+        return self.range_text()
 
     def covers(self, bore: float) -> bool:
         if self.bore_min and bore < self.bore_min - 0.05:
@@ -604,6 +628,23 @@ class ChainItem:
                                 # 中心点宿主忽略）
     tap_conn: str = "PL"        # TAP 引出端面码（CO-ORDS 行尾；语料
                                 # 全 PL=平端焊，放置时可改 BW/SW 等）
+    branch_tilt: float = 0.0    # 支管倾角（度；2026-12-31 补真缺口①
+                                # 「斜支口」）：0=支管⊥主管（标准三通/
+                                # 支管台）；非 0=支管向朝链前进向倾斜
+                                # 该角度——S3D 立管焊接三通支口斜向引
+                                # 出形态（PL-12001 XV-12002A 实锤 45°
+                                # 级）；TEE/OLET/TEE-STUB 的支管向共用
+    bend_angle: float = 0.0     # 弯管弯曲角（度；2026-12-31 补真缺口⑥
+                                # 「非 90° 弯管」）：0=90°（直角弯，语料
+                                # 主流）；45° 等=语料 BEND ANGLE 288 条
+                                # 实测形态；仅 PIPE 弯管（bend_radius>0）
+                                # 生效，turn_angle/写出 ANGLE 用它
+    c_out: float = 0.0          # TEE 出腿长（mm；2026-12-31 补真缺口②
+                                # 「主管不对称」）：0=与 c_len 对称（标
+                                # 准三通 2c）；>0=链前进侧出腿长独立设
+                                # 定——立管焊接三通进/出腿 69/1314 实测
+                                # 形态；仅 ref_leg=1 生效（ref_leg=2/3
+                                # 的链向定义下不对称无独立意义）
     erection: bool = True       # 施工标记（2026-12-29 定稿对齐语料主流）：
                                 # True=现场安装件（ERECTION-ITEM）、
                                 # False=预制件（FABRICATION-ITEM）
@@ -654,7 +695,10 @@ class ChainCap:
 
     owner: int = -1
     on_branch: bool = False
-    kind: str = "nozzle"        # "nozzle" / "pipeline" / "support"
+    kind: str = "nozzle"        # "nozzle" / "pipeline" / "support" /
+                                # "closed"（端点纯声明封死，2026-12-31
+                                # 补真缺口⑤：建模封端不必放实体 CAP/盲
+                                # 板，装饰即写 END-POSITION-CLOSED）
     ref: str = ""
     # —— support 支撑点专属（2026-12-29 定稿「属性框管理」）：语料
     # SUPPORT 独立记录锚 CO-ORDS（坐标+口径），PIPE 无 tap 字段——
@@ -666,6 +710,10 @@ class ChainCap:
     sup_dir: str = "DOWN"       # SUPPORT-DIRECTION（六向，管架来向）
     weight: float = 0.0
     note: str = ""              # 支撑注释（语料 SUPPORT 内嵌 MESSAGE/TEXT）
+    weld: bool = False          # 接图边界焊（2026-12-31 补真缺口④：
+                                # kind="pipeline" 且 weld=True 时该接
+                                # 图点附写一条 WELD 记录——语料 BR3S 实
+                                # 测接续线端带焊；渲染画点不进表）
 
 
 @dataclass
@@ -746,6 +794,8 @@ def cap_point(placed: list[PlacedItem], cap: ChainCap,
               chain: ChainModel) -> tuple:
     """装饰的 CO-ORDS：起点（owner=-1）、owner 链件开放端（支端/主末端）、
     或支撑点=owner 件沿段偏移插值（kind="support"，offset mm 处）。"""
+    if cap.owner >= len(placed):
+        raise ChainError("装饰挂点超出已放置零件范围（进度存档可能已过期）")
     if cap.kind == "support" and cap.owner >= 0:
         pi = placed[cap.owner]
         if pi.centre is not None:
@@ -840,12 +890,20 @@ class ComponentsLibrary:
                 bore REAL PRIMARY KEY
                     CHECK(typeof(bore) IN ('integer','real'))
             )""")
-        if not conn.execute("SELECT 1 FROM bore_table LIMIT 1").fetchone():
-            seed = (DEFAULT_BORE_TABLE if self._unit == "MM"
-                    else DEFAULT_BORE_TABLE_INCH)
-            conn.executemany("INSERT OR IGNORE INTO bore_table(bore) "
-                             "VALUES(?)",
-                             [(float(b),) for b in seed])
+        # 管径表种子只做一次（复查修复：原按「表为空」判定，用户删光口径
+        # 重开会被重新播种污染自维护表）——meta 标记已初始化
+        seeded = conn.execute(
+            "SELECT 1 FROM meta WHERE key='bore_seeded'").fetchone()
+        if not seeded:
+            if not conn.execute(
+                    "SELECT 1 FROM bore_table LIMIT 1").fetchone():
+                seed = (DEFAULT_BORE_TABLE if self._unit == "MM"
+                        else DEFAULT_BORE_TABLE_INCH)
+                conn.executemany(
+                    "INSERT OR IGNORE INTO bore_table(bore) VALUES(?)",
+                    [(float(b),) for b in seed])
+            conn.execute("INSERT OR IGNORE INTO meta(key,value) "
+                         "VALUES('bore_seeded','1')")
             conn.commit()
         # 螺栓表：多张命名螺栓表（等级库按管径范围引用，每张表一个
         # 圆整值），行=螺栓孔径→螺栓料号（法兰 bolt_hole_dia 查此表得
@@ -1261,7 +1319,7 @@ class ComponentsLibrary:
                 bend_radius=float(r[7]), angle=float(r[8] or 0),
                 c_len=float(r[9]), m_len=float(r[10]),
                 ecc_drop=float(r[11]),
-                rating=r[12], weight=float(r[13]),
+                rating=(r[12] or "").strip().upper(), weight=float(r[13]),
                 bolt_holes=int(r[14] or 0),
                 flange_thickness=float(r[15] or 0),
                 bolt_hole_dia=float(r[16] or 0),
@@ -1303,6 +1361,11 @@ class ComponentsLibrary:
         if not (math.isfinite(bore) and math.isfinite(bore2)) \
                 or bore <= 0 or bore2 < 0:
             raise ValueError("口径必须是大于 0 的数字")
+        if any((not math.isfinite(v)) or v < 0
+               for v in (thk, br, ang, cl, ml, ecc, wt, fthk, hdia)) \
+                or holes < 0:
+            raise ValueError("尺寸字段必须是不小于 0 的有限数字")
+        rating = (item.rating or "").strip().upper()
         with self._connect() as conn:
             self._check_bore(conn, bore, bore2)
             row = conn.execute(
@@ -1319,9 +1382,8 @@ class ComponentsLibrary:
                 tid = cur.lastrowid
             existing = conn.execute(
                 "SELECT id FROM sizes WHERE set_id=? AND ABS(bore-?)<0.05 "
-                "AND ABS(bore2-?)<0.05 AND rating=?",
-                (tid, round(bore, 1), round(bore2, 1),
-                 item.rating or "")).fetchone()
+                "AND ABS(bore2-?)<0.05 AND UPPER(TRIM(rating))=?",
+                (tid, round(bore, 1), round(bore2, 1), rating)).fetchone()
             if existing:
                 conn.execute(
                     "UPDATE sizes SET thickness=?,bend_radius=?,angle=?,"
@@ -1342,7 +1404,7 @@ class ComponentsLibrary:
                     "bolt_hole_dia,bolt_ref_rating,root_conn,branch_conn) "
                     "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (tid, bore, bore2, thk, br, ang, cl, ml, ecc,
-                     item.rating or "", wt, holes, fthk, hdia,
+                     rating, wt, holes, fthk, hdia,
                      item.bolt_ref_rating or "",
                      (item.root_conn or "").strip().upper(),
                      (item.branch_conn or "").strip().upper()))
@@ -1358,13 +1420,14 @@ class ComponentsLibrary:
                         and old.set_name == new.set_name)
             same_key = (abs(old.bore - new.bore) < 0.05
                         and abs(old.bore2 - new.bore2) < 0.05
-                        and (old.rating or "") == (new.rating or ""))
+                        and (old.rating or "").strip().upper()
+                        == (new.rating or "").strip().upper())
             if not (same_set and same_key):
                 conn.execute(
                     "DELETE FROM sizes WHERE set_id=? AND ABS(bore-?)<0.05 "
-                    "AND ABS(bore2-?)<0.05 AND rating=?",
+                    "AND ABS(bore2-?)<0.05 AND UPPER(TRIM(rating))=?",
                     (old.set_id, round(old.bore, 1), round(old.bore2, 1),
-                     old.rating or ""))
+                     (old.rating or "").strip().upper()))
                 if not same_set:
                     conn.execute(
                         "DELETE FROM sets WHERE id=? AND NOT EXISTS "
@@ -1376,9 +1439,9 @@ class ComponentsLibrary:
         with self._connect() as conn:
             conn.execute(
                 "DELETE FROM sizes WHERE set_id=? AND ABS(bore-?)<0.05 "
-                "AND ABS(bore2-?)<0.05 AND rating=?",
+                "AND ABS(bore2-?)<0.05 AND UPPER(TRIM(rating))=?",
                 (item.set_id, round(item.bore, 1), round(item.bore2, 1),
-                 item.rating or ""))
+                 (item.rating or "").strip().upper()))
             # 删空尺寸行的套不再保留（套只是尺寸分组，空套无意义）
             conn.execute(
                 "DELETE FROM sets WHERE id=? AND NOT EXISTS "
@@ -1572,7 +1635,7 @@ class ComponentsLibrary:
         # 身份——同料号全部尺寸行归同一压力等级，等级展开去重键
         # (rating,类别,口径) 下同口径天然唯一
         for m in out.values():
-            m.rating = m.item_code
+            m.rating = (m.item_code or "").strip().upper()
         return list(out.values())
 
     def import_document(self, doc, specs: "SpecsLibrary | None" = None,
@@ -1633,12 +1696,15 @@ class ComponentsLibrary:
                         log(tr("{code} DN{b:g} 尺寸被覆盖：{d}").format(
                             code=code, b=r.bore, d="、".join(diffs)))
                 self.add(r)
-        if specs is not None:            # 声明式引用聚合：同（材料等级, 类别, 压力等级, 端面, SKEY）
-            if specs.comp_lib != self.lib_name and log:
+        if specs is not None and specs.comp_lib != self.lib_name:
+            if log:
                 log(tr("等级库 {s} 已绑定元件库「{b}」，本次导入的「{c}」"
                        "零件不会进入该等级库").format(
                            s=specs.lib_name, b=specs.comp_lib,
                            c=self.lib_name))
+            specs = None      # 复查修复：绑定不一致时不写引用行（否则把
+                              # 异库实测口径并进绑定库范围=范围污染）
+        if specs is not None:            # 声明式引用聚合：同（材料等级, 类别, 压力等级, 端面, SKEY）
             # 合并为一条范围声明 [实测min, 实max]——不绑定元件套。三级
             # 分层定稿：**等级名=材料等级（PIPING-SPEC，空回退料号）**、
             # 声明行压力等级 rating=料号、套=料号——材料等级是库的分组
@@ -1744,16 +1810,42 @@ class SpecsLibrary:
 
     def _normalize_binding(self, name: str) -> None:
         """引用行/螺栓行 lib 列归一到绑定名 + 旧跨库重复行去重（绑定
-        唯一库后（等级，类别，压力等级）重复无意义，保留最早行）。"""
+        唯一库后（等级，类别，压力等级）重复无意义，保留最早行）。
+
+        复查修复：旧模型行（只绑套、类别/等级空）先去重会按空值同组
+        互相 DELETE（一个等级绑多套时只活 1 行）——这里先按 set_id
+        回填类别/等级再按（等级，类别，压力等级）去重；仍回填不到的
+        旧行按 set_id 分组保留（不互相吞）。"""
+        lib = self._comp_lib(name)
+        if lib is not None and not lib.sets:
+            try:
+                lib.load()
+            except (sqlite3.Error, OSError, ValueError):
+                lib = None
         with self._connect() as conn:
             conn.execute("UPDATE spec_refs SET lib=? WHERE lib<>?",
                          (name, name))
             conn.execute("UPDATE spec_bolts SET lib=? WHERE lib<>?",
                          (name, name))
+            if lib is not None:
+                cat_of = {s.set_id: s.category for s in lib.sets}
+                rt_of: dict[int, str] = {}
+                for m in lib.items:
+                    if m.rating and m.set_id not in rt_of:
+                        rt_of[m.set_id] = m.rating
+                for r in conn.execute(
+                        "SELECT id,set_id FROM spec_refs "
+                        "WHERE category='' AND set_id<>0").fetchall():
+                    cat = cat_of.get(r[1], "")
+                    if cat:
+                        conn.execute(
+                            "UPDATE spec_refs SET category=?, rating=? "
+                            "WHERE id=?", (cat, rt_of.get(r[1], ""), r[0]))
             conn.execute(
                 "DELETE FROM spec_refs WHERE id NOT IN ("
                 "SELECT MIN(id) FROM spec_refs "
-                "GROUP BY spec_id, category, rating)")
+                "GROUP BY spec_id, category, rating, "
+                "CASE WHEN category='' THEN set_id ELSE 0 END)")
 
     def _connect(self) -> sqlite3.Connection:
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
@@ -1940,6 +2032,9 @@ class SpecsLibrary:
             raise ValueError("引用行必须声明元件类别")
         bore_min = _num_bound(bore_min)
         bore_max = _num_bound(bore_max)
+        if bore_min > 0 and bore_max > 0 and bore_min > bore_max:
+            raise ValueError("口径范围下限不能大于上限")
+        rating = (rating or "").strip().upper()
         bound = self.comp_lib
         with self._connect() as conn:
             sid = conn.execute("SELECT id FROM specs WHERE name=?",
@@ -1949,8 +2044,9 @@ class SpecsLibrary:
             dup = conn.execute(
                 "SELECT id,connection,skey,description,bore_min,bore_max,"
                 "bolt_ref FROM spec_refs "
-                "WHERE spec_id=? AND category=? AND rating=?",
-                (sid[0], category, (rating or "").strip())).fetchone()
+                "WHERE spec_id=? AND category=? "
+                "AND UPPER(TRIM(rating))=?",
+                (sid[0], category, rating)).fetchone()
             if dup:
                 # 重导入自愈：引用行已在时仅补空字段——手工维护过的值
                 # 不被导入覆盖，旧行缺描述/SKEY 重导入即自动补齐；
@@ -1986,7 +2082,7 @@ class SpecsLibrary:
                 "INSERT INTO spec_refs(spec_id,category,rating,bore_min,"
                 "bore_max,connection,skey,description,lib,bolt_ref) "
                 "VALUES(?,?,?,?,?,?,?,?,?,?)",
-                (sid[0], category, (rating or "").strip(), bore_min,
+                (sid[0], category, rating, bore_min,
                  bore_max, connection, skey.strip(), description.strip(),
                  bound, (bolt_ref or "").strip()))
         return True
@@ -1997,12 +2093,27 @@ class SpecsLibrary:
                    bolt_ref: str = "") -> None:
         bore_min = _num_bound(bore_min)
         bore_max = _num_bound(bore_max)
+        if bore_min > 0 and bore_max > 0 and bore_min > bore_max:
+            raise ValueError("口径范围下限不能大于上限")
+        cat_n = (category or "").strip()
+        rt_n = (rating or "").strip().upper()
         with self._connect() as conn:
+            row = conn.execute(
+                "SELECT spec_id FROM spec_refs WHERE id=?",
+                (ref_id,)).fetchone()
+            if row is None:
+                return
+            dup = conn.execute(
+                "SELECT id FROM spec_refs WHERE spec_id=? AND category=? "
+                "AND UPPER(TRIM(rating))=? AND id<>?",
+                (row[0], cat_n, rt_n, ref_id)).fetchone()
+            if dup:
+                raise ValueError("该类别该等级在本等级已有声明")
             conn.execute(
                 "UPDATE spec_refs SET category=?,rating=?,bore_min=?,"
                 "bore_max=?,connection=?,skey=?,description=?,bolt_ref=? "
                 "WHERE id=?",
-                ((category or "").strip(), (rating or "").strip(),
+                (cat_n, rt_n,
                  bore_min, bore_max, connection, skey.strip(),
                  description.strip(), (bolt_ref or "").strip(), ref_id))
 
@@ -2086,8 +2197,11 @@ class SpecsLibrary:
             for src in lib.items:
                 if src.category != ref.category:
                     continue
-                if (src.rating or "") != (ref.rating or ""):
+                if (src.rating or "").strip().upper() != \
+                        (ref.rating or "").strip().upper():
                     continue
+                # 口径范围按大端（bore）判定：变径小端/支径不受声明
+                # 范围约束（既有定稿口径，复查确认保留）
                 if not ref.covers(src.bore):
                     continue
                 mi = MaterialItem(
@@ -2133,7 +2247,8 @@ class SpecsLibrary:
             for src in lib.items:
                 if src.category != ref.category:
                     continue
-                if (src.rating or "") != (ref.rating or ""):
+                if (src.rating or "").strip().upper() != \
+                        (ref.rating or "").strip().upper():
                     continue
                 if ref.covers(src.bore):
                     out.add(round(src.bore, 1))
@@ -2161,6 +2276,19 @@ def basis_for(v: tuple[float, float, float]) -> tuple[float, float, float]:
         return (1.0, 0.0, 0.0)
     d = v[2]
     return _norm((-d * v[0], -d * v[1], 1.0 - d * v[2]))
+
+
+def _branch_vec(d: tuple, branch_angle: float,
+                tilt: float = 0.0) -> tuple[float, float, float]:
+    """支管向（2026-12-31 支口几何统一入口）：branch_angle=⊥主管平面
+    内的方位角（绕 d 右手，0°=basis_for）；tilt=支管倾角（0=⊥主管
+    标准；非 0=朝链前进向 d 倾斜——S3D 立管焊接三通斜支口形态）。"""
+    v = rotate_about(d, basis_for(d), branch_angle)
+    if tilt:
+        t = math.radians(tilt)
+        v = _norm(tuple(math.cos(t) * v[k] + math.sin(t) * d[k]
+                        for k in range(3)))
+    return v
 
 
 def rotate_about(v: tuple[float, float, float],
@@ -2416,7 +2544,7 @@ def build_chain(chain: ChainModel,
             centre = (host.p1[0] + hv[0] * it.host_pos,
                       host.p1[1] + hv[1] * it.host_pos,
                       host.p1[2] + hv[2] * it.host_pos)
-            bvec = rotate_about(hv, basis_for(hv), it.branch_angle)
+            bvec = _branch_vec(hv, it.branch_angle, it.branch_tilt)
             bpt = (centre[0] + bvec[0] * tee_m(mi),
                    centre[1] + bvec[1] * tee_m(mi),
                    centre[2] + bvec[2] * tee_m(mi))
@@ -2490,7 +2618,11 @@ def build_chain(chain: ChainModel,
         # 端口对接校验：目标端件与新件的端面声明齐全时必须在白名单内
         #（起点无类型不查；挂件贴主管中部在上方已 continue 不经过这里）
         if port_mates and owner_kind is not None and owner_kind[0] >= 0:
-            tconn = chain.items[owner_kind[0]].material.connection
+            pm = chain.items[owner_kind[0]].material
+            # 支口接驳取支口端面（branch_conn 优先，空回退主端码——
+            # 复查修复：原统一用主管端面，FL 主管×SW 支口会误拒）
+            tconn = ((pm.branch_conn or "").strip().upper()
+                     or pm.connection) if owner_kind[1] else pm.connection
             if not port_mates_ok(tconn, mi.connection, port_mates):
                 raise ChainError(
                     f"第 {i + 1} 件（{mi.item_code or cat}）端面 "
@@ -2513,7 +2645,13 @@ def build_chain(chain: ChainModel,
             # cosθ·进向+sinθ·方位向，占距=切线长 R·tan(θ/2)——语料 45°
             # 弯头实测 CENTRE=切线交点、|EP-CENTRE|=R·tan(22.5°)。
             # turn_angle 存弯曲角（写出 ANGLE 行用）
-            theta = mi.angle if 0.0 < mi.angle < 180.0 else 90.0
+            # 复查修复：越界角度（含 180° 切线模型不可表示）显式拒绝，
+            # 原实现静默吞成 90° 直角弯
+            if not (0.0 <= mi.angle < 180.0):
+                raise ChainError(
+                    f"第 {i + 1} 件（{mi.item_code or cat}）弯头角度无效"
+                    f"（{mi.angle:g}°）：须在 0~180° 之间（不含 180°）")
+            theta = mi.angle if mi.angle > 0.0 else 90.0
             bear = rotate_about(d, basis_for(d), it.angle)
             if abs(theta - 90.0) > 0.5:
                 span = elbow_radius(mi) * math.tan(
@@ -2539,7 +2677,7 @@ def build_chain(chain: ChainModel,
                 # 腿3（支管口）贴放置点：支管沿进方向深入，主管轴=支管
                 # 转角方位（绕进方向轴旋转）；链沿腿2（out_vec=mvec）延
                 # 续，腿1 复用支端字段开放可接
-                mvec = rotate_about(d, basis_for(d), it.branch_angle)
+                mvec = _branch_vec(d, it.branch_angle, it.branch_tilt)
                 m = tee_m(mi)
                 centre = (base[0] + d[0] * m, base[1] + d[1] * m,
                           base[2] + d[2] * m)
@@ -2559,7 +2697,7 @@ def build_chain(chain: ChainModel,
                 # 腿2（直通末端）贴放置点：主管轴反转（链沿腿1 反向延
                 # 续），支管腿随镜像（转角基准随反向轴）
                 dm = (-d[0], -d[1], -d[2])
-                bvec = rotate_about(dm, basis_for(dm), it.branch_angle)
+                bvec = _branch_vec(dm, it.branch_angle, it.branch_tilt)
                 centre = (base[0] - d[0] * tee_c(mi),
                           base[1] - d[1] * tee_c(mi),
                           base[2] - d[2] * tee_c(mi))
@@ -2575,12 +2713,17 @@ def build_chain(chain: ChainModel,
                                          branch_point=_q(bpt)))
                 d = dm
             else:
-                bvec = rotate_about(d, basis_for(d), it.branch_angle)
-                centre = (base[0] + d[0] * tee_c(mi),
-                          base[1] + d[1] * tee_c(mi),
-                          base[2] + d[2] * tee_c(mi))
-                p2 = (base[0] + d[0] * span, base[1] + d[1] * span,
-                      base[2] + d[2] * span)
+                bvec = _branch_vec(d, it.branch_angle, it.branch_tilt)
+                # 主管不对称（2026-12-31 补真缺口②）：c_out>0 时出腿独立
+                # 设定（立管焊接三通进/出腿 69/1314 实测形态），0=对称 2c
+                c_in = tee_c(mi)
+                c_out = it.c_out if it.c_out > 0 else c_in
+                centre = (base[0] + d[0] * c_in,
+                          base[1] + d[1] * c_in,
+                          base[2] + d[2] * c_in)
+                p2 = (centre[0] + d[0] * c_out,
+                      centre[1] + d[1] * c_out,
+                      centre[2] + d[2] * c_out)
                 bpt = (centre[0] + bvec[0] * tee_m(mi),
                        centre[1] + bvec[1] * tee_m(mi),
                        centre[2] + bvec[2] * tee_m(mi))
@@ -2591,7 +2734,7 @@ def build_chain(chain: ChainModel,
         elif cat in ("OLET", "TEE-STUB"):
             # 挂件几何：中心=贴点，支口=绕轴旋转 tee_m（TEE-STUB 语料
             # 形态同 OLET：CENTRE-POINT 宿主径 + BRANCH1-POINT 支径）
-            bvec = rotate_about(d, basis_for(d), it.branch_angle)
+            bvec = _branch_vec(d, it.branch_angle, it.branch_tilt)
             bpt = (base[0] + bvec[0] * tee_m(mi),
                    base[1] + bvec[1] * tee_m(mi),
                    base[2] + bvec[2] * tee_m(mi))
@@ -2618,7 +2761,7 @@ def build_chain(chain: ChainModel,
             # 腿2/腿3 三选参考端，支距用 tee_m——m_len 空=支径 NPS 兜
             # 底），写出 BRANCH1-POINT（三通仪表写第三 EP），支管端开放
             if it.ref_leg == 3:
-                mvec = rotate_about(d, basis_for(d), it.branch_angle)
+                mvec = _branch_vec(d, it.branch_angle, it.branch_tilt)
                 m = tee_m(mi)
                 centre = (base[0] + d[0] * m, base[1] + d[1] * m,
                           base[2] + d[2] * m)
@@ -2636,7 +2779,7 @@ def build_chain(chain: ChainModel,
                 d = mvec
             elif it.ref_leg == 2:
                 dm = (-d[0], -d[1], -d[2])
-                bvec = rotate_about(dm, basis_for(dm), it.branch_angle)
+                bvec = _branch_vec(dm, it.branch_angle, it.branch_tilt)
                 centre = (base[0] - d[0] * span / 2,
                           base[1] - d[1] * span / 2,
                           base[2] - d[2] * span / 2)
@@ -2652,7 +2795,7 @@ def build_chain(chain: ChainModel,
                                          branch_point=_q(bpt)))
                 d = dm
             else:
-                bvec = rotate_about(d, basis_for(d), it.branch_angle)
+                bvec = _branch_vec(d, it.branch_angle, it.branch_tilt)
                 centre = (base[0] + d[0] * span / 2,
                           base[1] + d[1] * span / 2,
                           base[2] + d[2] * span / 2)
@@ -2681,17 +2824,39 @@ def build_chain(chain: ChainModel,
             placed.append(PlacedItem(it, _q(base), _q(p2),
                                      in_vec=tuple(d), out_vec=tuple(d)))
         elif cat == "PIPE" and it.bend_radius > 0:
-            # 弯管（BEND）：材料是直管，放置形态同弯头（R 现场定）
-            out = rotate_about(d, basis_for(d), it.angle)
-            centre = (base[0] + d[0] * it.bend_radius,
-                      base[1] + d[1] * it.bend_radius,
-                      base[2] + d[2] * it.bend_radius)
-            p2 = (centre[0] + out[0] * it.bend_radius,
-                  centre[1] + out[1] * it.bend_radius,
-                  centre[2] + out[2] * it.bend_radius)
+            # 弯管（BEND）：材料是直管，放置形态同弯头（R 现场定）。
+            # 弯曲角=bend_angle（0/空=90°；2026-12-31 补缺口⑥「非 90°
+            # 弯管」——语料 45° 弯管 288 条+任意角 68 条实测），腿长=
+            # R·tan(θ/2) 同弯头切线；it.angle 是方位角（出腿绕轴）。
+            # turn_angle 存弯曲角（writer 写 ANGLE=度×100 语料方言，
+            # 旧代码存方位角仅 90° 巧合对——45° 弯管写出即错）
+            # 复查修复：越界（含 180°，切线模型不可表示）显式拒绝，
+            # 原实现静默吞成 90° 直角弯
+            if not (0.0 <= it.bend_angle < 180.0):
+                raise ChainError(
+                    f"第 {i + 1} 件（{mi.item_code or cat}）弯管弯曲角无效"
+                    f"（{it.bend_angle:g}°）：须在 0~180° 之间（不含 180°）")
+            theta = it.bend_angle if it.bend_angle > 0.0 else 90.0
+            bear = rotate_about(d, basis_for(d), it.angle)
+            if abs(theta - 90.0) > 0.5:
+                leg = it.bend_radius * math.tan(
+                    math.radians(theta) / 2.0)
+                out = _norm(tuple(
+                    math.cos(math.radians(theta)) * d[k]
+                    + math.sin(math.radians(theta)) * bear[k]
+                    for k in range(3)))
+            else:
+                leg = it.bend_radius
+                out = bear
+            centre = (base[0] + d[0] * leg,
+                      base[1] + d[1] * leg,
+                      base[2] + d[2] * leg)
+            p2 = (centre[0] + out[0] * leg,
+                  centre[1] + out[1] * leg,
+                  centre[2] + out[2] * leg)
             placed.append(PlacedItem(it, _q(base), _q(p2), centre=_q(centre),
                                      in_vec=tuple(d), out_vec=out,
-                                     turn_angle=it.angle))
+                                     turn_angle=theta))
             d = out
         else:
             p2 = (base[0] + d[0] * span, base[1] + d[1] * span,

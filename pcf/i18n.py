@@ -456,6 +456,17 @@ _EN = {
     "手柄绕阀杆自转角，空=默认顺管（程序按角度算 DIRECTION 写法）":
         "Handle rotation about the stem; empty = default along pipe "
         "(DIRECTION text derived from the angle)",
+    "■ 封死端（纯声明）": "■ Close end (declaration only)",
+    "封死端": "Closed end",
+    "接图点带边界焊？": "Add boundary weld at the continuation point?",
+    "支管倾角(°)": "Branch tilt (°)",
+    "出腿长(mm)": "Outlet leg (mm)",
+    "倾角 0=垂直支管；出腿 0=对称（立管焊接三通用）":
+        "Tilt 0 = perpendicular branch; leg 0 = symmetric "
+        "(for welded riser tees)",
+    "弯曲角(°)": "Bend angle (°)",
+    "空=90° 直角弯（BEND 的 ANGLE 行）":
+        "Empty = 90° right bend (BEND ANGLE line)",
     "导入": "Import",
     "等级库 {s} 已绑定元件库「{b}」，本次导入的「{c}」零件不会进入该等级库":
         "Spec library {s} is bound to component library \"{b}\"; parts "
@@ -816,6 +827,16 @@ _EN = {
     "生成 PCF 失败": "Generate PCF Failed",
     "已生成：\n{p}\n\n立即在主窗口预览？":
         "Generated:\n{p}\n\nPreview in the main window now?",
+    "弯曲角必须在 0~180° 之间（不含 180°）":
+        "Bend angle must be between 0 and 180° (180° excluded)",
+    "弯管半径必须是数字": "Bend radius must be numeric",
+    "弯管半径必须是不小于 0 的数字":
+        "Bend radius must be a number ≥ 0",
+    "范围必须是不小于 0 的数字": "Range must be a number ≥ 0",
+    "口径范围下限不能大于上限":
+        "Bore range min cannot be greater than max",
+    "口径范围下限": "Bore range min",
+    "口径范围上限": "Bore range max",
 }
 
 

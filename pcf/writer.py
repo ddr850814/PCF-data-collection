@@ -163,8 +163,10 @@ def _auto_welds(placed, chain=None) -> dict[int, list[tuple]]:
         # 焊缝端面判定分端取值：parent 出端 × child 入端（法兰按根端/
         # 密封端，见 _weld_conn——管件×法兰根部接头出焊，密封侧接头
         # （×垫片/法兰/对夹）天然无焊）
-        if not _joint_weldable(_weld_conn(placed[peer], False),
-                               _weld_conn(pi, True)):
+        if not _joint_weldable(
+                _branch_weld_conn(placed[peer]) if it.on_branch
+                else _weld_conn(placed[peer], False),
+                _weld_conn(pi, True)):
             continue
         pmi = placed[peer].item.material
         if it.on_branch:
@@ -188,7 +190,8 @@ def _auto_welds(placed, chain=None) -> dict[int, list[tuple]]:
             bore = _end_bore(pj, at_p1=False)
         if pt is None:
             continue
-        if _weld_conn(pj, False) in _WELDABLE_END_CONNS:
+        if ((_branch_weld_conn(pj) if on_br
+             else _weld_conn(pj, False)) in _WELDABLE_END_CONNS):
             out.setdefault(owner, []).append((pt, bore))
     return out
 
@@ -257,6 +260,16 @@ def _weld_conn(pi, at_p1: bool) -> str:
     if mi.category == "GASKET":
         return "FL"
     return ""
+
+
+def _branch_weld_conn(pi) -> str:
+    """支管口端面码（复查修复）：branch_conn 优先（语料三通主支异码
+    FL×SW），空回退主端判定链 _weld_conn。"""
+    mi = pi.item.material
+    c = (mi.branch_conn or "").strip().upper()
+    if c:
+        return c
+    return _weld_conn(pi, False)
 
 
 def _pair_bolt(fa, fb, gap: float, bolt_lookup: dict):
@@ -396,9 +409,11 @@ def build_document(chain: ChainModel, reference: str,
     auto_bolts = _auto_bolts(placed, bolt_lookup or {})
     welds_after = _auto_welds(placed, chain)
     sg = spec_group or {}
-    # 接图线 cap 所属组件写 CONTINUATION（语料裸标记：跨图续接点）
+    # 接图线 cap 所属组件写 CONTINUATION（语料裸标记：跨图续接点）。
+    # 复查修复：支口接图线（on_branch）是支链跨界——本身仍是本图件，
+    # 不能给三通/支管台本体盖 CONTINUATION（渲染端按整件画边界虚线）
     cont_owners = {cap.owner for cap in chain.caps
-                   if cap.kind == "pipeline"}
+                   if cap.kind == "pipeline" and not cap.on_branch}
     doc = PcfDocument(newline="\r\n")
     doc.header_lines = [
         "ISOGEN-FILES         ISOGEN.FLS",
@@ -424,6 +439,7 @@ def build_document(chain: ChainModel, reference: str,
 
     n = 0
     comp_no: dict[int, int] = {}     # placed 序号 → 组件序号（BOLT MASTER 用）
+    flow_arrows: list[tuple[tuple, str]] = []   # 流向箭头锚（循环后写）
     for idx, pi in enumerate(placed, 1):
         n += 1
         comp_no[idx - 1] = n
@@ -554,9 +570,10 @@ def build_document(chain: ChainModel, reference: str,
                     b1pt, mi.bore2 or mi.bore,
                     (mi.branch_conn or "").strip().upper()
                     or mi.connection)))
-            if cat == "REDUCER-ECCENTRIC":
+            if cat == "REDUCER-ECCENTRIC" and mi.ecc_drop:
                 # 平侧朝向是放置参数（ChainItem.flat_dir，2026-12-29 定稿
-                # 「放置方向与尺寸无关」），不是元件库数据
+                # 「放置方向与尺寸无关」），不是元件库数据；无落差（ecc_drop=0）
+                # 几何同心不写 FLAT-DIRECTION（复查修复）
                 flat = (pi.item.flat_dir or "DOWN").upper()
                 if flat in ("DOWN", "UP"):
                     comp.attributes.append(_attr("FLAT-DIRECTION", flat))
@@ -582,6 +599,12 @@ def build_document(chain: ChainModel, reference: str,
             comp.attributes.append(_attr("TAG", mi.item_code))
         if pi.item.flow:
             comp.attributes.append(_attr("FLOW", pi.item.flow))
+            # 流向箭头锚（2026-12-31 补真缺口③）：渲染端箭头只认独立
+            # FLOW-ARROW 组件记录（件上 FLOW 行只管 FLOW=2 符号镜像），
+            # 面向循环后统一写——锚=该件中点（语料 SC-00400 实测管中点）
+            _mid = pi.centre or tuple(
+                (pi.p1[k] + pi.p2[k]) / 2 for k in range(3))
+            flow_arrows.append((_mid, pi.item.flow))
         if pi.item.direction:
             comp.attributes.append(_attr("DIRECTION", pi.item.direction))
         comp.attributes.append(_attr("UCI", _new_uci()))
@@ -702,7 +725,15 @@ def build_document(chain: ChainModel, reference: str,
     # （END-CONNECTION 已表达该端）。放在实体组件流之后、螺栓之前
     cap_taken = {(cap.owner, cap.on_branch) for cap in chain.caps
                  if cap.kind in ("nozzle", "pipeline")}
-    if not any(o == -1 for o, _b in cap_taken):
+    closed_caps = {(cap.owner, cap.on_branch) for cap in chain.caps
+                   if cap.kind == "closed"}
+    if (-1, False) in closed_caps:
+        ep_c = Component(type="END-POSITION-CLOSED")
+        ep_c.attributes.append(AttrLine(
+            f"{_INDENT}CO-ORDS    {_fmt_coord(chain.start[0])}    "
+            f"{_fmt_coord(chain.start[1])}    {_fmt_coord(chain.start[2])}"))
+        pl.components.append(ep_c)
+    elif not any(o == -1 for o, _b in cap_taken):
         # 起点物理开放（无管口/接图线占用）→ OPEN@链起点。open_ends 的
         # 起点端是「可放置」语义（被首件接驳即占用），END-POSITION 按
         # 物理端声明，两者独立
@@ -719,7 +750,10 @@ def build_document(chain: ChainModel, reference: str,
         if e.kind == "end" and 0 <= e.owner < len(placed) \
                 and placed[e.owner].item.host >= 0:
             continue     # 挂件贴主管中心：不是管线端点
-        ep_c = Component(type="END-POSITION-OPEN")
+        ep_c = Component(
+            type="END-POSITION-CLOSED"
+            if (e.owner, e.kind == "branch") in closed_caps
+            else "END-POSITION-OPEN")
         ep_c.attributes.append(AttrLine(
             f"{_INDENT}CO-ORDS    {_fmt_coord(e.pos[0])}    "
             f"{_fmt_coord(e.pos[1])}    {_fmt_coord(e.pos[2])}"))
@@ -732,6 +766,18 @@ def build_document(chain: ChainModel, reference: str,
                 f"{_fmt_coord(p.p2[1])}    {_fmt_coord(p.p2[2])}"))
             pl.components.append(ep_c)
 
+    # 流向箭头（2026-12-31 补真缺口③）：FLOW 值独立 FLOW-ARROW 记录
+    # （渲染端只认独立组件：CO-ORDS 锚+FLOW 值+SKEY FLOW；语料 SC-00400
+    # 形态，锚=件中点）
+    for fa_pt, fa_flow in flow_arrows:
+        fc = Component(type="FLOW-ARROW")
+        fc.attributes.append(AttrLine(
+            f"{_INDENT}CO-ORDS    {_fmt_coord(fa_pt[0])}    "
+            f"{_fmt_coord(fa_pt[1])}    {_fmt_coord(fa_pt[2])}"))
+        fc.attributes.append(_attr("FLOW", fa_flow))
+        fc.attributes.append(_attr("SKEY", "FLOW"))
+        pl.components.append(fc)
+
     # 自动螺栓：紧跟全部实体/焊缝记录后写（占独立序号；MASTER=首法兰）
     for fi, pt, dia, length, qty, code, desc in auto_bolts:
         n += 1
@@ -742,6 +788,8 @@ def build_document(chain: ChainModel, reference: str,
     # _draw_equipment_connections / continuations 按声明画虚线与信息块
     for cap in chain.caps:
         pt = cap_point(placed, cap, chain)
+        if cap.kind == "closed":
+            continue        # 纯声明封死：只写 END-POSITION-CLOSED（上方段）
         if cap.kind == "support":
             # 支撑点（2026-12-29）：完整 SUPPORT 记录对齐语料 3010 条
             # 形态（PIPE 本身无 tap 字段，支撑=独立记录锚 CO-ORDS）。
@@ -780,6 +828,23 @@ def build_document(chain: ChainModel, reference: str,
             continue
         ctype = ("END-CONNECTION-EQUIPMENT" if cap.kind == "nozzle"
                  else "END-CONNECTION-PIPELINE")
+        # 接图边界焊（2026-12-31 补真缺口④）：cap.weld=True 附写一条
+        # WELD（语料 BR3S 实测接续线端带焊：双 EP 共点+SKEY WS；渲染画
+        # 点不编号不进表）；MASTER=接续端所属链件
+        if cap.kind == "pipeline" and cap.weld:
+            n += 1
+            master = comp_no.get(max(cap.owner, 0), n)
+            # 边界焊口径（复查修复）：支口取支径、起点取首件入端径
+            # （原为 0）、主端按端序取（变径小端）
+            if 0 <= cap.owner < len(placed):
+                pmi_w = placed[cap.owner].item.material
+                wbore = ((pmi_w.bore2 or pmi_w.bore) if cap.on_branch
+                         else _end_bore(placed[cap.owner], at_p1=False))
+            elif placed:
+                wbore = _end_bore(placed[0], at_p1=True)
+            else:
+                wbore = 0.0
+            pl.components.append(_weld_component(n, master, pt, wbore))
         cap_comp = Component(type=ctype)
         cap_comp.attributes.append(AttrLine(
             f"{_INDENT}CO-ORDS    {_fmt_coord(pt[0])}    "

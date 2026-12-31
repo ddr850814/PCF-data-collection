@@ -2089,9 +2089,8 @@ class PcfApp:
         if item is None or not item.tags:
             return
         if item.tags[0] in ("component", "pipe") and len(item.tags) > 4:
-            try:
-                idx = int(item.tags[4])
-            except ValueError:
+            idx = self._builder_placed_of_item(item)
+            if idx is None:
                 return
             self._builder_show_props(idx)
 
@@ -2166,6 +2165,70 @@ class PcfApp:
             pass
         return True
 
+    def _builder_placed_of_item(self, item):
+        """建模预览拾取 → 链 placed 序号（无匹配 None）。
+
+        渲染 tags[4] 是文档 real_components 序号（build_document 会在
+        可焊对接后插 WELD、件后插补板圈/流向箭头/螺栓/支撑，文档序号
+        ≠ 链序号）——这里按组件类型+点集世界坐标匹配回 placed，避免
+        「点属性看错件/阀柄循环改错阀」。"""
+        api = getattr(self, "_builder_api", None)
+        if not api or not item.tags or len(item.tags) <= 4:
+            return None
+        try:
+            cidx = int(item.tags[4])
+        except (ValueError, TypeError):
+            return None
+        placed = api["placed"]()
+        doc = api["doc"]()
+        if not placed or doc is None or not doc.pipelines:
+            return None
+        comps = doc.pipelines[0].real_components()
+        if not (0 <= cidx < len(comps)):
+            return None
+        comp = comps[cidx]
+        ctype = (comp.type or "").upper()
+        # 只用「接口点」比对（END-POINT/BRANCH1；OLET 类用 CENTRE+BRANCH1）
+        # ——不比对 CENTRE：三通式阀腿3 的 CENTRE 写出取 p1/p2 中点与
+        # placed.centre（C 距点）不同，纳入会假失配
+        if ctype in ("OLET", "TEE-STUB"):
+            cpts = [p.xyz for p in comp.centre_points] + \
+                   [p.xyz for p in comp.branch1_points]
+        else:
+            cpts = [p.xyz for p in comp.end_points] + \
+                   [p.xyz for p in comp.branch1_points]
+
+        def _near(a, b, tol=0.01):
+            return (len(a) == len(b) and all(
+                any(all(abs(p[k] - q[k]) <= tol for k in range(3))
+                    for q in b) for p in a))
+
+        for j, pj in enumerate(placed):
+            mi = pj.item.material
+            cat = mi.category
+            tname = ("BEND" if (cat == "PIPE" and pj.item.bend_radius > 0)
+                     else cat)
+            if cat == "VALVE" and pj.item.leg == "angle":
+                tname = "VALVE-ANGLE"
+            elif cat == "INSTRUMENT" and pj.item.leg == "angle":
+                tname = "INSTRUMENT-ANGLE"
+            elif cat == "INSTRUMENT" and pj.item.leg == "tee":
+                tname = "INSTRUMENT-3WAY"
+            if tname.upper() != ctype:
+                continue
+            if cat in ("OLET", "TEE-STUB"):
+                pts = ([pj.centre] if pj.centre is not None
+                       else [pj.p1, pj.p2])
+                if pj.branch_point is not None:
+                    pts = list(pts) + [pj.branch_point]
+            else:
+                pts = [pj.p1, pj.p2]
+                if pj.branch_point is not None:
+                    pts.append(pj.branch_point)
+            if _near(pts, cpts):
+                return j
+        return None
+
     def _builder_cycle_stem(self, idx, ex=0, ey=0):
         """建模预览点零件：阀门=绕管线轴循环切换阀柄四方位（未设时从
         基准位起步）；支管台=弹菜单（根部放 TAP/属性）；其他零件弹属
@@ -2218,13 +2281,16 @@ class PcfApp:
         placed = api["placed"]()
         if not placed or not (0 <= idx < len(placed)):
             return
+        from pcf.editor import bore_label as _bore_label
         from pcf.editor import vec_label as _vec_label
         pi = placed[idx]
         mi = pi.item.material
+        _u = getattr(api.get("comps", lambda: None)(), "unit", "MM")
         win = ttkb.Toplevel(self.root)
         win.title(tr("零件属性 · #{n}").format(n=idx + 1))
         win.transient(self.root)
-        win.resizable(False, False)
+        win.grab_set()      # 模态（复查修复）：属性框开着仍可点预览删件
+        win.resizable(False, False)   # → 链序号前移，「保存」会写错件
         f = ttkb.Frame(win)
         f.pack(fill=BOTH, expand=True, padx=14, pady=(12, 4))
 
@@ -2236,8 +2302,8 @@ class PcfApp:
         row(0, tr("类别"), mi.category)
         row(1, tr("料号"), mi.item_code or "—")
         row(2, tr("压力等级"), mi.rating or "—")
-        row(3, tr("口径"), (f"DN{mi.bore:g}" + (f"×DN{mi.bore2:g}"
-                           if mi.bore2 else "")))
+        row(3, tr("口径"), (_bore_label(mi.bore, _u) + (
+            f"×{_bore_label(mi.bore2, _u)}" if mi.bore2 else "")))
         row(4, tr("SKEY"), mi.skey or "—")
         row(5, tr("描述"), (mi.description or "—")[:60])
         row(6, tr("尺寸参数"), self._builder_param_text(mi, pi.item))
@@ -2421,6 +2487,42 @@ class PcfApp:
             ttkb.Label(prow, text=tr("重量")).pack(side=LEFT, padx=(12, 2))
             padw_var = tk.StringVar(value=f"{pi.item.pad_weight:g}")
             _numeric_entry(prow, padw_var, width=8).pack(side=LEFT)
+        # TEE 斜支口+不对称主管（2026-12-31 补真缺口①②）：支管倾角
+        # （0/空=⊥主管标准）、出腿长（0/空=与进腿对称）——立管焊接
+        # 三通（支口斜向+进/出腿 69/1314）照建专用
+        tilt_var = cout_var = benda_var = None
+        if mi.category == "TEE":
+            ttkb.Label(f, text=tr("支管倾角(°)")).grid(
+                row=fer + 8, column=0, sticky=W, pady=(6, 0))
+            tilt_var = tk.StringVar(
+                value=f"{pi.item.branch_tilt:g}"
+                if pi.item.branch_tilt else "")
+            _numeric_entry(f, tilt_var, width=12).grid(
+                row=fer + 8, column=1, sticky=W, padx=(0, 6), pady=(6, 0))
+            ttkb.Label(f, text=tr("出腿长(mm)")).grid(
+                row=fer + 9, column=0, sticky=W)
+            cout_var = tk.StringVar(
+                value=f"{pi.item.c_out:g}" if pi.item.c_out else "")
+            _numeric_entry(f, cout_var, width=12).grid(
+                row=fer + 9, column=1, sticky=W, padx=(0, 6))
+            ttkb.Label(f, text=tr("倾角 0=垂直支管；出腿 0=对称（立管焊接"
+                                 "三通用）"),
+                       bootstyle=SECONDARY).grid(
+                row=fer + 10, column=0, columnspan=2, sticky=W)
+        # 弯管弯曲角（2026-12-31 补真缺口⑥「非 90° 弯管」）：45° 等
+        # 斜弯；空=90° 直角弯（语料主流）；出腿方位走上方「新转角」
+        if mi.category in ("PIPE", "PIPE-FIXED") \
+                and pi.item.bend_radius > 0:
+            ttkb.Label(f, text=tr("弯曲角(°)")).grid(
+                row=fer + 8, column=0, sticky=W, pady=(6, 0))
+            benda_var = tk.StringVar(
+                value=f"{pi.item.bend_angle:g}"
+                if pi.item.bend_angle else "")
+            _numeric_entry(f, benda_var, width=12).grid(
+                row=fer + 8, column=1, sticky=W, padx=(0, 6), pady=(6, 0))
+            ttkb.Label(f, text=tr("空=90° 直角弯（BEND 的 ANGLE 行）"),
+                       bootstyle=SECONDARY).grid(
+                row=fer + 9, column=0, columnspan=2, sticky=W)
         f.columnconfigure(1, weight=1)
 
         def on_flags():
@@ -2439,7 +2541,15 @@ class PcfApp:
                                             if padw_var is not None
                                             else None),
                                 specs={k: v.get()
-                                       for k, v in spec_ov_vars.items()}):
+                                       for k, v in spec_ov_vars.items()},
+                                branch_tilt=(tilt_var.get()
+                                             if tilt_var is not None
+                                             else None),
+                                c_out=(cout_var.get()
+                                       if cout_var is not None else None),
+                                bend_angle=(benda_var.get()
+                                            if benda_var is not None
+                                            else None)):
                 win.destroy()
 
         def on_replace():
@@ -2634,9 +2744,8 @@ class PcfApp:
                 == "builder_preview.pcf" \
                 and item.tags and item.tags[0] in ("component", "pipe") \
                 and len(item.tags) > 4:
-            try:
-                idx = int(item.tags[4])
-            except ValueError:
+            idx = self._builder_placed_of_item(item)
+            if idx is None:
                 return
             self._builder_cycle_stem(idx, e.x, e.y)
             return
@@ -2650,6 +2759,10 @@ class PcfApp:
         切到该端口，含支端接驳）/挂管口/挂接图线/删除装饰/测距。"""
         api = getattr(self, "_builder_api", None)
         if api is None:
+            return
+        dlg = api["dlg"]
+        if not dlg.winfo_exists():
+            self._builder_api = None
             return
         # 测距态拦截：端点点击先给测距用（第一端进态/第二端出结果/同端
         # 取消），消费掉就不弹动作菜单
@@ -2666,9 +2779,13 @@ class PcfApp:
                          command=lambda: api["cap_menu"](label, "nozzle"))
         menu.add_command(label=tr("⇥ 挂接图线…"),
                          command=lambda: api["cap_menu"](label, "pipeline"))
+        menu.add_command(label=tr("■ 封死端（纯声明）"),
+                         command=lambda: api["cap_menu"](label, "closed"))
         cap = api["cap_on_label"](label)
         if cap is not None:
-            kind = (tr("管口") if cap.kind == "nozzle" else tr("接图线"))
+            kind = (tr("管口") if cap.kind == "nozzle" else
+                    (tr("接图线") if cap.kind == "pipeline" else
+                     tr("封死端")))
             menu.add_command(
                 label=tr("✕ 删除装饰（{k}）").format(k=kind),
                 command=lambda: api["cap_remove"](label))
@@ -4999,7 +5116,7 @@ class PcfApp:
                     parent=dlg):
                 try:
                     remove_component_lib(name)
-                except ValueError as exc:
+                except (ValueError, OSError) as exc:
                     messagebox.showwarning(tr("删除库"), str(exc),
                                            parent=dlg)
                     return
@@ -5889,7 +6006,7 @@ class PcfApp:
                         n=name), parent=w):
                 try:
                     remove_spec_lib(name)
-                except ValueError as exc:
+                except (ValueError, OSError) as exc:
                     messagebox.showwarning(tr("删除等级库"), str(exc),
                                            parent=w)
                     return
@@ -5982,13 +6099,6 @@ class PcfApp:
         bolt_tree.pack(fill=X, padx=10, pady=4)
         bolt_refs_cache: list = []
 
-        def refresh_bolt_refs():
-            bolt_tree.delete(*bolt_tree.get_children())
-            bolt_refs_cache[:] = specs.bolt_refs(spec_var.get())
-            for i, br in enumerate(bolt_refs_cache):
-                bolt_tree.insert("", END, iid=str(i), values=(
-                    br.table_name, br.range_label))
-
         def bound_lib():
             """绑定元件库实例（libs 映射优先，回退构造传入 comps）；
             绑定库被删返回 None（引用/螺栓导航不可用，需改绑）。"""
@@ -5996,6 +6106,21 @@ class PcfApp:
             if tgt is None and comps.lib_name == specs.comp_lib:
                 tgt = comps
             return tgt
+
+        def bound_unit():
+            """绑定库管径单位（显示 DN/英寸，复查修复）。"""
+            tgt = bound_lib()
+            return getattr(tgt, "unit", "MM") if tgt is not None else "MM"
+
+        def unit_suffix():
+            return "DN" if bound_unit() == "MM" else '"'
+
+        def refresh_bolt_refs():
+            bolt_tree.delete(*bolt_tree.get_children())
+            bolt_refs_cache[:] = specs.bolt_refs(spec_var.get())
+            for i, br in enumerate(bolt_refs_cache):
+                bolt_tree.insert("", END, iid=str(i), values=(
+                    br.table_name, br.range_text(bound_unit())))
 
         def bolt_ref_dialog(ref=None):
             """添加螺栓表引用（编辑只改范围）：选螺栓表→口径范围；
@@ -6037,10 +6162,10 @@ class PcfApp:
                     btable_var.set(names[0] if names else "")
 
             brow(0, tr("螺栓表"), btable_combo)
-            brow(1, tr("口径范围下限 DN"), _numeric_entry(
-                bf, bmin_var, width=10))
-            brow(2, tr("口径范围上限 DN"), _numeric_entry(
-                bf, bmax_var, width=10))
+            brow(1, tr("口径范围下限") + f" {unit_suffix()}",
+                 _numeric_entry(bf, bmin_var, width=10))
+            brow(2, tr("口径范围上限") + f" {unit_suffix()}",
+                 _numeric_entry(bf, bmax_var, width=10))
             bf.columnconfigure(1, weight=1)
             if ref:
                 pass                        # 编辑回显，表不刷新覆盖
@@ -6056,6 +6181,16 @@ class PcfApp:
                 except ValueError:
                     messagebox.showwarning(tr("等级管理"),
                                            tr("范围必须是数字"), parent=ww)
+                    return
+                if lo < 0 or hi < 0:
+                    messagebox.showwarning(tr("等级管理"),
+                                           tr("范围必须是不小于 0 的数字"),
+                                           parent=ww)
+                    return
+                if lo > 0 and hi > 0 and lo > hi:
+                    messagebox.showwarning(tr("等级管理"),
+                                           tr("口径范围下限不能大于上限"),
+                                           parent=ww)
                     return
                 if ref:
                     specs.update_bolt_ref(ref.ref_id, lo, hi)
@@ -6117,8 +6252,8 @@ class PcfApp:
                 ref_tree.insert("", END, iid=str(i), values=(
                     ref.category,
                     ref.rating or tr("（未分配）"),
-                    ref.range_label, ref.connection, ref.bolt_ref,
-                    ref.skey, ref.description))
+                    ref.range_text(bound_unit()), ref.connection,
+                    ref.bolt_ref, ref.skey, ref.description))
 
         def save_desc(*_a):
             name = spec_var.get()
@@ -6231,10 +6366,10 @@ class PcfApp:
                 values=list(CATEGORIES)))
             row(1, tr("压力等级"), ttkb.Combobox(
                 f, textvariable=rating_var, state="readonly", width=16))
-            row(2, tr("口径范围下限 DN"), _numeric_entry(f, min_var,
-                                                       width=10))
-            row(3, tr("口径范围上限 DN"), _numeric_entry(f, max_var,
-                                                       width=10))
+            row(2, tr("口径范围下限") + f" {unit_suffix()}",
+                _numeric_entry(f, min_var, width=10))
+            row(3, tr("口径范围上限") + f" {unit_suffix()}",
+                _numeric_entry(f, max_var, width=10))
             row(4, tr("端口类型（BW/FL/SW…）"), ttkb.Entry(
                 f, textvariable=conn_var, width=10))
             row(5, tr("SKEY（空=类别缺省）"), ttkb.Entry(
@@ -6276,12 +6411,28 @@ class PcfApp:
                     messagebox.showwarning(tr("等级管理"),
                                            tr("范围必须是数字"), parent=ww)
                     return
+                if lo < 0 or hi < 0:
+                    messagebox.showwarning(tr("等级管理"),
+                                           tr("范围必须是不小于 0 的数字"),
+                                           parent=ww)
+                    return
+                if lo > 0 and hi > 0 and lo > hi:
+                    messagebox.showwarning(tr("等级管理"),
+                                           tr("口径范围下限不能大于上限"),
+                                           parent=ww)
+                    return
                 if ref:
-                    specs.update_ref(ref.ref_id, cat, rt, lo, hi,
-                                     conn_var.get().strip().upper(),
-                                     skey_var.get().strip(),
-                                     desc_var2.get().strip(),
-                                     bolt_ref_var.get().strip().upper())
+                    try:
+                        specs.update_ref(ref.ref_id, cat, rt, lo, hi,
+                                         conn_var.get().strip().upper(),
+                                         skey_var.get().strip(),
+                                         desc_var2.get().strip(),
+                                         bolt_ref_var.get()
+                                         .strip().upper())
+                    except ValueError as exc:
+                        messagebox.showwarning(tr("等级管理"), str(exc),
+                                               parent=ww)
+                        return
                 elif not specs.add_ref(spec_var.get(), cat, rt, lo, hi,
                                        conn_var.get().strip().upper(),
                                        skey_var.get().strip(),
@@ -6336,7 +6487,8 @@ class PcfApp:
         try:
             with open(_autosave_path(), "r", encoding="utf-8") as fh:
                 d = json.load(fh)
-            if isinstance(d, dict) and d.get("items"):
+            if isinstance(d, dict) and isinstance(d.get("items"), list) \
+                    and d["items"]:
                 saved = d
         except (OSError, ValueError):
             saved = None
@@ -6723,12 +6875,19 @@ class PcfApp:
             # 等级展开去重（料号/口径/端面/SKEY 同才并）；自由输入的新
             # 等级名等级库还没有：仍按元件库选料过渡（仅写 PIPING-SPEC）
             if s == tr(ALL_SPEC):
+                # 复查修复：等级库一个等级都没有时按元件库选料过渡
+                # （与自由等级名同口径）——原实现恒空，下拉/列表死端
+                if not names:
+                    return list(comps.items)
                 seen: set = set()
                 out = []
                 for name in names:
                     for m in specs.members_for_spec(name):
+                        # 去重键（复查修复补 rating/root_conn）：同料号同
+                        # 口径异根端法兰（BW/SW）不被塌缩成一条
                         key = (m.category, m.item_code, round(m.bore, 1),
-                               round(m.bore2, 1), m.connection, m.skey)
+                               round(m.bore2, 1), m.connection, m.skey,
+                               m.rating, (m.root_conn or "").upper())
                         if key not in seen:
                             seen.add(key)
                             out.append(m)
@@ -6868,6 +7027,7 @@ class PcfApp:
         placef.columnconfigure(1, weight=1)
         placef.columnconfigure(3, weight=1)
         ends_cache: list = []
+        ends_all_cache: list = []     # 全部端点标记（含封死端）
         cap_ends_cache: list = []
         measure_from: list = [None]   # 测距态：第一端标签（None=未在测距）
 
@@ -7093,14 +7253,14 @@ class PcfApp:
         def refresh_cap_ends(chain=None):
             """开放端口查找表（预览点选用）：管线起点 + 全部开放端口
             （装饰是端点声明，起点被链头件拓扑占用后仍可挂——管口/
-            接图线常在管线入口）。"""
+            接图线常在管线入口；封死端也在列以支持删除装饰）。"""
             items = []
             if st["items"] and chain is not None:
                 v0 = chain.start_vec or (1.0, 0.0, 0.0)
                 items.append(OpenEnd(pos=tuple(chain.start), vec=v0,
                                      owner=-1, kind="start",
                                      label=tr("管线起点")))
-            items += [e for e in (ends_cache or [])]
+            items += [e for e in (ends_all_cache or [])]
             cap_ends_cache[:] = items
 
         def refresh_ends():
@@ -7109,10 +7269,18 @@ class PcfApp:
             chain_ok = None
             try:
                 chain_ok = make_chain()
-                ends_cache[:] = open_ends(chain_ok, st["placed"]) \
+                all_ends = open_ends(chain_ok, st["placed"]) \
                     if st["placed"] is not None else []
             except ChainError:
-                ends_cache[:] = []
+                all_ends = []
+            # 封死端（closed cap）不可续接（复查修复）：不进可放置的
+            # ends_cache，但保留在 ends_all_cache 里供预览点选删装饰
+            closed_keys = {(c.owner, c.on_branch) for c in st["caps"]
+                           if c.kind == "closed"}
+            ends_all_cache[:] = all_ends
+            ends_cache[:] = [
+                e for e in all_ends
+                if (e.owner, e.kind == "branch") not in closed_keys]
             if ends_cache:
                 if end_var.get() not in [e.label for e in ends_cache]:
                     end_var.set(ends_cache[-1].label)
@@ -7556,7 +7724,15 @@ class PcfApp:
                 try:
                     bend_r = float(bend_var.get() or 0)
                 except ValueError:
-                    bend_r = 0.0
+                    messagebox.showwarning(
+                        tr("管线建模"), tr("弯管半径必须是数字"),
+                        parent=dlg)
+                    return
+                if bend_r < 0:
+                    messagebox.showwarning(
+                        tr("管线建模"),
+                        tr("弯管半径必须是不小于 0 的数字"), parent=dlg)
+                    return
                 if bend_r > 0:
                     # 弯管形态：转角启用（弯头式几何），输出 BEND 组件
                     if angle_in == 0:
@@ -7703,26 +7879,60 @@ class PcfApp:
             return True
 
         def set_flags(i, erection, direction, flow, note,
-                      pad=None, pad_weight=None, specs=None):
+                      pad=None, pad_weight=None, specs=None,
+                      branch_tilt=None, c_out=None, bend_angle=None):
             """属性框改施工/柄转/流向/注释/补板圈/本件规格（2026-12-29
             全类别可改）：落 ERECTION/FABRICATION-ITEM、DIRECTION、FLOW
             属性、MESSAGE 注释、挂件补板圈标记与本件规格（空值=清除该
             件自己的值，与管线默认一致；保温 ON 随 INSULATION-SPEC 非
             空自动带出，无独立开关）。支撑点不经此落库（2026-12-30 定
-            稿：预览菜单小窗直加/级联直删，操作 st["caps"]）。"""
+            稿：预览菜单小窗直加/级联直删，操作 st["caps"]）。branch_
+            tilt/c_out（2026-12-31 补真缺口①②）=TEE 支管倾角/不对称
+            出腿长；bend_angle=弯管弯曲角（缺口⑥非 90° 弯管，空=90）。"""
             from dataclasses import replace as _dc_replace
             kw = {}
             if pad is not None:
                 try:
                     w = float(pad_weight or 0)
                 except ValueError:
-                    w = 0.0
+                    messagebox.showwarning(
+                        tr("管线建模"), tr("参数必须是数字"), parent=dlg)
+                    return False
                 kw["pad"] = bool(pad)
                 kw["pad_weight"] = max(w, 0.0)
             if specs is not None:
                 kw["spec_overrides"] = {
                     str(k): v.strip()
                     for k, v in specs.items() if (v or "").strip()}
+            if branch_tilt is not None:
+                try:
+                    kw["branch_tilt"] = max(-89.0, min(
+                        89.0, float(branch_tilt or 0)))
+                except ValueError:
+                    messagebox.showwarning(
+                        tr("管线建模"), tr("参数必须是数字"), parent=dlg)
+                    return False
+            if c_out is not None:
+                try:
+                    kw["c_out"] = max(0.0, float(c_out or 0))
+                except ValueError:
+                    messagebox.showwarning(
+                        tr("管线建模"), tr("参数必须是数字"), parent=dlg)
+                    return False
+            if bend_angle is not None:
+                try:
+                    ba = float(bend_angle or 0)
+                except ValueError:
+                    messagebox.showwarning(
+                        tr("管线建模"), tr("参数必须是数字"), parent=dlg)
+                    return False
+                if not (0.0 <= ba < 180.0):
+                    messagebox.showwarning(
+                        tr("管线建模"),
+                        tr("弯曲角必须在 0~180° 之间（不含 180°）"),
+                        parent=dlg)
+                    return False
+                kw["bend_angle"] = ba
             st["items"][i] = _dc_replace(
                 st["items"][i], erection=bool(erection),
                 direction=(direction or "").strip().upper(),
@@ -7877,19 +8087,32 @@ class PcfApp:
             refresh()
 
         def _cap_on(e):
-            """当前选中端点上已挂的装饰（无则 None）。"""
+            """当前选中端点上已挂的装饰（无则 None；支撑点不是端点
+            装饰——复查修复：原实现把同 owner 的支撑点当装饰，
+            「封死端/删除装饰」会误改写/误删支撑）。"""
             ob = e is not None and e.kind == "branch"
             return next((c for c in st["caps"]
                          if e is not None and c.owner == e.owner
-                         and c.on_branch == ob), None)
+                         and c.on_branch == ob
+                         and c.kind != "support"), None)
 
         def cap_menu(label, kind):
             """预览点选挂装饰：填 CONNECTION-REFERENCE（$=显示换行），
-            同端口已有装饰则覆盖改信息。"""
+            同端口已有装饰则覆盖改信息。closed=端点纯声明封死（2026-12-31
+            补真缺口⑤：不填引用直接写 END-POSITION-CLOSED）。"""
             e = sel_cap_end(label)
             if e is None:
                 return
             old = _cap_on(e)
+            if kind == "closed":
+                if old is not None:
+                    old.kind, old.ref, old.weld = "closed", "", False
+                else:
+                    st["caps"].append(ChainCap(
+                        owner=e.owner, on_branch=(e.kind == "branch"),
+                        kind="closed"))
+                refresh()
+                return
             tip = (tr("管口信息（如 N1$80 mm RFFE 150，$=显示换行）：")
                    if kind == "nozzle" else
                    tr("接图引用（如 图号$对侧管线号，$=显示换行）："))
@@ -7907,10 +8130,16 @@ class PcfApp:
                 return
             if old is not None:
                 old.kind, old.ref = kind, ref
+                cap = old
             else:
-                st["caps"].append(ChainCap(
-                    owner=e.owner, on_branch=(e.kind == "branch"),
-                    kind=kind, ref=ref))
+                cap = ChainCap(owner=e.owner, on_branch=(e.kind == "branch"),
+                               kind=kind, ref=ref)
+                st["caps"].append(cap)
+            if kind == "pipeline":
+                # 接图边界焊（2026-12-31 补真缺口④）：接续线端附一条
+                # WELD（语料 BR3S 实测形态；渲染画点不编号不进表）
+                cap.weld = messagebox.askyesno(
+                    tr("挂接图线"), tr("接图点带边界焊？"), parent=dlg)
             refresh()
 
         def cap_remove(label):
@@ -7937,6 +8166,8 @@ class PcfApp:
                     tr("管线建模"), tr("清空全部已放置元件？"), parent=dlg):
                 st["items"].clear()
                 st["caps"].clear()
+                st["tap_active"] = None     # 复查修复：清空同时退出 TAP 态
+                measure_from[0] = None
                 refresh()
 
         ops = ttkb.Frame(page_panel)
@@ -7987,7 +8218,7 @@ class PcfApp:
             if st["items"]:
                 marks.append((tuple(chain.start), tr("管线起点"), False))
             marks += [(tuple(e.pos), e.label, e is act)
-                      for e in ends_cache]
+                      for e in ends_all_cache]
             self._start_live_preview(preview_tmp, ref_var.get().strip(),
                                      open_marks=marks, bolt_marks=True)
 
@@ -8228,6 +8459,12 @@ class PcfApp:
             restore_session()
 
         def close_builder():
+            if pending["id"] is not None:
+                try:
+                    dlg.after_cancel(pending["id"])
+                except tk.TclError:
+                    pass
+                pending["id"] = None
             save_autosave()   # 关窗兜底：规格组等纯 UI 值未触发 refresh
             dlg.destroy()
         dlg.protocol("WM_DELETE_WINDOW", close_builder)
