@@ -840,14 +840,20 @@ def _swf_port_targets(comp: Component,
     """端口枚举：连接码 SW 的端口，成对返回（宿主最近邻接点, 端口）。
 
     端口与焊缝分离定稿（用户定稿 2026-12-17）：承插符号只由端口层贴，
-    枚举走组件拓扑（连接码），不依赖 WELD 记录——法兰端口无焊缝照贴、
-    合并图关焊点支管口不失符号。扫描 END/BRANCH1-2/PORT-N 全部端口，
-    PIPE 端不再过滤（PIPE-PIPE 对插承口靠 PIPE 侧 SW 码贴）。朝向按宿
-    主端口内向轴定（用户定稿）：u = 宿主最近邻接点（阀对端/三通中心
-    点）− 端口，口朝宿主（承口件）张、杯身包住插入管；横向 _across_v
-    走同轴。不查缝上邻件——WELD 焊口两端同缝点、短支管参选都会把朝
-    向带歪。同一接缝双码贴由 _SWF_MARKED 去重集兜底。
+    枚举走组件拓扑（连接码），不依赖 WELD 记录——合并图关焊点支管口
+    不失符号。扫描 END/BRANCH1-2/PORT-N 全部端口，PIPE 端不再过滤
+    （PIPE-PIPE 对插承口靠 PIPE 侧 SW 码贴）。朝向按宿主端口内向轴定
+    （用户定稿）：u = 宿主最近邻接点（阀对端/三通中心点）− 端口，口
+    朝宿主（承口件）张、杯身包住插入管；横向 _across_v 走同轴。不查
+    缝上邻件——WELD 焊口两端同缝点、短支管参选都会把朝向带歪。同一
+    接缝双码贴由 _SWF_MARKED 去重集兜底。
+
+    法兰类不贴（用户定稿 2027-01-01）：法兰 SKEY 是固定符号（FLWN/
+    FLBL 等全名，非 RC**/TE** 尾码通配），符号自带端口形状——端口
+    符号再叠加是重复，法兰根端 SW 码跳过枚举，对接侧邻件照常贴。
     """
+    if classify(comp.type, comp.skey) == "FLANGE":
+        return []
     swf_tol = geometry.model_tolerance(doc)
     targets: list[tuple[Point, Point]] = []
     for e3 in (*comp.end_points, *comp.branch1_points,
