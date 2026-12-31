@@ -437,14 +437,6 @@ _EN = {
     "面板放置支管台只作用于活动端处的直管——请在预览里点直管（弹菜单挂支管台）":
         "Panel placement mounts only the pipe at the active end — "
         "click a pipe in the preview instead",
-    "☆ 放 TAP":
-        "☆ Place TAP",
-    "TAP：从支管台 #{n} 根部出发——出管方位=转角，选料放置":
-        "TAP: from olet #{n} root — direction = turn angle, pick a part",
-    "（无支管台——先放置支管台）":
-        "(no olet — place one first)",
-    "TAP 引管暂不支持弯管":
-        "TAP branch does not support bent pipe yet",
     "支撑点已添加：零件 #{n} 距段起点 {d:g} mm":
         "Support added: part #{n} at {d:g} mm from segment start",
     "检测到未完成的建模进度（{n} 件）。\n恢复继续？":
@@ -707,23 +699,34 @@ _EN = {
         "straight segment in preview (click position = tie-in distance)",
     "三通仪表支管=绕主管轴旋转":
         "3-way instrument branch = rotated about the run axis",
-    "TAP 引管只支持直管/定长短节":
-        "Tap branch pipes only support PIPE / fixed-length nipples",
-    "TAP 引管：转角=出管方位（绕宿主轴）":
-        "Tap branch: turn angle = branch azimuth (about the host axis)",
+    "TAP 引管：方向=弹窗向量已设——选件点「放置」（端面配对走端口对接表）":
+        "Tap branch: direction set via dialog vector — select a part and "
+        "click Place (end faces checked against the port-mating table)",
+    "TAP 首件支管台：根部贴 TAP 点，支口=弹窗向量——点「放置所选零件」":
+        "Olet as first tap item: root at the tie-in point, stub along the "
+        "dialog vector — click Place selected",
+    "TAP 端面 {t} 不能与 {c} 的端面 {f} 对接：请改 TAP 端面码或到端口对接表加该组合":
+        "TAP end {t} cannot mate with {c} end {f}: change the TAP end code "
+        "or add the pair to the port-mating table",
     "已取消 TAP": "TAP cancelled",
     "根部": "root",
     "距段起点 {d:g} mm": "{d:g}mm from segment start",
-    "TAP 已就绪：#{n} {w} 引出——转角=出管方位，选直管点「放置」；再选其他位置可改向":
-        "TAP armed: branching from #{n} {w} — turn angle = azimuth; "
-        "select a PIPE and click Place; pick another point to re-aim",
-    "TAP 已就绪：#{n} {w} 引出（端面 {c}）——转角=出管方位，选直管点「放置」；再选其他位置可改向":
-        "TAP armed: branching from #{n} {w} (end {c}) — turn angle = "
-        "azimuth; select a PIPE and click Place; pick another point "
-        "to re-aim",
-    "TAP 端面码": "TAP end connection",
-    "引出端面码（如 PL/BW/SW/SC/THD/FL，默认 PL）":
-        "Branch end code (PL/BW/SW/SC/THD/FL; default PL)",
+    "TAP 引出参数": "TAP branch parameters",
+    "挂点距离(mm)": "Tie-in distance (mm)",
+    "挂点偏移(mm)": "Tie-in offset (mm)",
+    "端面码": "End code",
+    "空": "(none)",
+    "方向(向量)": "Direction (vector)",
+    "挂点距离/偏移/方向需为数字":
+        "Tie-in distance / offset / direction must be numbers",
+    "件中点": "part midpoint",
+    "零件 #{n} {c}": "Part #{n} {c}",
+    "方向向量不能全为 0": "Direction vector cannot be all zeros",
+    "挂点距离不能为负": "Tie-in distance cannot be negative",
+    "TAP 已就绪：#{n} {w}（端面 {c}，方向 ΔN={dn:g} ΔE={de:g} ΔEL={dl:g}）——选件点「放置」；再点其他位置可改挂点":
+        "TAP armed: #{n} {w} (end {c}, direction ΔN={dn:g} ΔE={de:g} "
+        "ΔEL={dl:g}) — select a part and click Place; pick another "
+        "point to change the tie-in",
     "直管 #{n} {c} L={l:g}": "PIPE #{n} {c} L={l:g}",
     "挂支管台": "Mount branch olet",
     "加支撑点": "Add support",

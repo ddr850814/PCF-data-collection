@@ -2231,8 +2231,9 @@ class PcfApp:
 
     def _builder_cycle_stem(self, idx, ex=0, ey=0):
         """建模预览点零件：阀门=绕管线轴循环切换阀柄四方位（未设时从
-        基准位起步）；支管台=弹菜单（根部放 TAP/属性）；其他零件弹属
-        性框。链放置恒轴向对齐，无斜管方位。"""
+        基准位起步）；支管台=弹菜单（根部放 TAP/属性）；其他零件弹菜
+        单（放 TAP/属性——2026-12-31 通用挂点：任何件都可当 TAP 宿主）。
+        链放置恒轴向对齐，无斜管方位。"""
         api = getattr(self, "_builder_api", None)
         if not api:
             return
@@ -2252,7 +2253,24 @@ class PcfApp:
                 self.preview_canvas.winfo_rooty() + ey)
             return
         if it.material.category != "VALVE":
-            self._builder_show_props(idx)
+            # 通用件菜单（2026-12-31）：任何件都能当 TAP 宿主（挂点=件
+            # 中心/占距中点+垂向偏移）；属性保留原入口
+            m = tk.Menu(dlg, tearoff=0)
+            m.add_command(
+                label=tr("零件 #{n} {c}").format(
+                    n=idx + 1, c=it.material.item_code
+                    or it.material.category), state="disabled")
+            m.add_command(label=tr("放 TAP"),
+                          command=lambda: api["arm_tap"](idx, 0.0, False))
+            m.add_separator()
+            m.add_command(label=tr("属性"),
+                          command=lambda: self._builder_show_props(idx))
+            m.add_command(label=tr("取消"))
+            try:
+                m.tk_popup(self.preview_canvas.winfo_rootx() + ex,
+                           self.preview_canvas.winfo_rooty() + ey)
+            finally:
+                m.grab_release()
             return
         from dataclasses import replace as _dc_replace
         pi = placed[idx]
@@ -7036,28 +7054,109 @@ class PcfApp:
             dir_hint_var.set(tr("已取消 TAP"))
 
         def arm_tap(idx: int, pos: float, root: bool):
-            """armed TAP：宿主 #idx、挂点 pos（根部语义时 pos 无效仅
-            提示）、引出端面码（弹输入，默认 PL）——下一次「放置」按
-            TAP 引管落库；方向=转角框。"""
-            conn = simpledialog.askstring(
-                tr("TAP 端面码"),
-                tr("引出端面码（如 PL/BW/SW/SC/THD/FL，默认 PL）"),
-                initialvalue="PL", parent=dlg)
-            if conn is None:
-                return
-            conn = (conn or "").strip().upper() or "PL"
-            st["tap_active"] = (idx, float(pos), conn)
-            try:
-                angle_var.set("90")
-            except (NameError, ValueError):
-                pass
-            angle_entry.config(state=NORMAL)
-            where = (tr("根部") if root else
-                     tr("距段起点 {d:g} mm").format(d=pos))
-            dir_hint_var.set(tr(
-                "TAP 已就绪：#{n} {w} 引出（端面 {c}）——转角=出管方位，"
-                "选直管点「放置」；再选其他位置可改向").format(
-                n=idx + 1, w=where, c=conn))
+            """armed TAP（2026-12-31 定稿「距离/偏移/端面/方向一个弹窗」）：
+            宿主 #idx + 挂点距离 + 挂点垂向偏移（手填通用：正=垂直宿主
+            轴 0° 基准方向（水平管=上、立管=东）、负=反向、0=正中间）
+            + 引出端面码 + 方向 ΔN/ΔE/ΔEL（任意向量）一个弹窗确认——
+            预览不按比例，鼠标点击只选宿主，距离/偏移必须键入（点击投
+            影仅作距离预填）；根部（支管台宿主）与中心类宿主距离固定
+            无效。确认后下一次「放置」按 TAP 引管落库（转角框不参与，
+            方向已随弹窗锁定）。"""
+            from pcf.editor import basis_for, rotate_about
+            hp = st["placed"][idx]
+            # 方向预填：支管台宿主=沿支口方向（延续支管台出管）；直管宿
+            # 主=绕管轴 90° 方位（旧默认）——弹窗里都可改成任意向量
+            if root and hp.branch_vec is not None:
+                dv = tuple(float(v) for v in hp.branch_vec)
+            else:
+                ax = tuple(float(v) for v in hp.in_vec)
+                dv = rotate_about(ax, basis_for(ax), 90.0)
+            dv = tuple(0.0 if abs(v) < 1e-9 else v for v in dv)
+            win = ttkb.Toplevel(dlg)
+            win.title(tr("TAP 引出参数"))
+            win.transient(dlg)
+            win.resizable(False, False)
+            f = ttkb.Frame(win, padding=10)
+            f.pack(fill=BOTH, expand=True)
+            hcat = hp.item.material.category
+            span = (hp.item.length if hcat in ("PIPE", "PIPE-FIXED")
+                    and hp.item.bend_radius <= 0 else None)
+            d_var = tk.StringVar(value=f"{min(max(pos, 0.0), span):g}"
+                                 if span is not None else "0")
+            o_var = tk.StringVar(value="0")
+            c_var = tk.StringVar(value="PL")
+            n_var = tk.StringVar(value=f"{dv[1]:g}")
+            e_var = tk.StringVar(value=f"{dv[0]:g}")
+            el_var = tk.StringVar(value=f"{dv[2]:g}")
+
+            def on_ok():
+                try:
+                    dd = float(d_var.get() or 0)
+                    oo = float(o_var.get() or 0)
+                    dn = float(n_var.get() or 0)
+                    de = float(e_var.get() or 0)
+                    dl = float(el_var.get() or 0)
+                except ValueError:
+                    messagebox.showerror(
+                        tr("错误"), tr("挂点距离/偏移/方向需为数字"),
+                        parent=win)
+                    return
+                if dn == 0 and de == 0 and dl == 0:
+                    messagebox.showerror(
+                        tr("错误"), tr("方向向量不能全为 0"), parent=win)
+                    return
+                if dd < 0:
+                    messagebox.showerror(
+                        tr("错误"), tr("挂点距离不能为负"), parent=win)
+                    return
+                cc = (c_var.get() or "").strip().upper() or "PL"
+                # 世界坐标 (x,y,z)=(E,N,EL)：ΔN→y、ΔE→x（轴序对齐同起点）
+                st["tap_active"] = (idx, dd, cc, (de, dn, dl), oo)
+                where = (tr("根部") if root else
+                         tr("距段起点 {d:g} mm").format(d=dd)
+                         if span is not None else tr("件中点"))
+                dir_hint_var.set(tr(
+                    "TAP 已就绪：#{n} {w}（端面 {c}，方向 ΔN={dn:g} "
+                    "ΔE={de:g} ΔEL={dl:g}）——选件点「放置」；"
+                    "再点其他位置可改挂点").format(
+                    n=idx + 1, w=where, c=cc, dn=dn, de=de, dl=dl))
+                win.destroy()
+
+            ttkb.Label(f, text=tr("挂点距离(mm)")).grid(
+                row=0, column=0, sticky=W, padx=(0, 4), pady=2)
+            dent = _numeric_entry(f, d_var, width=10)
+            dent.grid(row=0, column=1, sticky=W, pady=2)
+            if span is None:
+                dent.config(state=DISABLED)
+            ttkb.Label(f, text=tr("挂点偏移(mm)")).grid(
+                row=1, column=0, sticky=W, padx=(0, 4), pady=2)
+            oent = _numeric_entry(f, o_var, width=10, negative=True)
+            oent.grid(row=1, column=1, sticky=W, pady=2)
+            if root:
+                oent.config(state=DISABLED)
+            ttkb.Label(f, text=tr("端面码")).grid(
+                row=2, column=0, sticky=W, padx=(0, 4), pady=2)
+            ttkb.Entry(f, textvariable=c_var, width=10).grid(
+                row=2, column=1, sticky=W, pady=2)
+            ttkb.Label(f, text=tr("方向(向量)")).grid(
+                row=3, column=0, sticky=W, padx=(0, 4), pady=2)
+            vf = ttkb.Frame(f)
+            vf.grid(row=3, column=1, sticky=W, pady=2)
+            for lab, var in (("ΔN", n_var), ("ΔE", e_var),
+                             ("ΔEL", el_var)):
+                ttkb.Label(vf, text=lab).pack(side=LEFT, padx=(0, 2))
+                _numeric_entry(vf, var, width=5, negative=True).pack(
+                    side=LEFT, padx=(0, 6))
+            bb = ttkb.Frame(f)
+            bb.grid(row=4, column=0, columnspan=2, sticky=W, pady=(8, 0))
+            ttkb.Button(bb, text=tr("确定"), command=on_ok,
+                        bootstyle=SUCCESS).pack(side=LEFT)
+            ttkb.Button(bb, text=tr("取消"),
+                        command=win.destroy).pack(side=LEFT, padx=(8, 0))
+            win.bind("<Return>", lambda _e: on_ok())
+            win.bind("<Escape>", lambda _e: win.destroy())
+            win.grab_set()
+            f.focus_set()
 
         def pipe_menu(idx: int, dist: float, sx: int, sy: int):
             """预览点直管弹统一菜单（2026-12-30 定稿「支管台/支撑点/
@@ -7419,19 +7518,28 @@ class PcfApp:
                     and (mi.skey or "").upper().startswith("S3")):
                 # S3 三通仪表共用此分支（复查修复）：转角=支管方位角，
                 # 原先不启用转角框，放置时支管方位只能用残留值
-                angle_entry.config(state=NORMAL)
-                if not angle_var.get().strip():
-                    angle_var.set("0")
-                ex = "  ".join(f"{deg}°={lab}" for deg, lab
-                               in ortho_examples(e.vec))
-                tip = tr("三通支管=绕主管轴旋转") if cat == "TEE" else (
-                    tr("三通仪表支管=绕主管轴旋转") if cat == "INSTRUMENT"
-                    else tr("支管台/管台支管=绕管轴旋转｜宿主=预览点击直管段"
-                            "（点击位置=挂点距离）"))
-                m = tee_m(mi)
-                dir_hint_var.set(
-                    tr("支距 M={m:g}mm；") .format(m=m) + tip
-                    + (tr("｜") + ex if ex else ""))
+                if st.get("tap_active") is not None \
+                        and cat in ("OLET", "TEE-STUB"):
+                    # TAP 首件支管台：支口方向=弹窗向量（不绕轴旋转），
+                    # 支管方位角不参与——如实禁用
+                    angle_entry.config(state=DISABLED)
+                    dir_hint_var.set(tr(
+                        "TAP 首件支管台：根部贴 TAP 点，支口=弹窗向量"
+                        "——点「放置所选零件」"))
+                else:
+                    angle_entry.config(state=NORMAL)
+                    if not angle_var.get().strip():
+                        angle_var.set("0")
+                    ex = "  ".join(f"{deg}°={lab}" for deg, lab
+                                   in ortho_examples(e.vec))
+                    tip = tr("三通支管=绕主管轴旋转") if cat == "TEE" else (
+                        tr("三通仪表支管=绕主管轴旋转") if cat == "INSTRUMENT"
+                        else tr("支管台/管台支管=绕管轴旋转｜宿主=预览点击直管段"
+                                "（点击位置=挂点距离）"))
+                    m = tee_m(mi)
+                    dir_hint_var.set(
+                        tr("支距 M={m:g}mm；") .format(m=m) + tip
+                        + (tr("｜") + ex if ex else ""))
             elif cat == "REDUCER-ECCENTRIC":
                 # 偏心变径平侧朝向走转角框（2026-12-29 定稿「不添加下拉，
                 # 方向由零件角度输入窗口决定」）：0°=平侧朝下（默认）、
@@ -7459,12 +7567,13 @@ class PcfApp:
                         .format(r=bend_r))
                 elif st.get("tap_active") is not None \
                         and cat in ("PIPE", "PIPE-FIXED"):
-                    # TAP 取位态：转角=引管方位角（arm_tap 已预填 90）
-                    angle_entry.config(state=NORMAL)
-                    if not angle_var.get().strip():
-                        angle_var.set("90")
+                    # TAP 取位态（2026-12-31 定稿「方向走弹窗向量」）：
+                    # 转角框不再参与引管方向，保持禁用；首件放开任何
+                    # 端面对得上的件（端口对接表）
+                    angle_entry.config(state=DISABLED)
                     dir_hint_var.set(tr(
-                        "TAP 引管：转角=出管方位（绕宿主轴）"))
+                        "TAP 引管：方向=弹窗向量已设——选件点「放置」"
+                        "（端面配对走端口对接表）"))
                 else:
                     angle_entry.config(state=DISABLED)
                     if cat in ("VALVE", "INSTRUMENT"):
@@ -7657,6 +7766,8 @@ class PcfApp:
                     return
             # 转角共用输入：按元件类别落到 angle（弯头/弯管/角式阀）或
             # branch_angle（三通/支管台/三通式阀），校验一次 -360~360
+            # （TAP 引管方向走弹窗向量，转角框不参与——2026-12-31；TAP
+            # 首件支管台的支管方位同样不参与，残留值不拦放置）
             angle_in = 90.0
             angle_bad = False
             valve_leg = ""
@@ -7672,12 +7783,13 @@ class PcfApp:
                 s = (mi.skey or "").upper()
                 valve_leg = "angle" if s.startswith("CA") else (
                     "tee" if s.startswith("S3") else "")
-            if mi.category in ("ELBOW", "TEE", "OLET", "TEE-STUB",
-                               "REDUCER-ECCENTRIC") \
-                    or (mi.category == "PIPE" and bend_var.get().strip()) \
+            if not (st.get("tap_active") is not None
+                    and mi.category in ("OLET", "TEE-STUB")) and (
+                    mi.category in ("ELBOW", "TEE", "OLET", "TEE-STUB",
+                                    "REDUCER-ECCENTRIC")
+                    or (mi.category == "PIPE" and bend_var.get().strip())
                     or (mi.category in ("VALVE", "INSTRUMENT")
-                        and valve_leg) \
-                    or st.get("tap_active") is not None:
+                        and valve_leg)):
                 try:
                     angle_in = float(angle_var.get())
                 except ValueError:
@@ -7743,28 +7855,48 @@ class PcfApp:
                         return
                     angle = angle_in
             if st.get("tap_active") is not None:
-                # TAP 引管（2026-12-30 定稿「宿主不限于支管台」）：起点=
-                # 预览菜单选定的挂点（直管沿轴 tap_pos/支管台根部）、
-                # 方向=转角框方位角（绕宿主轴向量语义），不消费开放端；
-                # 与宿主间不放焊（writer 写 TAP-CONNECTION）
-                if mi.category not in ("PIPE", "PIPE-FIXED"):
-                    # 复查修复：限制选料类别——armed 状态下选 OLET/弯头
-                    # 等会静默产出零长挂件/脏链
-                    messagebox.showinfo(
-                        tr("管线建模"),
-                        tr("TAP 引管只支持直管/定长短节"), parent=dlg)
-                    return
-                if mi.category == "PIPE" and bend_var.get().strip():
-                    messagebox.showinfo(tr("管线建模"),
-                                        tr("TAP 引管暂不支持弯管"),
-                                        parent=dlg)
-                    return
+                # TAP 引管（2026-12-30 宿主放宽 + 2026-12-31 方向向量+首件
+                # 放开「任何端面对得上的件」）：起点=预览菜单选定的挂点
+                # （直管沿轴 tap_pos/支管台根部）、方向=弹窗 ΔN/ΔE/ΔEL 向
+                # 量（tap_dir），不消费开放端；与宿主间不放焊（writer 写
+                # TAP-CONNECTION）。首件不限类别——支管台根部贴 TAP 点沿
+                # 弹窗向量出支口（≡直管挂支管台）、弯头/阀门等起点贴
+                # TAP 点照常用转角框出腿；端面配对走端口对接表（PL 按 PE
+                # 平端语义归一——默认表无 PL 行、已建库不重播种子；支管
+                # 台根部按 PL 算）
                 _ta = st["tap_active"]
+                iface = ("PL" if mi.category in ("OLET", "TEE-STUB")
+                         else (mi.connection or "")).strip().upper()
+                tface = (_ta[2] or "PL").strip().upper() or "PL"
+                if not port_mates_ok(
+                        "PE" if iface == "PL" else iface,
+                        "PE" if tface == "PL" else tface,
+                        {frozenset(p) for p in comps.port_pairs()}):
+                    messagebox.showwarning(
+                        tr("端口不匹配"),
+                        tr("TAP 端面 {t} 不能与 {c} 的端面 {f} 对接："
+                           "请改 TAP 端面码或到端口对接表加该组合"
+                           ).format(t=tface, c=mi.item_code or mi.category,
+                                    f=iface or tr("空")),
+                        parent=dlg)
+                    return
+                _rv = flip_var.get()
+                _ref_tap = (3 if _rv == LEG3 else
+                            2 if _rv in (LEG2, REF_END) else 1)
                 st["items"].append(ChainItem(mi, length=length,
-                                             angle=angle_in,
+                                             angle=angle,
+                                             branch_angle=branch_angle,
+                                             leg=valve_leg,
+                                             bend_radius=bend_r
+                                             if mi.category == "PIPE" else 0,
+                                             ref_leg=_ref_tap,
+                                             stem_dir=stem,
+                                             flat_dir=flat,
                                              tap_host=_ta[0],
                                              tap_pos=_ta[1],
-                                             tap_conn=_ta[2]))
+                                             tap_conn=_ta[2],
+                                             tap_dir=_ta[3],
+                                             tap_off=_ta[4]))
                 st["tap_active"] = None
                 _ring_close()
             else:
@@ -8053,11 +8185,11 @@ class PcfApp:
                 if _ta[0] in removed:
                     st["tap_active"] = None
                 else:
-                    # tap_active=(宿主序号, 挂点距离, 端面码) 元组：
-                    # 删件后宿主序号前移重绑定
+                    # tap_active=(宿主序号, 挂点距离, 端面码, 方向向量,
+                    # 垂向偏移) 元组：删件后宿主序号前移重绑定
                     st["tap_active"] = (
                         _ta[0] - sum(1 for r in removed if r < _ta[0]),
-                        _ta[1], _ta[2])
+                        _ta[1], _ta[2], _ta[3], _ta[4])
             # 闭环绑定几何复核（复查修复）：删件重组后两端不再重合（差
             # >1mm）→ 自动解绑（两端重开可续接）；目标件被删的绑定已在
             # 上面清空
@@ -8345,6 +8477,7 @@ class PcfApp:
             "pick_end": pick_end,
             "olet_menu": pipe_menu,
             "olet_tap_menu": olet_tap_menu,
+            "arm_tap": arm_tap,
             "current_part": lambda: (sel_part()
                                      if parts_list.winfo_exists() else None),
             "doc": lambda: st["doc"],

@@ -680,27 +680,17 @@ def build_document(chain: ChainModel, reference: str,
             pl.components.append(_weld_component(n, peer_no, wpt, wbore))
 
     # TAP 连接声明（2026-12-30 定稿「宿主不限于支管台」）：磨平焊接
-    # 连接点——挂点=支管台/三通短节根部（centre）、直管=沿轴 tap_pos
-    # 夹紧到管长、其他有中心点零件=中心点；独立记录声明（对齐语料形态
-    # CO-ORDS 带口径+端面 PL + 规格组 + PIPING-SPEC + FABRICATION-ITEM
-    # + WEIGHT + UCI；无 COMPONENT-IDENTIFIER 不占组件序号）。放在实体
-    # 组件流之后、螺栓之前；渲染端 classify 不占位，BOM 不受影响
+    # 连接点——挂点=TAP 件的起点 p1（=build_chain 算出的基准点：支管台/
+    # 三通短节根部 centre、直管=沿轴 tap_pos 夹紧+垂向偏移 tap_off、其
+    # 他有中心点零件=中心点、占距件=两端中点——恒与链几何一致，偏移自
+    # 动跟随）；独立记录声明（对齐语料形态 CO-ORDS 带口径+端面 PL + 规
+    # 格组 + PIPING-SPEC + FABRICATION-ITEM + WEIGHT + UCI；无
+    # COMPONENT-IDENTIFIER 不占组件序号）。放在实体组件流之后、螺栓之
+    # 前；渲染端 classify 不占位，BOM 不受影响
     for k, pi in enumerate(placed):
         if pi.item.tap_host < 0 or pi.item.tap_host >= len(placed):
             continue
-        host_pi = placed[pi.item.tap_host]
-        hc = host_pi.item.material.category
-        if hc in ("OLET", "TEE-STUB") and host_pi.centre is not None:
-            tpt = host_pi.centre
-        elif hc in ("PIPE", "PIPE-FIXED") \
-                and host_pi.item.bend_radius <= 0:
-            tp = min(max(pi.item.tap_pos, 0.0), host_pi.item.length)
-            tpt = tuple(a + b * tp for a, b in
-                        zip(host_pi.p1, host_pi.in_vec))
-        elif host_pi.centre is not None:
-            tpt = host_pi.centre
-        else:
-            continue
+        tpt = pi.p1
         tb = pi.item.material.bore
         tend = (pi.item.tap_conn or "PL").strip().upper() or "PL"
         tc = Component(type="TAP-CONNECTION")

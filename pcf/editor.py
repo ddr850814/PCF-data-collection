@@ -618,8 +618,8 @@ class ChainItem:
                                 # 已放链件 placed 序号（>=0）——支管台/
                                 # 三通短节=根部（挂点 centre）、直管=
                                 # 距宿主起点 tap_pos 处、其他有中心点
-                                # 零件=中心点；方向=绕宿主轴 angle 方
-                                # 位角（转角框向量语义）——磨平焊接连
+                                # 零件=中心点；方向=tap_dir 向量（弹窗
+                                # 输入，优先）/angle 方位角（回退）——磨平焊接连
                                 # 接，与宿主间不放焊（writer 写
                                 # TAP-CONNECTION，端面 PL 对齐语料）；
                                 # 占链节点末端照常开放续接
@@ -628,6 +628,18 @@ class ChainItem:
                                 # 中心点宿主忽略）
     tap_conn: str = "PL"        # TAP 引出端面码（CO-ORDS 行尾；语料
                                 # 全 PL=平端焊，放置时可改 BW/SW 等）
+    tap_dir: tuple | None = None   # TAP 引出方向向量（2026-12-31 定稿
+                                    # 「距离/端面/方向一个弹窗」）：世界坐标
+                                    # (x,y,z)=(E,N,EL) 任意向量（与起点首段
+                                    # 方向同语义，斜向如 (1,1,0) 亦可）；UI
+                                    # 弹窗 ΔN/ΔE/ΔEL 输入；None/零向量=
+                                    # 旧档回退按 angle 方位角绕宿主轴
+    tap_off: float = 0.0       # TAP 挂点垂向偏移（mm；2026-12-31 定稿
+                                # 「手填通用」——不限变径任何宿主可用）：
+                                # 挂点=基准点+垂直宿主轴 0° 基准方向
+                                # （basis_for：水平管=竖直上、立管=朝东）
+                                # ×偏移；正=0° 向、负=反向、0=中心线/
+                                # 件中心（正中间）
     branch_tilt: float = 0.0    # 支管倾角（度；2026-12-31 补真缺口①
                                 # 「斜支口」）：0=支管⊥主管（标准三通/
                                 # 支管台）；非 0=支管向朝链前进向倾斜
@@ -773,6 +785,8 @@ def chain_from_json(data: dict) -> ChainModel:
             raise ValueError("bad autosave item")
         kw = _fields_of(ChainItem, d)
         kw.pop("material", None)          # material 单独构造，避免重复参数
+        if isinstance(kw.get("tap_dir"), (list, tuple)):
+            kw["tap_dir"] = tuple(float(v) for v in kw["tap_dir"])
         items.append(ChainItem(
             material=MaterialItem(**_fields_of(MaterialItem,
                                                d["material"])),
@@ -2579,11 +2593,28 @@ def build_chain(chain: ChainModel,
                 axis = hp.in_vec
             elif hp.centre is not None:
                 base, axis = hp.centre, hp.in_vec
+            elif math.dist(hp.p1, hp.p2) > 1e-9:
+                # 通用挂点（2026-12-31「任何件都可能开 tap」）：无中心点
+                # 的占距件（变径/阀/法兰/盲板等）取两端中点为基准
+                base = tuple((a + b) / 2 for a, b in zip(hp.p1, hp.p2))
+                axis = hp.in_vec
             else:
                 raise ChainError(
                     f"第 {i + 1} 件 TAP 连接无效：#{it.tap_host + 1} "
-                    "（该零件无中心点，不支持引出 TAP）")
-            d = rotate_about(axis, basis_for(axis), it.angle)
+                    "（该零件既无中心点也无跨度，不支持引出 TAP）")
+            # 挂点垂向偏移（手填通用）：沿垂直宿主轴 0° 基准方向平移基准
+            # 点——正=0° 向（水平管=上、立管=东）、负=反向、0=原基准
+            if it.tap_off:
+                ob = basis_for(axis)
+                base = tuple(b + o * it.tap_off for b, o in zip(base, ob))
+            # 引出方向：tap_dir 任意向量优先（2026-12-31 弹窗定稿「与起点
+            # 首段方向同语义」）；None/零向量回退 angle 方位角（绕宿主轴，
+            # 旧档兼容）
+            td = tuple(float(v) for v in it.tap_dir) if it.tap_dir else None
+            if td is not None and any(abs(v) > 1e-9 for v in td):
+                d = _norm(td)
+            else:
+                d = rotate_about(axis, basis_for(axis), it.angle)
             owner_kind = None
         elif it.on_branch:
             if not (0 <= it.parent < len(placed)) \
@@ -2734,14 +2765,25 @@ def build_chain(chain: ChainModel,
         elif cat in ("OLET", "TEE-STUB"):
             # 挂件几何：中心=贴点，支口=绕轴旋转 tee_m（TEE-STUB 语料
             # 形态同 OLET：CENTRE-POINT 宿主径 + BRANCH1-POINT 支径）
-            bvec = _branch_vec(d, it.branch_angle, it.branch_tilt)
+            if it.tap_host >= 0:
+                # TAP 首件支管台（2026-12-31 放开「任何端面对得上的
+                # 件」）：根部贴 TAP 挂点、支口沿引出向量（不绕轴旋转
+                # ——弹窗向量即支管向，「直管+TAP+支管台」≡「直管挂
+                # 支管台」）；根部端拓扑封死（磨平连接由
+                # TAP-CONNECTION 声明，不开放不占端）
+                bvec = tuple(d)
+                _closed = True
+            else:
+                bvec = _branch_vec(d, it.branch_angle, it.branch_tilt)
+                _closed = False
             bpt = (base[0] + bvec[0] * tee_m(mi),
                    base[1] + bvec[1] * tee_m(mi),
                    base[2] + bvec[2] * tee_m(mi))
             placed.append(PlacedItem(it, _q(base), _q(base),
                                      centre=_q(base),
                                      in_vec=tuple(d), out_vec=tuple(d),
-                                     branch_vec=bvec, branch_point=_q(bpt)))
+                                     branch_vec=bvec, branch_point=_q(bpt),
+                                     end_closed=_closed))
         elif cat in ("VALVE", "INSTRUMENT") and it.leg == "angle":
             # 角式阀/角式仪表（2026-12-27 定稿）：链在件处转向，几何同
             # 弯头——占距即臂长（进/出端口各距拐点一个占距），CENTRE=
