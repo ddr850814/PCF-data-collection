@@ -123,16 +123,18 @@ def _num_bound(v) -> float:
     return f
 
 # 端口对接表缺省白名单（放置校验：两端端面声明齐全时必须在表内才可
-# 直接对接）。任一端空=未声明放行。承口(SW)只能插平端(PE)，故无 SW-SW。
+# 直接对接）。任一端空=未声明放行。承口(SW)只能插平端(PL)，故无 SW-SW。
+# 平端统一写 PL（2027-01-01 定稿「统一成 PL 去掉 PE」：语料 805 处全
+# PL、PE 0 处，建模端历史引入的 PE 废弃）。
 # WA=对夹端（2026-12-27 定稿「对夹只用一组螺栓贯穿」）：阀体无法兰面，
 # 夹在两片法兰之间——WA 贴法兰面（垫片夹持）或对夹阀背靠背。
 DEFAULT_PORT_MATES = (
     ("FL", "FL"),    # 法兰面对法兰面：螺栓对接（垫片可选）
     ("BW", "BW"),    # 对焊端对对焊端
     ("THD", "THD"),  # 螺纹端（内外螺纹按料号，同码视为可旋合）
-    ("PE", "PE"),    # 平端对平端
-    ("SW", "PE"),    # 承插焊承口 × 平端管
-    ("THD", "PE"),   # 螺纹端 × 平端
+    ("PL", "PL"),    # 平端对平端
+    ("SW", "PL"),    # 承插焊承口 × 平端管
+    ("THD", "PL"),   # 螺纹端 × 平端
     ("WA", "FL"),    # 对夹端 × 法兰面：垫片夹持（一组螺栓贯穿）
     ("WA", "WA"),    # 对夹端 × 对夹端：双阀背靠背
 )
@@ -1059,6 +1061,25 @@ class ComponentsLibrary:
                 port_b TEXT NOT NULL,
                 PRIMARY KEY(port_a, port_b)
             )""")
+        # 平端码归一（2027-01-01 定稿「统一成 PL 去掉 PE」）：旧库存量
+        # PE 行改写 PL——port_mates 先删旧行再插新行（OR IGNORE 防主键
+        # 撞车），端面文本列直接替换（无唯一约束）
+        pe_rows = conn.execute(
+            "SELECT port_a,port_b FROM port_mates "
+            "WHERE port_a='PE' OR port_b='PE'").fetchall()
+        for a, b in pe_rows:
+            conn.execute("DELETE FROM port_mates WHERE port_a=? AND port_b=?",
+                         (a, b))
+            a2, b2 = ("PL" if a == "PE" else a, "PL" if b == "PE" else b)
+            conn.execute(
+                "INSERT OR IGNORE INTO port_mates(port_a,port_b) "
+                "VALUES(?,?)", (min(a2, b2), max(a2, b2)))
+        if pe_rows:
+            conn.commit()
+        conn.execute(
+            "UPDATE sizes SET root_conn='PL' WHERE TRIM(root_conn)='PE'")
+        conn.execute(
+            "UPDATE sizes SET branch_conn='PL' WHERE TRIM(branch_conn)='PE'")
         if not conn.execute("SELECT 1 FROM port_mates LIMIT 1").fetchone():
             conn.executemany(
                 "INSERT OR IGNORE INTO port_mates(port_a,port_b) VALUES(?,?)",
@@ -1901,6 +1922,11 @@ class SpecsLibrary:
                         "TEXT NOT NULL DEFAULT ''")
                 except sqlite3.OperationalError:
                     pass
+        # 引用行端面码归一（2027-01-01 统一 PL 去 PE）：历史端口类型
+        # 自由填的 PE 改写 PL
+        conn.execute(
+            "UPDATE spec_refs SET connection='PL' "
+            "WHERE TRIM(connection)='PE'")
         # 螺栓表引用行：等级按管径范围圈定可用螺栓表（无端面/SKEY——
         # 螺栓不参与端口匹配），lib 恒写绑定库（列保留兼容），同 spec
         # 同表唯一（绑定唯一库后 lib 维度无意义）

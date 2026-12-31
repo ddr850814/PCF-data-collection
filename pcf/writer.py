@@ -12,7 +12,7 @@
   TEE 双 EP+CENTRE-POINT+BRANCH1-POINT；OLET 无 EP，CENTRE-POINT
   （宿主径）+BRANCH1-POINT（支径）
 - 自动焊缝落库（2026-12-28 定稿「两边都能焊接才有焊点」）：相邻两实体
-  元件的接头，两端端面码都属可焊集合（BW/SW/PE/PL）才自动插一条 WELD
+  元件的接头，两端端面码都属可焊集合（BW/SW/PL）才自动插一条 WELD
   组件，形态对齐 S3D 语料（插在元件序列中、双 EP 共点、SKEY WS=现场
   焊、REPEAT-WELD-IDENTIFIER 0=渲染端自动编号）；空端面与机械端面
   （FL/WA/SC/THD/CP/PF）不放。挂件 OLET 的贴主管挂点焊不落库（三态表
@@ -88,9 +88,9 @@ def _new_uci() -> str:
 
 
 # 可焊接端面码（2026-12-28 定稿「两边都能焊接才有焊点」）：BW 对焊、
-# SW 承插焊、PE/PL 平端（平端对碰即对焊）。两端都必须在此集合才放自动
+# SW 承插焊、PL 平端（平端对碰即对焊）。两端都必须在此集合才放自动
 # 焊；空端面（未声明）与机械端（FL/WA/SC/THD/CP/PF）不放
-_WELDABLE_END_CONNS = frozenset(("BW", "SW", "PE", "PL"))
+_WELDABLE_END_CONNS = frozenset(("BW", "SW", "PL"))
 _AUTO_WELD_SKEY = "WS"    # 现场焊（渲染端 weld_label_from_skey: WS→FW）
 
 
@@ -125,7 +125,7 @@ def _auto_welds(placed, chain=None) -> dict[int, list[tuple]]:
     共点），口径取两端较小值。
 
     管口焊（2026-12-28 定稿「管口端面自动镜像」）：起点/开放端挂管口
-    （nozzle）时按对侧零件端自动判断——零件端可焊（BW/SW/PE/PL）即焊
+    （nozzle）时按对侧零件端自动判断——零件端可焊（BW/SW/PL）即焊
     接管口、起点/末端焊照放；法兰面（FL）=法兰管口不出焊。接图线
     （pipeline）不判焊（跨图续接归邻图三态）。"""
     nozzle_ends: set[tuple[int, bool]] = set()
@@ -219,12 +219,12 @@ _FLANGE_CATS = ("FLANGE", "FLANGE-BLIND")
 
 # 管件类别默认端面（2026-12-28 定稿「零件默认端口类型」）：端面码未配
 # 时的兜底链 = 引用行显式端面 → SKEY 尾码推导（ELBW→BW、RCBW→BW）→
-# 类别默认。只有直管/弯管（BEND 同为 PIPE 类别）默认 PE（平端），其余
+# 类别默认。只有直管/弯管（BEND 同为 PIPE 类别）默认 PL（平端），其余
 # 管件（弯头/三通/变径/管帽/支管台）默认 BW；GASKET 属对夹件、默认 FL
 # 挡焊（螺栓计算按类别扫描不走端面，不受影响）；VALVE/INSTRUMENT/MISC
 # 无默认（端面多样，保守不判焊）。法兰不走兜底（分端语义见 _weld_conn，
-# root_conn 空时保守用引用行端面）。PE/BW 同属可焊集合，判定行为等价
-_DEFAULT_PE_CATS = ("PIPE", "PIPE-FIXED")
+# root_conn 空时保守用引用行端面）。PL/BW 同属可焊集合，判定行为等价
+_DEFAULT_PL_CATS = ("PIPE", "PIPE-FIXED")
 _DEFAULT_BW_CATS = ("ELBOW", "TEE", "REDUCER-CONCENTRIC",
                     "REDUCER-ECCENTRIC", "CAP", "OLET", "TEE-STUB")
 
@@ -253,8 +253,8 @@ def _weld_conn(pi, at_p1: bool) -> str:
         c = connection_from_skey(mi.skey)
         if c:
             return c
-    if mi.category in _DEFAULT_PE_CATS:
-        return "PE"
+    if mi.category in _DEFAULT_PL_CATS:
+        return "PL"
     if mi.category in _DEFAULT_BW_CATS:
         return "BW"
     if mi.category == "GASKET":

@@ -5475,7 +5475,7 @@ class PcfApp:
                                             textvariable=size_vars[f],
                                             state="readonly", width=14)
                         ent.config(values=["", "BW", "SW", "FL", "THD",
-                                           "PE", "PL", "WA"])
+                                           "PL", "WA"])
                     elif f == "rating":
                         ent = ttkb.Entry(fields_frame,
                                          textvariable=size_vars[f], width=14)
@@ -5857,7 +5857,7 @@ class PcfApp:
 
             form = ttkb.Frame(w)
             form.pack(fill=X, padx=10)
-            known = ["FL", "BW", "SW", "THD", "PE", "RF", "WA"]
+            known = ["FL", "BW", "SW", "THD", "PL", "RF", "WA"]
             va_var, vb_var = tk.StringVar(), tk.StringVar()
             ttkb.Label(form, text=tr("端口")).pack(side=LEFT)
             ttkb.Combobox(form, textvariable=va_var, width=8,
@@ -7861,16 +7861,14 @@ class PcfApp:
                 # 量（tap_dir），不消费开放端；与宿主间不放焊（writer 写
                 # TAP-CONNECTION）。首件不限类别——支管台根部贴 TAP 点沿
                 # 弹窗向量出支口（≡直管挂支管台）、弯头/阀门等起点贴
-                # TAP 点照常用转角框出腿；端面配对走端口对接表（PL 按 PE
-                # 平端语义归一——默认表无 PL 行、已建库不重播种子；支管
-                # 台根部按 PL 算）
+                # TAP 点照常用转角框出腿；端面配对直接查端口对接表（平端
+                # 统一 PL，2027-01-01 起表内即 PL 行，无需再按 PE 归一）
                 _ta = st["tap_active"]
                 iface = ("PL" if mi.category in ("OLET", "TEE-STUB")
                          else (mi.connection or "")).strip().upper()
                 tface = (_ta[2] or "PL").strip().upper() or "PL"
                 if not port_mates_ok(
-                        "PE" if iface == "PL" else iface,
-                        "PE" if tface == "PL" else tface,
+                        iface, tface,
                         {frozenset(p) for p in comps.port_pairs()}):
                     messagebox.showwarning(
                         tr("端口不匹配"),
