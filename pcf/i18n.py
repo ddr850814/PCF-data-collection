@@ -456,6 +456,10 @@ _EN = {
     "手柄绕阀杆自转角，空=默认顺管（程序按角度算 DIRECTION 写法）":
         "Handle rotation about the stem; empty = default along pipe "
         "(DIRECTION text derived from the angle)",
+    "导入": "Import",
+    "等级库 {s} 已绑定元件库「{b}」，本次导入的「{c}」零件不会进入该等级库":
+        "Spec library {s} is bound to component library \"{b}\"; parts "
+        "imported into \"{c}\" will not enter that spec library",
     "保存标记": "Save Flags",
     # ---- 元件库弹窗 ----
     "元件库": "Component Library",
