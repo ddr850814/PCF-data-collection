@@ -761,6 +761,9 @@ _EN = {
     "绑定元件库「{n}」不存在——请先改绑":
         "Bound component library '{n}' does not exist — rebind first",
     "支口端面(空=同主端)": "Branch-end face (blank = same as run end)",
+    "最长管段(mm,0=不限)": "Max pipe length (mm, 0 = no limit)",
+    "长度超上限：料号 {c} 最长管段 {m:g} mm":
+        "Length over limit: item {c} max pipe length {m:g} mm",
     "柄转方向=手柄/指针自转偏转（可填 N 45 E 等角度语法）":
         "Direction = handle/pointer twist offset "
         "(angle syntax like N 45 E is accepted)",

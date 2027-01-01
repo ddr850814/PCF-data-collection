@@ -5383,6 +5383,7 @@ class PcfApp:
                 "bolt_hole_dia": tr("螺栓孔孔径(mm)"),
                 "root_conn": tr("根部端面(BW/SW,管-法兰焊)"),
                 "branch_conn": tr("支口端面(空=同主端)"),
+                "max_len": tr("最长管段(mm,0=不限)"),
             }
             w = ttkb.Toplevel(dlg)
             w.title(tr("编辑元件尺寸") if item else tr("新增元件尺寸"))
@@ -5397,7 +5398,7 @@ class PcfApp:
             for f in ("bore", "bore2", "rating", "thickness", "bend_radius",
                       "angle", "c_len", "m_len", "ecc_drop", "weight",
                       "bolt_holes", "flange_thickness", "bolt_hole_dia",
-                      "root_conn", "branch_conn"):
+                      "root_conn", "branch_conn", "max_len"):
                 val = getattr(base, f, "")
                 if f in ("bore", "bore2") and isinstance(val, (int, float)) \
                         and val:
@@ -5542,6 +5543,10 @@ class PcfApp:
                     # 防残留值写入）
                     branch_conn=(size_vars["branch_conn"].get().strip().upper()
                                  if cat in ("TEE", "INSTRUMENT") else ""),
+                    # 最长管段：只随 PIPE/PIPE-FIXED 保存（中途切走类别
+                    # 清零，防残留值写入其它类别行）
+                    max_len=(num("max_len")
+                             if cat in ("PIPE", "PIPE-FIXED") else 0.0),
                     bolt_ref_rating=base.bolt_ref_rating,
                     set_id=base.set_id,
                 )
@@ -7833,6 +7838,16 @@ class PcfApp:
                                         tr("直管长度必须是大于 0 的数字"),
                                         parent=dlg)
                     return
+                if mi.max_len > 0 and length > mi.max_len:
+                    # 最长管段约束（2027-01-01）：尺寸行配了上限才限
+                    # 输入，0/未填不限
+                    messagebox.showwarning(
+                        tr("管线建模"),
+                        tr("长度超上限：料号 {c} 最长管段 {m:g} mm"
+                           ).format(c=mi.item_code or mi.category,
+                                    m=mi.max_len),
+                        parent=dlg)
+                    return
                 try:
                     bend_r = float(bend_var.get() or 0)
                 except ValueError:
@@ -7975,6 +7990,15 @@ class PcfApp:
                     messagebox.showwarning(tr("管线建模"),
                                            tr("直管长度必须大于 0"),
                                            parent=dlg)
+                    return False
+                if it.material.max_len > 0 and v > it.material.max_len:
+                    # 最长管段约束（2027-01-01）：与放置面板同口径
+                    messagebox.showwarning(
+                        tr("管线建模"),
+                        tr("长度超上限：料号 {c} 最长管段 {m:g} mm"
+                           ).format(c=it.material.item_code or cat,
+                                    m=it.material.max_len),
+                        parent=dlg)
                     return False
                 st["items"][i] = _dc_replace(it, length=v)
             elif cat == "ELBOW":

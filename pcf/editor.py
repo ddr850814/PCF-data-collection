@@ -47,7 +47,7 @@ REDUCING_CATEGORIES = ("REDUCER-CONCENTRIC", "REDUCER-ECCENTRIC",
 
 # 每类专属尺寸字段（GUI 编辑表单按类别动态渲染）
 CATEGORY_FIELDS: dict[str, tuple[str, ...]] = {
-    "PIPE": ("weight",),
+    "PIPE": ("weight", "max_len"),
     "ELBOW": ("angle", "bend_radius", "weight"),
     "FLANGE": ("thickness", "weight"),
     "VALVE": ("thickness", "weight"),
@@ -59,7 +59,7 @@ CATEGORY_FIELDS: dict[str, tuple[str, ...]] = {
     "TEE": ("bore2", "branch_conn", "c_len", "m_len", "weight"),
     "OLET": ("bore2", "m_len", "weight"),
     "COUPLING": ("bore2", "thickness", "weight"),
-    "PIPE-FIXED": ("weight",),
+    "PIPE-FIXED": ("weight", "max_len"),
     "TEE-STUB": ("bore2", "m_len", "weight"),
     "INSTRUMENT": ("bore2", "branch_conn", "m_len", "thickness", "weight"),
     "MISC-COMPONENT": ("thickness", "weight"),
@@ -427,6 +427,9 @@ class MaterialItem:
                                  # 接码；空=与 connection 同码。语料实测三
                                  # 通仪表主端 FL×支口 SW 异码——导入按
                                  # BRANCH1/第三 EP 尾码提取，写出时优先）
+    max_len: float = 0.0         # 最长管段 mm（0=不限）：仅 PIPE/PIPE-FIXED
+                                 # 尺寸行维护——定尺/运输上限，建模放置与
+                                 # 属性框改长度时按此限输入最大值
     set_id: int = 0              # 元件库 sets.id（入库定位）
 
     def display_text(self, unit: str = "MM") -> str:
@@ -1032,7 +1035,9 @@ class ComponentsLibrary:
                     CHECK(typeof(flange_thickness) IN ('integer','real')),
                 bolt_hole_dia REAL NOT NULL DEFAULT 0
                     CHECK(typeof(bolt_hole_dia) IN ('integer','real')),
-                bolt_ref_rating TEXT NOT NULL DEFAULT ''
+                bolt_ref_rating TEXT NOT NULL DEFAULT '',
+                max_len REAL NOT NULL DEFAULT 0
+                    CHECK(typeof(max_len) IN ('integer','real'))
             )""")
         # 旧 sizes 表缺 rating/bolt_holes/flange_thickness/bolt_hole_dia/
         # bolt_ref_rating 列：补齐（压力等级显式字段，同口径不同压力等级
@@ -1048,7 +1053,8 @@ class ComponentsLibrary:
                          ("bolt_ref_rating", "TEXT NOT NULL DEFAULT ''"),
                          ("root_conn", "TEXT NOT NULL DEFAULT ''"),
                          ("branch_conn", "TEXT NOT NULL DEFAULT ''"),
-                         ("angle", "REAL NOT NULL DEFAULT 0")):
+                         ("angle", "REAL NOT NULL DEFAULT 0"),
+                         ("max_len", "REAL NOT NULL DEFAULT 0")):
             if col not in size_cols:
                 try:
                     conn.execute(f"ALTER TABLE sizes ADD COLUMN {col} {ddl}")
@@ -1360,13 +1366,14 @@ class ComponentsLibrary:
                 bolt_hole_dia=float(r[16] or 0),
                 bolt_ref_rating=r[17] or "",
                 root_conn=r[18] or "",
-                branch_conn=r[19] or "")
+                branch_conn=r[19] or "",
+                max_len=float(r[20] or 0))
                 for r in conn.execute(
                 "SELECT s.set_id,t.category,t.item_code,t.set_name,"
                 "s.bore,s.bore2,s.thickness,s.bend_radius,s.angle,s.c_len,"
                 "s.m_len,s.ecc_drop,s.rating,s.weight,"
                 "s.bolt_holes,s.flange_thickness,s.bolt_hole_dia,"
-                "s.bolt_ref_rating,s.root_conn,s.branch_conn "
+                "s.bolt_ref_rating,s.root_conn,s.branch_conn,s.max_len "
                 "FROM sizes s JOIN sets t ON t.id=s.set_id "
                 "ORDER BY t.category,t.item_code,t.set_name,s.bore,s.bore2,"
                 "s.rating"
@@ -1385,11 +1392,11 @@ class ComponentsLibrary:
         try:
             bore = float(item.bore)
             bore2 = float(item.bore2 or 0)
-            (thk, br, ang, cl, ml, ecc, wt, fthk, hdia) = [
+            (thk, br, ang, cl, ml, ecc, wt, fthk, hdia, mlen) = [
                 float(getattr(item, f) or 0) for f in (
                     "thickness", "bend_radius", "angle", "c_len", "m_len",
                     "ecc_drop", "weight", "flange_thickness",
-                    "bolt_hole_dia")]
+                    "bolt_hole_dia", "max_len")]
             holes = int(item.bolt_holes or 0)
         except (TypeError, ValueError):
             raise ValueError("口径与尺寸字段必须是数字")
@@ -1397,7 +1404,7 @@ class ComponentsLibrary:
                 or bore <= 0 or bore2 < 0:
             raise ValueError("口径必须是大于 0 的数字")
         if any((not math.isfinite(v)) or v < 0
-               for v in (thk, br, ang, cl, ml, ecc, wt, fthk, hdia)) \
+               for v in (thk, br, ang, cl, ml, ecc, wt, fthk, hdia, mlen)) \
                 or holes < 0:
             raise ValueError("尺寸字段必须是不小于 0 的有限数字")
         rating = (item.rating or "").strip().upper()
@@ -1424,25 +1431,28 @@ class ComponentsLibrary:
                     "UPDATE sizes SET thickness=?,bend_radius=?,angle=?,"
                     "c_len=?,m_len=?,ecc_drop=?,weight=?,"
                     "bolt_holes=?,flange_thickness=?,bolt_hole_dia=?,"
-                    "bolt_ref_rating=?,root_conn=?,branch_conn=? "
+                    "bolt_ref_rating=?,root_conn=?,branch_conn=?,max_len=? "
                     "WHERE id=?",
                     (thk, br, ang, cl, ml, ecc, wt, holes, fthk, hdia,
                      item.bolt_ref_rating or "",
                      (item.root_conn or "").strip().upper(),
                      (item.branch_conn or "").strip().upper(),
+                     mlen if item.category in ("PIPE", "PIPE-FIXED") else 0,
                      existing[0]))
             else:
                 conn.execute(
                     "INSERT INTO sizes(set_id,bore,bore2,thickness,"
                     "bend_radius,angle,c_len,m_len,ecc_drop,"
                     "rating,weight,bolt_holes,flange_thickness,"
-                    "bolt_hole_dia,bolt_ref_rating,root_conn,branch_conn) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "bolt_hole_dia,bolt_ref_rating,root_conn,branch_conn,"
+                    "max_len) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (tid, bore, bore2, thk, br, ang, cl, ml, ecc,
                      rating, wt, holes, fthk, hdia,
                      item.bolt_ref_rating or "",
                      (item.root_conn or "").strip().upper(),
-                     (item.branch_conn or "").strip().upper()))
+                     (item.branch_conn or "").strip().upper(),
+                     mlen if item.category in ("PIPE", "PIPE-FIXED") else 0))
         item.set_id = tid      # 写回（新建套时调用方立即可引用）
         self.load()
 
