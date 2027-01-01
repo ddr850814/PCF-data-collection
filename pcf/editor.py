@@ -2695,7 +2695,11 @@ def build_chain(chain: ChainModel,
                     f"第 {i + 1} 件（{mi.item_code or cat}）端面 "
                     f"{mi.connection} 不能与 #{owner_kind[0] + 1} 的端面 "
                     f"{tconn} 直接对接：请在元件库「端口对接表」添加该组合")
-        if cat in ("PIPE", "PIPE-FIXED") and it.length <= 0:
+        if cat in ("PIPE", "PIPE-FIXED") and it.length <= 0 \
+                and it.bend_radius <= 0:
+            # 弯管形态（bend_radius>0）长度不参与：占位几何只由 R+θ 决定
+            # （同弯头切线模型），下料长 writer 按弧长程序算——2027-01-01
+            # 定稿「BEND 放置同弯头，不要求用户输长度」
             raise ChainError(
                 f"第 {i + 1} 件（{mi.item_code}）直管长度必须大于 0")
         if cat in ("VALVE", "GASKET", "FLANGE", "FLANGE-BLIND", "CAP",

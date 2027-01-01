@@ -7833,11 +7833,6 @@ class PcfApp:
                     length = float(len_var.get())
                 except ValueError:
                     length = 0.0
-                if length <= 0:
-                    messagebox.showinfo(tr("管线建模"),
-                                        tr("直管长度必须是大于 0 的数字"),
-                                        parent=dlg)
-                    return
                 try:
                     bend_r = float(bend_var.get() or 0)
                 except ValueError:
@@ -7851,9 +7846,9 @@ class PcfApp:
                         tr("弯管半径必须是不小于 0 的数字"), parent=dlg)
                     return
                 if bend_r > 0:
-                    # 弯管形态：转角启用（弯头式几何），输出 BEND 组件。
-                    # 不查 max_len——「最长直管段」只限直管，弯管下料长
-                    # （CUT-PIECE-LENGTH）不属其语义
+                    # 弯管形态（2027-01-01 定稿「放置同弯头，不要求输长
+                    # 度」）：占位几何只由 R+θ 决定，长度输入不参与、不校
+                    # 验；下料长 writer 按弧长 R·θ 程序算
                     if angle_in == 0:
                         messagebox.showinfo(
                             tr("管线建模"),
@@ -7861,16 +7856,24 @@ class PcfApp:
                             parent=dlg)
                         return
                     angle = angle_in
-                elif mi.max_len > 0 and length > mi.max_len:
-                    # 直管形态最长管段约束（2027-01-01）：尺寸行配了上限
-                    # 才限输入，0/未填不限
-                    messagebox.showwarning(
-                        tr("管线建模"),
-                        tr("长度超上限：料号 {c} 最长管段 {m:g} mm"
-                           ).format(c=mi.item_code or mi.category,
-                                    m=mi.max_len),
-                        parent=dlg)
-                    return
+                    length = 0.0
+                else:
+                    if length <= 0:
+                        messagebox.showinfo(
+                            tr("管线建模"),
+                            tr("直管长度必须是大于 0 的数字"),
+                            parent=dlg)
+                        return
+                    if mi.max_len > 0 and length > mi.max_len:
+                        # 直管形态最长管段约束（2027-01-01）：尺寸行配了
+                        # 上限才限输入，0/未填不限
+                        messagebox.showwarning(
+                            tr("管线建模"),
+                            tr("长度超上限：料号 {c} 最长管段 {m:g} mm"
+                               ).format(c=mi.item_code or mi.category,
+                                        m=mi.max_len),
+                            parent=dlg)
+                        return
             if st.get("tap_active") is not None:
                 # TAP 引管（2026-12-30 宿主放宽 + 2026-12-31 方向向量+首件
                 # 放开「任何端面对得上的件」）：起点=预览菜单选定的挂点

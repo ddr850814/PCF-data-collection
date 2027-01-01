@@ -33,6 +33,8 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+import math
+
 from . import geometry
 from .editor import (DEFAULT_SKEYS, ChainModel, bolt_len_description,
                      build_chain, cap_point, open_ends, round_up_len)
@@ -459,8 +461,10 @@ def build_document(chain: ChainModel, reference: str,
         comp = Component(type=type_name)
         comp.attributes.append(_attr("COMPONENT-IDENTIFIER", str(n)))
         if is_bend:
-            # 语料方言：ANGLE=度×100、BEND-RADIUS=D 倍数、CUT-PIECE-LENGTH
-            # 为下料长（用户输入 length）
+            # 语料方言：ANGLE=度×100、BEND-RADIUS=D 倍数。下料长程序算
+            # （2027-01-01 定稿「BEND 放置同弯头，不要求用户输长度」）：
+            # 弧长 R·θ；语料实测 S3D 的 BEND CUT 为所在焊口切段的总长
+            # （Σ直管+Σ弧、段内各件同值），切段合并待后续定稿
             comp.attributes.append(_attr("ANGLE", f"{pi.turn_angle * 100:g}"))
             comp.attributes.append(_attr(
                 "BEND-RADIUS",
@@ -639,8 +643,12 @@ def build_document(chain: ChainModel, reference: str,
         if mi.weight:
             comp.attributes.append(_attr("WEIGHT", f"{mi.weight:g}"))
         if cat == "PIPE":
+            # 弯管（BEND）下料长=弧长 R·θ 程序算（不再取用户输入 length，
+            # 弯管件 length 恒 0）；直管=用户输入长度
+            cut = (pi.item.bend_radius * math.radians(pi.turn_angle)
+                   if is_bend else pi.item.length)
             comp.attributes.append(
-                _attr("CUT-PIECE-LENGTH", f"{pi.item.length:.2f}"))
+                _attr("CUT-PIECE-LENGTH", f"{cut:.2f}"))
         peer_no = n       # 本件组件序号：随后的焊缝 MASTER 都指向它
         pl.components.append(comp)
         # 补板圈（语料 74 例全部 MASTER 指向 TEE-STUB）：跟随挂件记录
