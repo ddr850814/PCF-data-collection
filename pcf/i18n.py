@@ -328,6 +328,14 @@ _EN = {
     "关闭": "Close",
     "弯管 R={r:g} mm · 转角 {a:g}° · 下料 {l:g} mm":
         "Bent pipe R={r:g} mm · turn {a:g}° · cut length {l:g} mm",
+    "弯管 {rt}R={r:g} mm · 弯曲角 {a:g}° · 下料 {l:g} mm":
+        "Bent pipe {rt}R={r:g} mm · bend angle {a:g}° · cut {l:g} mm",
+    "弯管弯曲角须在 0~180° 之间（不含 180°）":
+        "Bend angle must be within 0~180° (180° excluded)",
+    "闭环差 {dt:g}mm：补偿后超料号 {c} 最长管段 {m:g} mm，"
+    "无法自动延长闭合":
+        "Closure gap {dt:g}mm: after compensation item {c} would exceed "
+        "max pipe length {m:g} mm, cannot auto-extend to close",
     "长度 {l:g} mm": "Length {l:g} mm",
     "弯径 {r:g} mm · 弯曲角 {b:g}° · 方位 {a:g}°":
         "Bend radius {r:g} mm · bend angle {b:g}° · heading {a:g}°",

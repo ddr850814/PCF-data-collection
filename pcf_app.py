@@ -2601,9 +2601,15 @@ class PcfApp:
         from pcf.editor import elbow_radius, tee_c, tee_m
         if mi.category in ("PIPE", "PIPE-FIXED"):
             if item.bend_radius > 0:
-                txt = tr("弯管 R={r:g} mm · 转角 {a:g}° · 下料 {l:g} mm") \
-                    .format(r=item.bend_radius, a=item.angle,
-                            l=item.length)
+                # 弯管：显示倍率（原值）+ 弯曲角 + 程序算的弧长下料长
+                # （复查修复：原显示 item.length——弯管恒 0 且「转角」
+                # 取了方位角 angle，两处都错）
+                th = item.bend_angle if item.bend_angle > 0 else 90.0
+                ratio = (f"{item.bend_ratio:g}D " if item.bend_ratio > 0
+                         else "")
+                txt = tr("弯管 {rt}R={r:g} mm · 弯曲角 {a:g}° · 下料 {l:g} mm")\
+                    .format(rt=ratio, r=item.bend_radius, a=th,
+                            l=item.bend_radius * math.radians(th))
             else:
                 txt = tr("长度 {l:g} mm").format(l=item.length)
         elif mi.category == "ELBOW":
@@ -5623,8 +5629,11 @@ class PcfApp:
             def refresh_bores():
                 tree.delete(*tree.get_children())
                 for b, od in lib.bores_with_od():
-                    tree.insert("", END, values=(bore_label(b, lib.unit),
-                                                 f"{od:g}" if od else ""))
+                    # iid 存裸口径值：删除/改外径按 iid 定位，不依赖
+                    # 可见行序（tree.index 在将来加排序时会错位）
+                    tree.insert("", END, iid=f"{b:g}",
+                                values=(bore_label(b, lib.unit),
+                                        f"{od:g}" if od else ""))
 
             def add_bore():
                 s = simpledialog.askstring(
@@ -5647,17 +5656,13 @@ class PcfApp:
                 sel = tree.selection()
                 if not sel:
                     return
-                b, od = tree.item(sel[0], "values")
-                rows = lib.bores_with_od()
-                bore = next((r for r in rows
-                             if bore_label(r[0], lib.unit) == b), None)
-                if bore is None:
-                    return
+                bore = float(sel[0])          # iid = 裸口径值
+                cur = dict(lib.bores_with_od()).get(bore, 0.0)
                 s = simpledialog.askstring(
                     tr("改外径"),
                     tr("DN{b:g} 实际外径（mm，0/空=未录）：").format(
-                        b=bore[0]), parent=w,
-                    initialvalue=(f"{bore[1]:g}" if bore[1] else ""))
+                        b=bore), parent=w,
+                    initialvalue=(f"{cur:g}" if cur else ""))
                 if s is None:
                     return
                 try:
@@ -5667,7 +5672,7 @@ class PcfApp:
                                            tr("外径必须是数字"), parent=w)
                     return
                 try:
-                    lib.add_bore(bore[0], v)
+                    lib.add_bore(bore, v)
                 except ValueError as exc:
                     messagebox.showwarning(tr("管径表"), str(exc), parent=w)
                     return
@@ -5677,8 +5682,7 @@ class PcfApp:
                 sel = tree.selection()
                 if sel:
                     try:
-                        lib.remove_bore(lib.bores_with_od()[
-                            tree.index(sel[0])][0])
+                        lib.remove_bore(float(sel[0]))   # iid = 裸口径值
                     except ValueError as exc:
                         messagebox.showwarning(tr("管径表"), str(exc),
                                                parent=w)
@@ -7751,6 +7755,19 @@ class PcfApp:
                             parent=dlg)
                         return
                     st["items"][ni].length += delta
+                    _cl_max = ni_it.material.max_len
+                    if _cl_max > 0 and st["items"][ni].length > _cl_max:
+                        # 闭环补偿也要守最长管段（复查修复：原直接加长
+                        # 绕过 max_len 校验）
+                        st["items"][ni].length -= delta
+                        messagebox.showinfo(
+                            tr("闭环检测"),
+                            tr("闭环差 {dt:g}mm：补偿后超料号 {c} 最长管段"
+                               " {m:g} mm，无法自动延长闭合").format(
+                                dt=delta, c=ni_it.material.item_code,
+                                m=_cl_max),
+                            parent=dlg)
+                        return
                 elif s_proj >= dl - 0.5:
                     pass              # 自然闭环：只绑定不补偿
                 else:
@@ -7780,6 +7797,18 @@ class PcfApp:
                             parent=dlg)
                         return
                     t.length += delta
+                    if t.material.max_len > 0 \
+                            and t.length > t.material.max_len:
+                        # 闭环补偿守最长管段（复查修复，同本侧分支）
+                        t.length -= delta
+                        messagebox.showinfo(
+                            tr("闭环检测"),
+                            tr("闭环差 {dt:g}mm：补偿后超料号 {c} 最长管段"
+                               " {m:g} mm，无法自动延长闭合").format(
+                                dt=delta, c=t.material.item_code,
+                                m=t.material.max_len),
+                            parent=dlg)
+                        return
                 # 绑定闭环：两端从开放端集合消失（橙圈消失、不可放置）
                 st["items"][ni].close_owner = a.owner
                 st["items"][ni].close_kind = a.kind
@@ -7893,6 +7922,7 @@ class PcfApp:
                         tr("弯管倍率必须是不小于 0 的数字"), parent=dlg)
                     return
                 bend_ratio = 0.0
+                bend_angle = 0.0
                 if bend_r > 0:
                     # 弯管形态（2027-01-01 定稿「放置同弯头，不要求输长
                     # 度」）：占位几何只由 R+θ 决定，长度输入不参与、不校
@@ -7915,7 +7945,11 @@ class PcfApp:
                             tr("弯管转角必须是非零度数"),
                             parent=dlg)
                         return
-                    angle = angle_in
+                    # 转角=弯曲角（ChainItem.bend_angle，write ANGLE 用它；
+                    # 复查修复：原落 angle=方位角——填 45 只转出腿方向、
+                    # 几何仍按 90° 弯，非 90° 弯管做不出来）。方位角保持
+                    # 默认 90（ChainItem.angle 缺省值），90° 弯行为不变
+                    bend_angle = angle_in
                     length = 0.0
                 else:
                     if length <= 0:
@@ -7969,6 +8003,8 @@ class PcfApp:
                                              if mi.category == "PIPE" else 0,
                                              bend_ratio=bend_ratio
                                              if mi.category == "PIPE" else 0,
+                                             bend_angle=bend_angle
+                                             if mi.category == "PIPE" else 0,
                                              ref_leg=_ref_tap,
                                              stem_dir=stem,
                                              flat_dir=flat,
@@ -8011,6 +8047,8 @@ class PcfApp:
                                              if mi.category == "PIPE" else 0,
                                              bend_ratio=bend_ratio
                                              if mi.category == "PIPE" else 0,
+                                             bend_angle=bend_angle
+                                             if mi.category == "PIPE" else 0,
                                              ref_leg=ref_now,
                                              stem_dir=stem,
                                              flat_dir=flat))
@@ -8047,13 +8085,16 @@ class PcfApp:
                                        tr("参数必须是数字"), parent=dlg)
                 return False
             if cat == "PIPE" and it.bend_radius > 0:
-                # 弯管件：值=新转角
-                if not (-360.0 <= v <= 360.0) or v == 0:
-                    messagebox.showwarning(tr("管线建模"),
-                                           tr("弯管转角范围 -360~360 非零"),
-                                           parent=dlg)
+                # 弯管件：值=新弯曲角（bend_angle，write ANGLE/几何都用它；
+                # 复查修复：原落 angle=方位角——改值只转出腿方向不改变
+                # 弯曲几何，非 90° 弯管改不出来）
+                if not (0.0 < v < 180.0):
+                    messagebox.showwarning(
+                        tr("管线建模"),
+                        tr("弯管弯曲角须在 0~180° 之间（不含 180°）"),
+                        parent=dlg)
                     return False
-                st["items"][i] = _dc_replace(it, angle=v)
+                st["items"][i] = _dc_replace(it, bend_angle=v)
             elif cat in ("PIPE", "PIPE-FIXED"):
                 if v <= 0:
                     messagebox.showwarning(tr("管线建模"),
