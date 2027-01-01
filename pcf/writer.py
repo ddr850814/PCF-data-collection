@@ -519,14 +519,15 @@ def build_document(chain: ChainModel, reference: str,
         comp = Component(type=type_name)
         comp.attributes.append(_attr("COMPONENT-IDENTIFIER", str(n)))
         if is_bend:
-            # 语料方言：ANGLE=度×100、BEND-RADIUS=D 倍数。下料长程序算
-            # （2027-01-01 定稿「BEND 放置同弯头，不要求用户输长度」）：
-            # 弧长 R·θ；语料实测 S3D 的 BEND CUT 为所在焊口切段的总长
-            # （Σ直管+Σ弧、段内各件同值），切段合并待后续定稿
+            # 语料方言：ANGLE=度×100、BEND-RADIUS=D 倍数（D 分母=实际外径
+            # ——语料实测 DN20 弯 R80.01=3D(80.01÷26.9Ø)，旧代码除 DN 得
+            # 4D 系分母错误，2027-01-01 修正）：倍率原值直接写（放置输入
+            # 即倍率）；旧档无倍率（ratio=0）回退 R/DN 算法。下料长程序
+            # 算（弧长 R·θ）；切段共享见 _pipe_segments
             comp.attributes.append(_attr("ANGLE", f"{pi.turn_angle * 100:g}"))
-            comp.attributes.append(_attr(
-                "BEND-RADIUS",
-                f"{pi.item.bend_radius / mi.bore:g}D"))
+            br = (f"{pi.item.bend_ratio:g}D" if pi.item.bend_ratio > 0
+                  else f"{pi.item.bend_radius / mi.bore:g}D")
+            comp.attributes.append(_attr("BEND-RADIUS", br))
             comp.attributes.append(AttrLine(_centre_point_line(pi.centre)))
         if cat in ("OLET", "TEE-STUB"):
             # 语料：OLET/TEE-STUB 无 END-POINT，CENTRE-POINT（TEE-STUB

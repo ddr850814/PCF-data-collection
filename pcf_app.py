@@ -5604,20 +5604,27 @@ class PcfApp:
                 refresh()
 
         def bore_table_dialog():
-            """管径表管理：列表 + 添加/删除（元件库全部口径取自此表）"""
+            """管径表管理：列表 + 添加/删除（元件库全部口径取自此表）；
+            od=实际外径 mm（弯管倍率 D 分母，2027-01-01），选中行可改"""
             w = ttkb.Toplevel(dlg)
             w.title(tr("管径表") + f"  [{lib.lib_name}·"
                     f"{UNIT_TEXTS.get(lib.unit, lib.unit)}]")
             w.transient(dlg)
             w.grab_set()
-            w.geometry("300x420")
-            lb = tk.Listbox(w, exportselection=False)
-            lb.pack(fill=BOTH, expand=True, padx=10, pady=(10, 4))
+            w.geometry("360x460")
+            cols = ("bore", "od")
+            tree = ttkb.Treeview(w, columns=cols, show="headings", height=14)
+            for cid, (text, wd) in zip(cols, ((tr("口径"), 110),
+                                              (tr("外径(mm,0=未录)"), 150))):
+                tree.heading(cid, text=text)
+                tree.column(cid, width=wd, anchor=CENTER)
+            tree.pack(fill=BOTH, expand=True, padx=10, pady=(10, 4))
 
             def refresh_bores():
-                lb.delete(0, END)
-                for b in lib.bores():
-                    lb.insert(END, bore_label(b, lib.unit))
+                tree.delete(*tree.get_children())
+                for b, od in lib.bores_with_od():
+                    tree.insert("", END, values=(bore_label(b, lib.unit),
+                                                 f"{od:g}" if od else ""))
 
             def add_bore():
                 s = simpledialog.askstring(
@@ -5626,7 +5633,8 @@ class PcfApp:
                     else tr("口径值（英寸）："), parent=w)
                 if s:
                     try:
-                        # 只收纯数字（不再解析 DN/引号前缀）
+                        # 只收纯数字（不再解析 DN/引号前缀）；外径留空，
+                        # 选中行「改外径」补录
                         lib.add_bore(float(s.strip()))
                     except ValueError as exc:
                         messagebox.showwarning(tr("管径表"),
@@ -5634,11 +5642,43 @@ class PcfApp:
                         return
                     refresh_bores()
 
+            def edit_od():
+                """选中行改实际外径（od=0/清空=未录）。"""
+                sel = tree.selection()
+                if not sel:
+                    return
+                b, od = tree.item(sel[0], "values")
+                rows = lib.bores_with_od()
+                bore = next((r for r in rows
+                             if bore_label(r[0], lib.unit) == b), None)
+                if bore is None:
+                    return
+                s = simpledialog.askstring(
+                    tr("改外径"),
+                    tr("DN{b:g} 实际外径（mm，0/空=未录）：").format(
+                        b=bore[0]), parent=w,
+                    initialvalue=(f"{bore[1]:g}" if bore[1] else ""))
+                if s is None:
+                    return
+                try:
+                    v = float(s.strip() or 0)
+                except ValueError:
+                    messagebox.showwarning(tr("管径表"),
+                                           tr("外径必须是数字"), parent=w)
+                    return
+                try:
+                    lib.add_bore(bore[0], v)
+                except ValueError as exc:
+                    messagebox.showwarning(tr("管径表"), str(exc), parent=w)
+                    return
+                refresh_bores()
+
             def del_bore():
-                sel = lb.curselection()
+                sel = tree.selection()
                 if sel:
                     try:
-                        lib.remove_bore(lib.bores()[sel[0]])
+                        lib.remove_bore(lib.bores_with_od()[
+                            tree.index(sel[0])][0])
                     except ValueError as exc:
                         messagebox.showwarning(tr("管径表"), str(exc),
                                                parent=w)
@@ -5648,6 +5688,8 @@ class PcfApp:
             btns2.pack(fill=X, padx=10, pady=(2, 10))
             ttkb.Button(btns2, text=tr("添加..."),
                         command=add_bore).pack(side=LEFT, padx=2)
+            ttkb.Button(btns2, text=tr("改外径..."),
+                        command=edit_od).pack(side=LEFT, padx=2)
             ttkb.Button(btns2, text=tr("删除"),
                         command=del_bore,
                         bootstyle=(DANGER, OUTLINE)).pack(side=LEFT, padx=2)
@@ -7025,12 +7067,13 @@ class PcfApp:
         angle_entry = _numeric_entry(placef, angle_var, width=9,
                                      negative=True)
         angle_entry.grid(row=1, column=3, sticky=W, padx=(4, 0), pady=(4, 0))
-        ttkb.Label(placef, text=tr("弯管半径(mm,空=直管)")).grid(
+        ttkb.Label(placef, text=tr("弯管倍率(D,空=直管)")).grid(
             row=2, column=0, sticky=W)
         bend_var = tk.StringVar()
         bend_entry = _numeric_entry(placef, bend_var, width=9)
         bend_entry.grid(row=2, column=1, sticky=W, padx=(4, 0))
-        # 弯管半径填值/清空即重算放置提示（直管弯管形态要转角输入）
+        # 弯管倍率填值/清空即重算放置提示（直管弯管形态要转角输入）；
+        # R=倍率×实际外径（od 查管径表，未录时放置报错）
         bend_var.trace_add("write", lambda *_a: refresh_turn())
         # 支管台/支撑点/TAP 全部预览驱动（2026-12-30 定稿「都从预览里
         # 上，不加到面板里」）：预览点直管段弹统一菜单（挂支管台/加
@@ -7556,7 +7599,8 @@ class PcfApp:
                     tr("偏心落差 {e:g}mm｜平侧朝向=转角：0° 朝下、"
                        "180° 朝上").format(e=mi.ecc_drop))
             else:
-                # 弯管形态的直管同样要转角：填了弯管半径即启用转角输入
+                # 弯管形态的直管同样要转角：填了弯管倍率即启用转角输入
+                # （2027-01-01 起输入=倍率 D，R=倍率×实际外径）
                 bend_r = 0.0
                 if cat == "PIPE" and bend_var.get().strip():
                     try:
@@ -7567,9 +7611,12 @@ class PcfApp:
                     angle_entry.config(state=NORMAL)
                     if not angle_var.get().strip():
                         angle_var.set("90")
+                    od = comps.od_of(mi.bore)
+                    r_txt = (f"{bend_r:g}D×OD{od:g}={bend_r * od:g}mm"
+                             if od > 0 else f"{bend_r:g}D（未录外径）")
                     dir_hint_var.set(
-                        tr("弯管 R={r:g}mm（转角=绕轴弯曲角，右手定则）")
-                        .format(r=bend_r))
+                        tr("弯管 {t}（转角=绕轴弯曲角，右手定则）")
+                        .format(t=r_txt))
                 elif st.get("tap_active") is not None \
                         and cat in ("PIPE", "PIPE-FIXED"):
                     # TAP 取位态（2026-12-31 定稿「方向走弹窗向量」）：
@@ -7837,18 +7884,31 @@ class PcfApp:
                     bend_r = float(bend_var.get() or 0)
                 except ValueError:
                     messagebox.showwarning(
-                        tr("管线建模"), tr("弯管半径必须是数字"),
+                        tr("管线建模"), tr("弯管倍率必须是数字"),
                         parent=dlg)
                     return
                 if bend_r < 0:
                     messagebox.showwarning(
                         tr("管线建模"),
-                        tr("弯管半径必须是不小于 0 的数字"), parent=dlg)
+                        tr("弯管倍率必须是不小于 0 的数字"), parent=dlg)
                     return
+                bend_ratio = 0.0
                 if bend_r > 0:
                     # 弯管形态（2027-01-01 定稿「放置同弯头，不要求输长
                     # 度」）：占位几何只由 R+θ 决定，长度输入不参与、不校
-                    # 验；下料长 writer 按弧长 R·θ 程序算
+                    # 验；下料长 writer 按弧长 R·θ 程序算。
+                    # 输入=倍率（D）：R=倍率×实际外径 od（管径表查，
+                    # 未录外径的口径拒绝放置），倍率原值另存供写出
+                    od = comps.od_of(mi.bore)
+                    if od <= 0:
+                        messagebox.showwarning(
+                            tr("管线建模"),
+                            tr("管径表未录 DN{b:g} 实际外径：弯管倍率换"
+                               "算 R=倍率×外径，请先到元件库管径表补录"
+                               ).format(b=mi.bore), parent=dlg)
+                        return
+                    bend_ratio = bend_r
+                    bend_r = bend_r * od
                     if angle_in == 0:
                         messagebox.showinfo(
                             tr("管线建模"),
@@ -7907,6 +7967,8 @@ class PcfApp:
                                              leg=valve_leg,
                                              bend_radius=bend_r
                                              if mi.category == "PIPE" else 0,
+                                             bend_ratio=bend_ratio
+                                             if mi.category == "PIPE" else 0,
                                              ref_leg=_ref_tap,
                                              stem_dir=stem,
                                              flat_dir=flat,
@@ -7946,6 +8008,8 @@ class PcfApp:
                                              on_branch=e.kind == "branch",
                                              leg=valve_leg,
                                              bend_radius=bend_r
+                                             if mi.category == "PIPE" else 0,
+                                             bend_ratio=bend_ratio
                                              if mi.category == "PIPE" else 0,
                                              ref_leg=ref_now,
                                              stem_dir=stem,

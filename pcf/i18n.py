@@ -662,6 +662,22 @@ _EN = {
     "直管长度(mm)": "Pipe length (mm)",
     "转角(°)": "Turn angle (°)",
     "弯管半径(mm,空=直管)": "Bend radius (mm, blank = straight pipe)",
+    "弯管倍率(D,空=直管)": "Bend ratio (D, blank = straight pipe)",
+    "弯管倍率必须是数字": "Bend ratio must be numeric",
+    "弯管倍率必须是不小于 0 的数字":
+        "Bend ratio must be a number ≥ 0",
+    "管径表未录 DN{b:g} 实际外径：弯管倍率换算 R=倍率×外径，"
+    "请先到元件库管径表补录":
+        "OD not recorded for DN{b:g} in bore table: bend R = ratio × OD, "
+        "record the OD first in the component library bore table",
+    "弯管 {t}（转角=绕轴弯曲角，右手定则）":
+        "Bend {t} (turn = bend angle about the axis, right-hand rule)",
+    "外径(mm,0=未录)": "OD mm (0 = not set)",
+    "改外径...": "Set OD...",
+    "改外径": "Set OD",
+    "DN{b:g} 实际外径（mm，0/空=未录）：":
+        "DN{b:g} outside diameter (mm, 0/blank = not set): ",
+    "外径必须是数字": "OD must be numeric",
     "距段起点(mm)": "From segment start (mm)",
     "开放端口：在预览里点橙色 ○ 标记（继续画管／挂管口／接图线）":
         "Open ends: click the orange ○ marks in preview "

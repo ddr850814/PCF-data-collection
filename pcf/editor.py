@@ -92,6 +92,37 @@ DEFAULT_BORE_TABLE_INCH = (0.125, 0.25, 0.375, 0.5, 0.75, 1.0, 1.25, 1.5,
                            12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 30.0, 36.0,
                            42.0, 48.0)
 
+# 口径 → 标准实际外径 mm（2027-01-01 弯管倍率定稿「D 分母=实际外径」：
+# 语料实测 DN20 弯 R80.01=3D（80.01÷26.9）、DN25 弯 R100.2=3D（÷33.7）
+# ——除 DN 得 4D 是错的；公制=EN 10220 系列，英制=NPS 外径恒定值
+# ASME B36.10）。管径表 od 列种子按此预填，可手工改录非标外径
+_BORE_OD_MM = {
+    6: 10.2, 8: 13.5, 10: 17.2, 15: 21.3, 20: 26.9, 25: 33.7,
+    32: 42.4, 40: 48.3, 50: 60.3, 65: 76.1, 80: 88.9, 90: 101.6,
+    100: 114.3, 125: 139.7, 150: 168.3, 200: 219.1, 250: 273.0,
+    300: 323.9, 350: 355.6, 400: 406.4, 450: 457.0, 500: 508.0,
+    600: 610.0, 700: 711.0, 800: 813.0, 900: 914.0, 1000: 1016.0,
+    1200: 1219.0, 1400: 1422.0, 1600: 1626.0, 1800: 1829.0,
+    2000: 2032.0,
+}
+_BORE_OD_INCH = {
+    0.125: 10.3, 0.25: 13.7, 0.375: 17.1, 0.5: 21.3, 0.75: 26.9,
+    1.0: 33.4, 1.25: 42.2, 1.5: 48.3, 2.0: 60.3, 2.5: 73.0,
+    3.0: 88.9, 3.5: 101.6, 4.0: 114.3, 5.0: 141.3, 6.0: 168.3,
+    8.0: 219.1, 10.0: 273.0, 12.0: 323.9, 14.0: 355.6, 16.0: 406.4,
+    18.0: 457.0, 20.0: 508.0, 24.0: 610.0, 30.0: 762.0, 36.0: 914.0,
+    42.0: 1067.0, 48.0: 1219.0,
+}
+
+
+def _seed_od(bore: float, unit: str) -> float:
+    """口径 → 种子外径（库单位族查表；表外口径=0 未录）。"""
+    table = _BORE_OD_MM if unit == "MM" else _BORE_OD_INCH
+    for k, v in table.items():
+        if abs(bore - k) < 0.05:
+            return v
+    return 0.0
+
 # 旧单库（components.db/specs.db）迁移注册名
 DEFAULT_LIB_NAME = "默认"
 
@@ -589,8 +620,12 @@ class ChainItem:
     on_branch: bool = False     # True=接驳父件支管端
     host: int = -1              # 挂件模式：宿主 PIPE 序号（>=0）
     host_pos: float = 0.0       # 挂点距宿主段起点 mm
-    bend_radius: float = 0.0    # PIPE 弯管：>0=弯制（BEND），R mm 现场
-                                # 定；angle 即弯角
+    bend_radius: float = 0.0    # PIPE 弯管：>0=弯制（BEND），R mm（=倍率
+                                # ×od 换算存）；angle 即弯角
+    bend_ratio: float = 0.0     # 弯管倍率原值（D；2027-01-01 定稿「弯管
+                                # 半径填倍率」：放置输入即倍率，R=bend_ratio
+                                # ×实际外径 od 换算 mm 存 bend_radius；0=未
+                                # 记录（旧档），写出 BEND-RADIUS 回退 R/DN）
     stem_dir: str | None = None  # VALVE：阀柄方向名（SPINDLE-DIRECTION
                                  # 原文 UP/DOWN/NORTH/SOUTH/EAST/WEST）；
                                  # None=不写行（渲染不画柄）
@@ -907,8 +942,27 @@ class ComponentsLibrary:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS bore_table (
                 bore REAL PRIMARY KEY
-                    CHECK(typeof(bore) IN ('integer','real'))
+                    CHECK(typeof(bore) IN ('integer','real')),
+                od REAL NOT NULL DEFAULT 0
+                    CHECK(typeof(od) IN ('integer','real'))
             )""")
+        # 旧库补 od 列（2027-01-01 弯管倍率）：口径已有行的 od=0，按标准
+        # 外径表回填一次（用户手填过非标值不覆盖——od=0 即未录）
+        if "od" not in {r[1] for r in conn.execute(
+                "PRAGMA table_info(bore_table)").fetchall()}:
+            try:
+                conn.execute("ALTER TABLE bore_table ADD COLUMN od "
+                             "REAL NOT NULL DEFAULT 0")
+                for r in conn.execute(
+                        "SELECT bore FROM bore_table").fetchall():
+                    od = _seed_od(float(r[0]), self._unit)
+                    if od > 0:
+                        conn.execute(
+                            "UPDATE bore_table SET od=? WHERE bore=?",
+                            (od, r[0]))
+                conn.commit()
+            except sqlite3.OperationalError:
+                pass
         # 管径表种子只做一次（复查修复：原按「表为空」判定，用户删光口径
         # 重开会被重新播种污染自维护表）——meta 标记已初始化
         seeded = conn.execute(
@@ -919,8 +973,10 @@ class ComponentsLibrary:
                 seed = (DEFAULT_BORE_TABLE if self._unit == "MM"
                         else DEFAULT_BORE_TABLE_INCH)
                 conn.executemany(
-                    "INSERT OR IGNORE INTO bore_table(bore) VALUES(?)",
-                    [(float(b),) for b in seed])
+                    "INSERT OR IGNORE INTO bore_table(bore,od) "
+                    "VALUES(?,?)",
+                    [(float(b), _seed_od(float(b), self._unit))
+                     for b in seed])
             conn.execute("INSERT OR IGNORE INTO meta(key,value) "
                          "VALUES('bore_seeded','1')")
             conn.commit()
@@ -1151,17 +1207,46 @@ class ComponentsLibrary:
             return [float(r[0]) for r in conn.execute(
                 "SELECT bore FROM bore_table ORDER BY bore").fetchall()]
 
-    def add_bore(self, bore: float) -> bool:
+    def bores_with_od(self) -> list[tuple[float, float]]:
+        """[(bore, od)]：od=实际外径 mm（0=未录；弯管倍率 D 分母）。"""
+        with self._connect() as conn:
+            return [(float(r[0]), float(r[1] or 0)) for r in conn.execute(
+                "SELECT bore,od FROM bore_table ORDER BY bore").fetchall()]
+
+    def od_of(self, bore: float) -> float:
+        """口径 → 实际外径 mm（0=未录/口径不在表；弯管倍率 D 分母）。"""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT od FROM bore_table WHERE ABS(bore-?)<0.05",
+                (round(float(bore), 1),)).fetchone()
+            return float(row[0] or 0) if row else 0.0
+
+    def add_bore(self, bore: float, od: float | None = None) -> bool:
         try:
             v = float(bore)
         except (TypeError, ValueError):
             raise ValueError("口径必须是数字")
         if not math.isfinite(v) or v <= 0:
             raise ValueError("口径必须是大于 0 的数字")
+        od_v = None
+        if od is not None:
+            try:
+                od_v = float(od)
+            except (TypeError, ValueError):
+                raise ValueError("外径必须是数字")
+            if not math.isfinite(od_v) or od_v < 0:
+                raise ValueError("外径必须是不小于 0 的数字")
         try:
             with self._connect() as conn:
-                conn.execute("INSERT OR IGNORE INTO bore_table(bore) "
-                             "VALUES(?)", (round(v, 1),))
+                if od_v is not None:
+                    # 带外径：重录即覆盖（od=0=清除回未录）
+                    conn.execute(
+                        "INSERT INTO bore_table(bore,od) VALUES(?,?) "
+                        "ON CONFLICT(bore) DO UPDATE SET od=excluded.od",
+                        (round(v, 1), od_v))
+                else:
+                    conn.execute("INSERT OR IGNORE INTO bore_table(bore) "
+                                 "VALUES(?)", (round(v, 1),))
             return True
         except sqlite3.Error:
             return False
@@ -1718,9 +1803,13 @@ class ComponentsLibrary:
                 with self._connect() as conn:
                     for v in (r.bore, r.bore2):
                         if v:
+                            # 导入补口径顺带播标准外径种子（非标口径 od=0
+                            # 未录；已有行 OR IGNORE 不动）
                             conn.execute(
-                                "INSERT OR IGNORE INTO bore_table(bore) "
-                                "VALUES(?)", (round(v, 1),))
+                                "INSERT OR IGNORE INTO bore_table(bore,od) "
+                                "VALUES(?,?)",
+                                (round(v, 1),
+                                 _seed_od(round(v, 1), self._unit)))
                 # 同料号同口径尺寸冲突检测：覆盖保留最新，差异 >1mm 汇报
                 tid_old = next((s.set_id for s in self.sets
                                 if s.category == cat and s.item_code == code
