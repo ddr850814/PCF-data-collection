@@ -118,6 +118,51 @@ def _end_bore(pi, at_p1: bool) -> float:
     return mi.bore
 
 
+def _pipe_body(pi) -> bool:
+    """管身件（PIPE 直管/弯管）：S3D 切段成员。PIPE-FIXED 是定尺独立
+    件不并段；挂件/TAP 引管由调用方另行排除。"""
+    return pi.item.material.category == "PIPE"
+
+
+def _pipe_segments(placed) -> tuple[dict[int, int], dict[int, float]]:
+    """S3D 切段（2027-01-01 定稿「弯管直管接头不出焊，段内共享 CUT」）：
+    管身件（PIPE 直/弯）被无焊接头串成一根下料管——弯管×管身接头无焊
+    （同一根管弯制），直管×直管有焊=两根料分段，分支/元件/挂件/TAP 引
+    管是段边界。返回 (管身链节点序号→段号, 段号→段总长)；段总长=
+    Σ直管长+Σ弧长 R·θ，段内全部件写出时共享同一 UCI 与同一
+    CUT-PIECE-LENGTH（语料实证 371 条 BEND 段内 UCI/CUT 双共享，
+    切管表 cutlist 按「同 UCI+同 CUT」归组）。"""
+    seg_of: dict[int, int] = {}
+    last_chain = -1
+    nseg = -1
+    for i, pi in enumerate(placed):
+        it = pi.item
+        if it.host >= 0:
+            continue                     # 挂件不占链节点
+        if it.tap_host >= 0:
+            last_chain = i               # TAP 引管独立段（不并段）
+            continue
+        if _pipe_body(pi):
+            peer = (it.parent if not it.on_branch and it.parent >= 0
+                    else (-1 if it.on_branch else last_chain))
+            join = (peer >= 0 and peer in seg_of
+                    and (it.bend_radius > 0
+                         or placed[peer].item.bend_radius > 0))
+            if join:
+                seg_of[i] = seg_of[peer]
+            else:
+                nseg += 1
+                seg_of[i] = nseg
+        last_chain = i
+    seg_len: dict[int, float] = {}
+    for i, s in seg_of.items():
+        pi = placed[i]
+        arc = (pi.item.bend_radius * math.radians(pi.turn_angle)
+               if pi.item.bend_radius > 0 else pi.item.length)
+        seg_len[s] = seg_len.get(s, 0.0) + arc
+    return seg_of, seg_len
+
+
 def _auto_welds(placed, chain=None) -> dict[int, list[tuple]]:
     """接头自动焊点预计算：{peer 在 placed 中的序号: [(焊点坐标, 口径)]}。
 
@@ -161,6 +206,15 @@ def _auto_welds(placed, chain=None) -> dict[int, list[tuple]]:
                     (pi.p1, _end_bore(pi, at_p1=True)))
             continue
         if peer >= len(placed):
+            continue
+        # 弯管×管身接头不出焊（2027-01-01 S3D 切段定稿）：弯管与相邻直
+        # 管/弯管是同一根下料管（无焊口、共享 UCI+CUT）；直管×直管照
+        # 出焊（两根管对焊），分支接驳/元件接头不属切段照常判焊。
+        # TAP 引管出端接头照常（TAP 链独立段）
+        if not it.on_branch and it.tap_host < 0 and _pipe_body(pi) \
+                and _pipe_body(placed[peer]) \
+                and (it.bend_radius > 0
+                     or placed[peer].item.bend_radius > 0):
             continue
         # 焊缝端面判定分端取值：parent 出端 × child 入端（法兰按根端/
         # 密封端，见 _weld_conn——管件×法兰根部接头出焊，密封侧接头
@@ -442,6 +496,10 @@ def build_document(chain: ChainModel, reference: str,
     n = 0
     comp_no: dict[int, int] = {}     # placed 序号 → 组件序号（BOLT MASTER 用）
     flow_arrows: list[tuple[tuple, str]] = []   # 流向箭头锚（循环后写）
+    # S3D 切段（2027-01-01 定稿）：段内管身件共享同一 UCI 与同一
+    # CUT-PIECE-LENGTH（段总长=Σ直管+Σ弧）
+    seg_of, seg_len = _pipe_segments(placed)
+    seg_uci: dict[int, str] = {}
     for idx, pi in enumerate(placed, 1):
         n += 1
         comp_no[idx - 1] = n
@@ -611,7 +669,14 @@ def build_document(chain: ChainModel, reference: str,
             flow_arrows.append((_mid, pi.item.flow))
         if pi.item.direction:
             comp.attributes.append(_attr("DIRECTION", pi.item.direction))
-        comp.attributes.append(_attr("UCI", _new_uci()))
+        # UCI：切段件共享同一号（S3D 一根下料管多段记录同 UCI，切管表
+        # 按此归组）；其余件每件独立
+        _seg = seg_of.get(idx - 1)
+        if _seg is not None:
+            uci = seg_uci.setdefault(_seg, _new_uci())
+        else:
+            uci = _new_uci()
+        comp.attributes.append(_attr("UCI", uci))
         # 规格组（动态字段集+件级覆盖，2026-12-29 语料实锤改零件级：五个
         # SPEC 每件一行且同管线内值变化——件级 spec_overrides 非空值优先
         # 于管线默认，None/UNDEFINED 等显式值照写；空值不写行）
@@ -643,10 +708,14 @@ def build_document(chain: ChainModel, reference: str,
         if mi.weight:
             comp.attributes.append(_attr("WEIGHT", f"{mi.weight:g}"))
         if cat == "PIPE":
-            # 弯管（BEND）下料长=弧长 R·θ 程序算（不再取用户输入 length，
-            # 弯管件 length 恒 0）；直管=用户输入长度
-            cut = (pi.item.bend_radius * math.radians(pi.turn_angle)
-                   if is_bend else pi.item.length)
+            # 下料长（S3D 切段，2027-01-01 定稿）：切段件共享段总长
+            # （Σ直管+Σ弧）；段外直管=自己长；弯管段=弧长 R·θ 程序算
+            # （弯管件 length 恒 0）
+            if _seg is not None:
+                cut = seg_len[_seg]
+            else:
+                cut = (pi.item.bend_radius * math.radians(pi.turn_angle)
+                       if is_bend else pi.item.length)
             comp.attributes.append(
                 _attr("CUT-PIECE-LENGTH", f"{cut:.2f}"))
         peer_no = n       # 本件组件序号：随后的焊缝 MASTER 都指向它
