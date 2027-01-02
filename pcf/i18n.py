@@ -871,15 +871,14 @@ _EN = {
     "支管表...": "Branch Table...",
     "支管表": "Branch Table",
     "支\\主": "B\\R",
-    "列=主管径，行=支管径；双击格内输入（O=支管台,S=短节,T=三通，逗号分"
-    "隔，空=不允许），回车确认 Esc 取消；右键选格，Shift+右键范围选（选"
-    "中后双击=输入应用到全部所选）；Ctrl+C/V 复制粘贴":
-        "Columns = run bore, rows = branch bore; double-click to edit in "
-        "the cell (O=olet, S=stub, T=tee, comma separated, empty = not "
-        "allowed), Enter to confirm, Esc to cancel; right-click to "
-        "select, Shift+right-click for range (with cells selected, "
-        "double-click = input applied to all selected); Ctrl+C/V to "
-        "copy/paste",
+    "列=主管径，行=支管径；单击=复选框选择，双击=格内输入（O=支管台,S="
+    "短节,T=三通，空=不允许）；右键选格，Shift+右键范围选（选中后双击=输"
+    "入应用到全部所选）；Ctrl+C/V 复制粘贴":
+        "Columns = run bore, rows = branch bore; single-click = checkbox "
+        "dialog, double-click = edit in the cell (O=olet, S=stub, T=tee, "
+        "empty = not allowed); right-click to select, Shift+right-click "
+        "for range (with cells selected, double-click = input applied to "
+        "all selected); Ctrl+C/V to copy/paste",
     "支管台": "Olet",
     "支管短节": "Stub-in",
     "三通": "Tee",

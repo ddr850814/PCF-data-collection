@@ -6004,11 +6004,10 @@ class PcfApp:
         w.transient(parent)
         w.grab_set()
         w.geometry("940x600")
-        ttkb.Label(w, text=tr("列=主管径，行=支管径；双击格内输入"
-                              "（O=支管台,S=短节,T=三通，逗号分隔，空=不允"
-                              "许），回车确认 Esc 取消；右键选格，Shift+右键"
-                              "范围选（选中后双击=输入应用到全部所选）；"
-                              "Ctrl+C/V 复制粘贴"),
+        ttkb.Label(w, text=tr("列=主管径，行=支管径；单击=复选框选择，双击"
+                              "=格内输入（O=支管台,S=短节,T=三通，空=不允"
+                              "许）；右键选格，Shift+右键范围选（选中后双击"
+                              "=输入应用到全部所选）；Ctrl+C/V 复制粘贴"),
                    bootstyle=SECONDARY).pack(anchor=W, padx=10,
                                              pady=(8, 2))
         frame = ttkb.Frame(w)
@@ -6171,6 +6170,7 @@ class PcfApp:
             refresh()
 
         inline = {"ent": None}    # 当前内联编辑 Entry（双击格子触发）
+        click_pending = {"after": None}   # 单击延迟弹窗（区分双击）
 
         def close_inline(ent):
             inline["ent"] = None
@@ -6178,7 +6178,8 @@ class PcfApp:
             ent.destroy()
 
         def on_open(event):
-            """单击=确认进行中的内联编辑并设锚点（Ctrl+C 复制源）。"""
+            """单击=复选框编辑窗（延迟 280ms——期间双击则取消弹窗改
+            内联输入）；进行中的内联输入先提交。"""
             nonlocal anchor
             if inline["ent"] is not None:
                 ent = inline["ent"]
@@ -6196,6 +6197,16 @@ class PcfApp:
             if br > run:
                 return      # 三角外的无效格不响应
             anchor = (round(run, 1), round(br, 1))
+            if click_pending["after"] is not None:
+                w.after_cancel(click_pending["after"])
+            # 弹窗跟随单元格（2027-01-02 定稿「复选框位置跟随单元格」）
+            sx = canvas.winfo_rootx() + event.x + 14
+            sy = canvas.winfo_rooty() + event.y + 14
+
+            def _popup():
+                click_pending["after"] = None
+                cell_dialog(run, br, pos=(sx, sy))
+            click_pending["after"] = w.after(280, _popup)
         canvas.bind("<Button-1>", on_open)
 
         def on_double(event):
@@ -6203,6 +6214,9 @@ class PcfApp:
             Entry 覆盖在格位置，字母串语法（O/S/T，逗号分隔，空=清空）；
             回车/失焦确认、Esc 取消；有右键选区=输入应用到全部所选。"""
             nonlocal anchor
+            if click_pending["after"] is not None:   # 取消单击的延迟弹窗
+                w.after_cancel(click_pending["after"])
+                click_pending["after"] = None
             x = canvas.canvasx(event.x)
             y = canvas.canvasy(event.y)
             c = int((x - hw) // cw)
