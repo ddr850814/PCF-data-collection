@@ -6004,10 +6004,11 @@ class PcfApp:
         w.transient(parent)
         w.grab_set()
         w.geometry("940x600")
-        ttkb.Label(w, text=tr("列=主管径，行=支管径；左键编辑，右键选格，"
-                              "Shift+右键范围选；选中后左键格子=输入应用到"
-                              "全部所选；Ctrl+C/V 复制粘贴；空格=不允许开支"
-                              "管"),
+        ttkb.Label(w, text=tr("列=主管径，行=支管径；双击格内输入"
+                              "（O=支管台,S=短节,T=三通，逗号分隔，空=不允"
+                              "许），回车确认 Esc 取消；右键选格，Shift+右键"
+                              "范围选（选中后双击=输入应用到全部所选）；"
+                              "Ctrl+C/V 复制粘贴"),
                    bootstyle=SECONDARY).pack(anchor=W, padx=10,
                                              pady=(8, 2))
         frame = ttkb.Frame(w)
@@ -6157,8 +6158,50 @@ class PcfApp:
             ttkb.Button(btns, text=tr("取消"),
                         command=ww.destroy).pack(side=LEFT, padx=6)
 
+        inline = {"ent": None}    # 当前内联编辑 Entry（双击格子触发）
+
+        def _commit_inline_val(v, key):
+            """内联输入确认：字母串落到格（有右键选区=应用到全部所选）"""
+            cats = specs.parse_branch_letters(v.get())
+            targets = sorted(sel | {key}) if sel else [key]
+            for k in targets:
+                specs.branch_set(spec_name, k[0], k[1], cats)
+            if sel:
+                sel.clear()
+            refresh()
+
+        inline = {"ent": None}    # 当前内联编辑 Entry（双击格子触发）
+
+        def close_inline(ent):
+            inline["ent"] = None
+            ent.unbind("<FocusOut>")
+            ent.destroy()
+
         def on_open(event):
-            """左键=输入（编辑弹窗跟随格位置弹出）。"""
+            """单击=确认进行中的内联编辑并设锚点（Ctrl+C 复制源）。"""
+            nonlocal anchor
+            if inline["ent"] is not None:
+                ent = inline["ent"]
+                v, key = ent._var, ent._key
+                close_inline(ent)
+                _commit_inline_val(v, key)
+                return
+            x = canvas.canvasx(event.x)
+            y = canvas.canvasy(event.y)
+            c = int((x - hw) // cw)
+            r = int((y - hh) // rh)
+            if not (0 <= c < n and 0 <= r < n):
+                return
+            run, br = bores[c], bores[r]
+            if br > run:
+                return      # 三角外的无效格不响应
+            anchor = (round(run, 1), round(br, 1))
+        canvas.bind("<Button-1>", on_open)
+
+        def on_double(event):
+            """双击=格子内直接输入（2027-01-02 定稿「不在窗口里输入」）：
+            Entry 覆盖在格位置，字母串语法（O/S/T，逗号分隔，空=清空）；
+            回车/失焦确认、Esc 取消；有右键选区=输入应用到全部所选。"""
             nonlocal anchor
             x = canvas.canvasx(event.x)
             y = canvas.canvasy(event.y)
@@ -6169,12 +6212,46 @@ class PcfApp:
             run, br = bores[c], bores[r]
             if br > run:
                 return      # 三角外的无效格不响应
-            anchor = key = (round(run, 1), round(br, 1))
-            # 弹窗跟随单元格（2027-01-02 定稿「复选框位置跟随单元格」）
-            sx = canvas.winfo_rootx() + event.x + 14
-            sy = canvas.winfo_rooty() + event.y + 14
-            cell_dialog(run, br, pos=(sx, sy))
-        canvas.bind("<Button-1>", on_open)
+            key = (round(run, 1), round(br, 1))
+            anchor = key
+            if inline["ent"] is not None:
+                old = inline["ent"]
+                inline["ent"] = None
+                old.unbind("<FocusOut>")
+                old.destroy()
+            cur = matrix.get(key, ())
+            v = tk.StringVar(value=specs.branch_letters(cur))
+            # 格子在视口中的位置（scrollregion → 视口坐标）
+            vx = hw + c * cw - canvas.canvasx(0)
+            vy = hh + r * rh - canvas.canvasy(0)
+            ent = tk.Entry(canvas, textvariable=v, justify=CENTER,
+                           font=("TkDefaultFont", 9), relief=SOLID, bd=1)
+            ent._var = v
+            ent._key = key
+            inline["ent"] = ent
+            ent.place(x=vx, y=vy, width=cw, height=rh)
+
+            def commit(_e=None):
+                if inline["ent"] is not ent:
+                    return
+                inline["ent"] = None
+                ent.unbind("<FocusOut>")
+                ent.destroy()
+                _commit_inline_val(v, key)
+
+            def cancel(_e=None):
+                if inline["ent"] is not ent:
+                    return
+                inline["ent"] = None
+                ent.unbind("<FocusOut>")
+                ent.destroy()
+
+            ent.bind("<Return>", commit)
+            ent.bind("<Escape>", cancel)
+            ent.bind("<FocusOut>", commit)
+            ent.focus_set()
+            ent.select_range(0, END)
+        canvas.bind("<Double-Button-1>", on_double)
         canvas.bind("<MouseWheel>", lambda e: canvas.yview_scroll(
             -e.delta // 120, "units"))
 
