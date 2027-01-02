@@ -2233,6 +2233,27 @@ class SpecsLibrary:
                 "DELETE FROM branch_table WHERE spec_id IN "
                 "(SELECT id FROM specs WHERE name=?)", (name,))
 
+    def prune_branch_table(self, name: str, keep: set[float]) -> int:
+        """按保留口径集删行删列（2027-01-02 定稿「可选口径少了管径，
+        支管表删除对应行列」）：主径或支径越出 keep 的组合整格删除；
+        keep 空=不限=不动。返回删除格数。"""
+        if not keep:
+            return 0
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT bt.run,bt.branch FROM branch_table bt "
+                "JOIN specs s ON s.id=bt.spec_id WHERE s.name=?",
+                (name,)).fetchall()
+            drop = sorted({(r, b) for (r, b) in rows
+                           if round(r, 1) not in keep
+                           or round(b, 1) not in keep})
+            for r, b in drop:
+                conn.execute(
+                    "DELETE FROM branch_table WHERE spec_id IN "
+                    "(SELECT id FROM specs WHERE name=?) "
+                    "AND run=? AND branch=?", (name, r, b))
+            return len(drop)
+
     @staticmethod
     def branch_letters(cats) -> str:
         """类别列表→格内字母串（固定 O,S,T 顺序逗号隔开；空=无）。"""

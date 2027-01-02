@@ -6589,6 +6589,8 @@ class PcfApp:
                 notify()
                 refresh_specs()
 
+        branch_win = [None]   # 支管表编辑窗引用（可选口径改动后联动重开）
+
         def open_branch_table():
             name = spec_var.get()
             if not name:
@@ -6604,7 +6606,9 @@ class PcfApp:
                 return
             if not tgt.items:
                 tgt.load()
-            self._branch_table_dialog(w, specs, tgt, name)
+            if branch_win[0] is not None and branch_win[0].winfo_exists():
+                branch_win[0].destroy()
+            branch_win[0] = self._branch_table_dialog(w, specs, tgt, name)
 
         def edit_spec_bores():
             """等级可选口径清单（2027-01-02 定稿「口径范围再限制一个范围，
@@ -6658,10 +6662,18 @@ class PcfApp:
                                                              padx=4)
 
             def on_ok():
-                specs.set_spec_bores(
-                    name, [b for b, v in vars_.items() if v.get()])
+                picked = {b for b, v in vars_.items() if v.get()}
+                specs.set_spec_bores(name, sorted(picked))
+                # 支管表跟随（2027-01-02 定稿「加管径=新加空行空列；少
+                # 管径=删除行列」）：主径/支径越出清单的组合整格删除；
+                # 全不勾=不限=不动数据
+                specs.prune_branch_table(name, picked)
                 ww.destroy()
                 notify()
+                if branch_win[0] is not None and \
+                        branch_win[0].winfo_exists():
+                    branch_win[0].destroy()
+                    open_branch_table()   # 轴跟随新清单重开
             brow = ttkb.Frame(ww)
             brow.pack(pady=(6, 12))
             ttkb.Button(brow, text=tr("确定"), command=on_ok,
