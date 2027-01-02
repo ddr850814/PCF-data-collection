@@ -4,7 +4,7 @@
 - **元件库** components.db 只存尺寸：bore_table 管径表（标准 DN 全系列，
   尺寸行口径必须取自表内，可维护）+ sets（型号×尺寸套，同型号可挂多套
   如 GB I系列/ASME/厂家）+ sizes（每套按管径分数据行）
-- **等级库** specs.db 只存引用与约束：specs（等级名+描述）+ spec_refs
+- **等级库** specs.db 只存引用与约束：specs（等级名）+ spec_refs
   （声明式：类别+压力等级+允许口径范围+端口类型，不绑元件套）；等级
   选料=元件库「类别+等级匹配声明」的实际尺寸行 ∩ 范围，等级里没有的
   管径不出现，库内新增同类别同等级料号自动进入等级
@@ -2139,29 +2139,23 @@ class SpecsLibrary:
 
     # -- 等级 ----------------------------------------------------------------
 
-    def specs(self) -> list[tuple[str, str]]:
+    def specs(self) -> list[str]:
+        """等级名列表（2027-01-02 定稿「等级描述先去掉」：PCF 无对应
+        字段，描述列保留兼容旧库但不再读写）。"""
         with self._connect() as conn:
-            return [(r[0], r[1]) for r in conn.execute(
-                "SELECT name,description FROM specs ORDER BY name"
-            ).fetchall()]
+            return [r[0] for r in conn.execute(
+                "SELECT name FROM specs ORDER BY name").fetchall()]
 
-    def add_spec(self, name: str, description: str = "") -> bool:
+    def add_spec(self, name: str) -> bool:
         name = name.strip()
         if not name:
             return False
         with self._connect() as conn:
             try:
-                conn.execute(
-                    "INSERT INTO specs(name,description) VALUES(?,?)",
-                    (name, description.strip()))
+                conn.execute("INSERT INTO specs(name) VALUES(?)", (name,))
             except sqlite3.IntegrityError:
                 return False
         return True
-
-    def set_description(self, name: str, description: str) -> None:
-        with self._connect() as conn:
-            conn.execute("UPDATE specs SET description=? WHERE name=?",
-                         (description.strip(), name))
 
     def delete_spec(self, name: str) -> None:
         with self._connect() as conn:

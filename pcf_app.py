@@ -6197,7 +6197,7 @@ class PcfApp:
         #               可选口径改动后“销毁重开支管表”联动永远不触发
 
     def _spec_manager_dialog(self, parent, comps, specs, on_change):
-        """等级管理弹窗：等级库（可建多个）+ 等级（名+描述）+ 引用行
+        """等级管理弹窗：等级库（可建多个）+ 等级 + 引用行
         （元件×口径范围×端口类型，引用行带所属元件库）；操作后
         经 on_change 通知建模弹窗刷新选料"""
         from pcf.editor import (CATEGORIES, ComponentsLibrary, SpecsLibrary,
@@ -6231,7 +6231,6 @@ class PcfApp:
         slib_var = tk.StringVar(value=specs.lib_name)
         bind_var = tk.StringVar()      # 取自元件库（只读显示，不可改绑）
         spec_var = tk.StringVar()
-        desc_var = tk.StringVar()
         top = ttkb.Frame(w)
         top.pack(fill=X, padx=10, pady=(10, 4))
         ttkb.Label(top, text=tr("等级库")).pack(side=LEFT)
@@ -6254,9 +6253,7 @@ class PcfApp:
         spec_combo = ttkb.Combobox(row2, textvariable=spec_var,
                                    state="readonly", width=24)
         spec_combo.pack(side=LEFT, padx=6)
-        ttkb.Label(row2, text=tr("描述")).pack(side=LEFT, padx=(8, 0))
-        ttkb.Entry(row2, textvariable=desc_var, width=32).pack(
-            side=LEFT, padx=4)
+
         def refresh_lib_combo():
             slib_combo.config(values=self._lib_names("specs"))
 
@@ -6547,21 +6544,13 @@ class PcfApp:
                     ref.range_text(bound_unit()), ref.connection,
                     ref.bolt_ref, ref.skey, ref.description))
 
-        def save_desc(*_a):
-            name = spec_var.get()
-            if name:
-                specs.set_description(name, desc_var.get())
-                notify()
-
         def refresh_specs(keep=None):
-            names = [n for n, _d in specs.specs()]
+            names = specs.specs()
             spec_combo.config(values=names)
             if keep in names:
                 spec_var.set(keep)
             elif not spec_var.get() in names:
                 spec_var.set(names[0] if names else "")
-            descs = dict(specs.specs())
-            desc_var.set(descs.get(spec_var.get(), ""))
             refresh_refs()
             refresh_bolt_refs()
 
@@ -6696,7 +6685,6 @@ class PcfApp:
                     command=open_branch_table).pack(side=LEFT, padx=2)
         ttkb.Button(row2, text=tr("可选口径..."),
                     command=edit_spec_bores).pack(side=LEFT, padx=2)
-        desc_var.trace_add("write", save_desc)
 
         def ref_dialog(ref=None):
             """添加/编辑引用行：声明式（类别+压力等级+口径范围）——
@@ -7026,7 +7014,7 @@ class PcfApp:
             配置）。"""
             if key == "PIPING-SPEC":
                 try:
-                    return [n for n, _d in specs.specs()]
+                    return specs.specs()
                 except Exception:
                     return None
             rs = {"INSULATION-SPEC": "insulation_specs",
@@ -7264,7 +7252,7 @@ class PcfApp:
             except Exception:
                 pass
             s = spec_var.get()
-            names = {n for n, _d in specs.specs()}
+            names = set(specs.specs())
             # 选料必须经过等级库（定稿 2026-12-27「从等级库里获取全部
             # 元件」）：SKEY 存等级引用行、元件库不存——直出元件库的件
             # 查不到符号（无 SKEY 阀手绘领结）。「全部等级」=聚合所有
@@ -7294,7 +7282,7 @@ class PcfApp:
 
         def refresh_bores():
             s = spec_var.get()
-            if s == tr(ALL_SPEC) or s not in {n for n, _d in specs.specs()}:
+            if s == tr(ALL_SPEC) or s not in specs.specs():
                 bores = sorted({m.bore for m in members_now()})
             else:
                 bores = specs.allowed_bores(s)
@@ -7349,8 +7337,7 @@ class PcfApp:
 
         def on_spec_changed():
             """等级库变化（管理弹窗操作后）：刷新等级下拉与选料列表"""
-            spec_combo.config(values=[tr(ALL_SPEC)] + [n for n, _d
-                                                       in specs.specs()])
+            spec_combo.config(values=[tr(ALL_SPEC)] + specs.specs())
             refresh_bores()
 
         # --- 放置：端点 + 方向/长度 ---
@@ -9010,7 +8997,7 @@ class PcfApp:
         for var in (sn_var, se_var, sz_var, sdn_var, sde_var, sdel_var):
             var.trace_add("write", debounced_refresh)
         spec_combo.config(postcommand=lambda: spec_combo.config(
-            values=[tr(ALL_SPEC)] + [n for n, _d in specs.specs()]))
+            values=[tr(ALL_SPEC)] + specs.specs()))
         spec_var.trace_add("write", lambda *_a: (
             spec_field_var.set("" if spec_var.get() == tr(ALL_SPEC)
                                else spec_var.get()),
