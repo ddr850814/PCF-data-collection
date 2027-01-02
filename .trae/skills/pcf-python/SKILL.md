@@ -99,6 +99,11 @@ PATH="$HOME/upx:$PATH" py -3 -m PyInstaller "PCF收集器.spec" --noconfirm
   - **清单↔支管表联动**：加口径=矩阵多出空行列（数据不动）、少口径=`prune_branch_table` 越界组合整格删、全不勾=不动；支管表窗开着自动销毁重开（**`_branch_table_dialog` 必须 return w**——曾漏致联动死代码）；导入反推清单**含 bore2**（支径不在大端清单时，开可选口径点确定会被 prune 误删反推组合）；`delete_spec` 一并清 meta（同名重建不继承旧清单）
   - **等级描述已删**（PCF 无对应字段、导入恒空）：`specs()` 纯名单制、`add_spec` 单参、管理窗描述框删除；DB description 列保留兼容旧库但不再读写
 
+- **垫片自动添加（方案 B，2027-01-02 定稿「链上真实组件+放置时弹选料」）**：放置件落到法兰面即触发——等级多套（引用行按压力等级分条）弹 `_ask_gasket` 选料窗（master=dlg 关键字传，ttkb.Toplevel 首参是 title 教训）、单候选**自动加不弹窗**、无候选/跳过/支端/TAP 安静直放；插入按**真实厚度占距**（thickness≤0 不进候选——build_chain 会判占距无效挂链）；删除=预览属性框（delete_at 链修复：下游件继承垫片接驳父、链头垫片删后下游回占链头）
+  - **触发=生效端面配对 `_face_conn`（93c387a 修复漏判）**：法兰/盲板有 root_conn 时按分端语义（未翻转 p1=根端 SW/BW、p2=密封面 FL；翻转=ref_leg==2 对调；无 root_conn 按 FL 兜底——语料导入法兰 connection 常空，密封面由 root_conn/SKEY 隐含，**不能只读 connection**，否则 (空,FL) 永不触发）；配对=（目标开放端 p2 生效码，新件贴点端 p1 生效码）∈ FL×FL/FL×WA/WA×FL——**法兰方向敏感**：根端贴面不加、链头未翻转首件不加；链头首件贴点端 FL/WA（起点接图，第一片法兰在别图）同样触发，垫片占链头 parent=-1、管线起点=垫片背面、厚度顺移首件；等级分界（图内切等级/图间分界）与普通对接同路径，等级取当前下拉（垫片跟分界后侧等级）
+  - **垫片端面归 WA（对夹端同语义，6649e38/e0b4c4d）**：`members_for_spec` 展开对 GASKET **强制 connection="WA"**（引用行空/PL 均不看、库数据不用改）——法兰-垫片-法兰走默认表 FL-WA/WA-FL、垫片×对夹阀 WA-WA 放行；**FL-PL 已删**（法兰面×平端无法判定加螺栓还是开焊缝=最严重错误）：DEFAULT_PORT_MATES 移除 + 旧库 load() 自动 DELETE 残留行；writer 对 GASKET 的 END-POINT **不写端面尾码**（WA 是建模内部码，PCF 标准端面集无 WA，语料 GASKET 均无尾码）；build_chain/_ref_fits 垫片双向豁免保留作旧数据兜底（旧垫片件端面 PL/空）
+  - 触发守卫：放置件与目标件都非 GASKET（防手动放垫片套娃弹窗、防垫片开放端重放法兰 WA×FL 二次弹窗）；渲染端垫片不画本体（项号并入父件球标、法兰符号间 0.6mm 间隙=既有画法零改动）
+
 ### 符号镜像（mirror）与角式仪表
 - mirror 权威表（skeys.json）：1=flow dependent（FLOW=2 时 flip_x 按跨距中点整符 X 轴镜像，内置流向箭头反向；FLOW 0/1/3 不翻）；3=flanged end；2=reducing（轴向按孔径翻转未实现，RE** 偏心已有 ecc_dir 镜像）；缺表回退族名启发式（CK/VTM）
 - 角式仪表（INSTRUMENT+CENTRE-POINT+≥2 END-POINT）**按腿盖章**：每腿盖一次单三角符号，START 锚腿端、锥顶钉 CENTRE；折返画法只对真拐点式（中心离 EP 连线 >1mm）生效，SV**/II** 直通仪表走常规 2pt
