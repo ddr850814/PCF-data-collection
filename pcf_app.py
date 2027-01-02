@@ -5990,8 +5990,9 @@ class PcfApp:
         w.transient(parent)
         w.grab_set()
         w.geometry("940x600")
-        ttkb.Label(w, text=tr("列=主管径，行=支管径；单击格子改支管类型，"
-                              "空格=该组合不允许开支管"),
+        ttkb.Label(w, text=tr("列=主管径，行=支管径；单击编辑，Ctrl+单击选格，"
+                              "Shift+单击范围选；选中后单击格子=其值复制到"
+                              "全部所选格；空格=不允许开支管"),
                    bootstyle=SECONDARY).pack(anchor=W, padx=10,
                                              pady=(8, 2))
         frame = ttkb.Frame(w)
@@ -6013,6 +6014,9 @@ class PcfApp:
         frame.rowconfigure(0, weight=1)
         frame.columnconfigure(0, weight=1)
         matrix: dict = {}
+        sel: set = set()      # 批量选中格 {(run,br)}
+        anchor = None         # Shift 范围选锚点格
+        batch_btn = None      # refresh 首调前在 bottom 段赋真值
 
         def refresh():
             nonlocal matrix
@@ -6024,22 +6028,50 @@ class PcfApp:
                     if br > run:
                         vals.append("")
                         continue
-                    cats = matrix.get((round(run, 1), round(br, 1)), ())
-                    vals.append(specs.branch_letters(cats))
+                    key = (round(run, 1), round(br, 1))
+                    txt = specs.branch_letters(matrix.get(key, ()))
+                    if key in sel:
+                        txt = "◆" + txt      # 批量选中格高亮标记
+                    vals.append(txt)
                 tree.insert("", "end", iid=f"{br:g}",
                             text=f"{br:g}", values=vals)
-        refresh()
+            if batch_btn is not None:
+                batch_btn.config(
+                    text=tr("批量修改 ({n})").format(n=len(sel))
+                    if sel else tr("批量修改"))
 
-        def cell_dialog(run, br):
-            cur = list(matrix.get((round(run, 1), round(br, 1)), []))
+        def cell_dialog(run=None, br=None):
+            """格子编辑窗：无选中=编辑单格；有选中（Ctrl/Shift 选定）=
+            被单击格的值复制到全部所选格（源格值预填，含源格自身）。"""
+            src = (round(run, 1), round(br, 1)) if run is not None else None
+            if sel:
+                targets = sorted(sel | ({src} if src else set()))
+                if src is not None:
+                    cur = list(matrix.get(src, ()))
+                else:
+                    sets = [frozenset(matrix.get(k, ())) for k in targets]
+                    cur = list(sets[0]) if len(set(sets)) == 1 else []
+            else:
+                targets = [src]
+                cur = list(matrix.get(src, ()))
             ww = ttkb.Toplevel(w)
-            ww.title(tr("主管径 {r} × 支管径 {b}").format(r=f"{run:g}",
-                                                        b=f"{br:g}"))
             ww.transient(w)
             ww.grab_set()
             ww.resizable(False, False)
-            ttkb.Label(ww, text=tr("允许的支管类型（全部取消=不允许开支管）：")
-                       ).pack(anchor=W, padx=14, pady=(12, 4))
+            if sel:
+                n = len(targets)
+                if src is not None:
+                    ww.title(tr("批量修改 {n} 格 · 值取自 {r}×{b}").format(
+                        n=n, r=f"{run:g}", b=f"{br:g}"))
+                else:
+                    ww.title(tr("批量修改 {n} 格").format(n=n))
+                hint = tr("应用到所选 {n} 格（全部取消=所选格子都不允许"
+                          "开支管）：").format(n=n)
+            else:
+                ww.title(tr("主管径 {r} × 支管径 {b}").format(r=f"{run:g}",
+                                                            b=f"{br:g}"))
+                hint = tr("允许的支管类型（全部取消=不允许开支管）：")
+            ttkb.Label(ww, text=hint).pack(anchor=W, padx=14, pady=(12, 4))
             vars_ = {c: tk.BooleanVar(value=c in cur) for c in BRANCH_CATS}
             txt_var = tk.StringVar(value=specs.branch_letters(cur))
             ff = ttkb.Frame(ww)
@@ -6065,8 +6097,11 @@ class PcfApp:
                 anchor=W, padx=14, pady=4)
 
             def on_ok():
-                specs.branch_set(spec_name, run, br,
-                                 specs.parse_branch_letters(txt_var.get()))
+                cats = specs.parse_branch_letters(txt_var.get())
+                for k in targets:
+                    specs.branch_set(spec_name, k[0], k[1], cats)
+                if sel:
+                    sel.clear()
                 ww.destroy()
                 refresh()
             btns = ttkb.Frame(ww)
@@ -6077,6 +6112,7 @@ class PcfApp:
                         command=ww.destroy).pack(side=LEFT, padx=6)
 
         def on_open(event):
+            nonlocal anchor
             item = tree.identify_row(event.y)
             col = tree.identify_column(event.x)
             if not item or col in ("", "#0"):
@@ -6091,6 +6127,29 @@ class PcfApp:
             run = bores[idx]
             if br > run:
                 return      # 三角外的无效格不响应
+            key = (round(run, 1), round(br, 1))
+            if event.state & 0x0004:          # Ctrl+单击：切换该格选中
+                if key in sel:
+                    sel.discard(key)
+                else:
+                    sel.add(key)
+                anchor = key
+                refresh()
+                return
+            if event.state & 0x0001:          # Shift+单击：锚点矩形全选
+                if anchor is None:
+                    anchor = key
+                r0, r1 = sorted((anchor[0], key[0]))
+                b0, b1 = sorted((anchor[1], key[1]))
+                for run2 in bores:
+                    if not (r0 <= run2 <= r1):
+                        continue
+                    for br2 in bores:
+                        if b0 <= br2 <= b1 and br2 <= run2:
+                            sel.add((round(run2, 1), round(br2, 1)))
+                refresh()
+                return
+            anchor = key
             cell_dialog(run, br)
         tree.bind("<Button-1>", on_open)
 
@@ -6101,10 +6160,26 @@ class PcfApp:
                     parent=w):
                 specs.branch_clear(spec_name)
                 refresh()
+
+        def apply_batch():
+            if not sel:
+                messagebox.showinfo(
+                    tr("批量修改"),
+                    tr("先 Ctrl+单击选格子（Shift+单击范围选），再批量修改"),
+                    parent=w)
+                return
+            cell_dialog()
         bottom = ttkb.Frame(w)
         bottom.pack(fill=X, padx=10, pady=(0, 10))
+        batch_btn = ttkb.Button(bottom, text=tr("批量修改"),
+                                command=apply_batch)
+        batch_btn.pack(side=LEFT)
+        ttkb.Button(bottom, text=tr("清除选择"),
+                    command=lambda: (sel.clear(), refresh())).pack(
+            side=LEFT, padx=(6, 0))
         ttkb.Button(bottom, text=tr("清空本表"), command=clear_all,
-                    bootstyle=(DANGER, OUTLINE)).pack(side=LEFT)
+                    bootstyle=(DANGER, OUTLINE)).pack(side=LEFT, padx=(12, 0))
+        refresh()
 
     def _spec_manager_dialog(self, parent, comps, specs, on_change):
         """等级管理弹窗：等级库（可建多个）+ 等级（名+描述）+ 引用行

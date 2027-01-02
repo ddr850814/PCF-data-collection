@@ -871,15 +871,29 @@ _EN = {
     "支管表...": "Branch Table...",
     "支管表": "Branch Table",
     "支\\主": "B\\R",
-    "列=主管径，行=支管径；单击格子改支管类型，空格=该组合不允许开支管":
-        "Columns = run bore, rows = branch bore; click a cell to edit "
-        "types, empty = branch not allowed",
+    "列=主管径，行=支管径；单击编辑，Ctrl+单击选格，Shift+单击范围选；"
+    "选中后单击格子=其值复制到全部所选格；空格=不允许开支管":
+        "Columns = run bore, rows = branch bore; click to edit, "
+        "Ctrl+click to select, Shift+click for range; with cells "
+        "selected, click = copy that value to all selected; "
+        "empty = branch not allowed",
     "支管台": "Olet",
     "支管短节": "Stub-in",
     "三通": "Tee",
     "主管径 {r} × 支管径 {b}": "Run {r} × Branch {b}",
     "允许的支管类型（全部取消=不允许开支管）：":
         "Allowed branch types (none = branch not allowed):",
+    "批量修改": "Batch Edit",
+    "批量修改 ({n})": "Batch Edit ({n})",
+    "批量修改 {n} 格": "Batch Edit {n} Cells",
+    "批量修改 {n} 格 · 值取自 {r}×{b}":
+        "Batch Edit {n} Cells · value from {r}×{b}",
+    "应用到所选 {n} 格（全部取消=所选格子都不允许开支管）：":
+        "Apply to {n} selected cells (none = branch not allowed "
+        "in all of them):",
+    "先 Ctrl+单击选格子（Shift+单击范围选），再批量修改":
+        "Ctrl+click cells first (Shift+click for range), then batch edit",
+    "清除选择": "Clear Selection",
     "清空本表": "Clear Table",
     "清空该等级整张支管表？（全部组合不允许开支管）":
         "Clear the whole branch table of this spec? "
