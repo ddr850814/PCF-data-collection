@@ -1860,11 +1860,36 @@ class ComponentsLibrary:
                               min(bores) if bores else 0,
                               max(bores) if bores else 0, conn, sk,
                               rows_[0].description)
+            # 支管表反推（2027-01-02 定稿「pcf 导入从等级倒推出管径
+            # 选择」）：TEE/OLET/TEE-STUB 的 bore=主径（OLET/TEE-STUB
+            # 已带宿主径推断）、bore2=支径——按实测组合聚合落表；
+            # 表空照 PCF 初始化，已有内容只增不改
+            bc: dict[tuple, set] = {}
+            for mi in items:
+                if mi.category not in BRANCH_CATS:
+                    continue
+                if not mi.bore2 or mi.bore2 > mi.bore:
+                    continue
+                grp = (mi.piping_spec or "").strip() or mi.set_name
+                bc.setdefault((grp, round(mi.bore, 1),
+                               round(mi.bore2, 1)), set()).add(mi.category)
+            bcells: dict[str, dict] = {}
+            for (grp, run, br), cats in bc.items():
+                bcells.setdefault(grp, {})[(run, br)] = sorted(cats)
+            for grp, cells in bcells.items():
+                specs.branch_merge_pcf(grp, cells)
         return len(items)
 
 
 # ---------------------------------------------------------------------------
 # 等级库（specs.db）：等级 + 声明式引用行（类别×等级×范围×端面）
+
+# 支管表类型与单字母编码（格内字母串逗号隔开，如 "O,S,T"）：O=支管台
+# OLET、S=支管短节 TEE-STUB、T=三通 TEE（等径格=等径三通、异径格=
+# 变径三通，同一类别由主/支径关系自然区分）；空格=该组合不允许开支管
+BRANCH_CATS = ("OLET", "TEE-STUB", "TEE")
+BRANCH_LETTER = {"OLET": "O", "TEE-STUB": "S", "TEE": "T"}
+BRANCH_FROM_LETTER = {v: k for k, v in BRANCH_LETTER.items()}
 
 
 class SpecsLibrary:
@@ -2042,6 +2067,17 @@ class SpecsLibrary:
                     CHECK(typeof(bore_max) IN ('integer','real')),
                 UNIQUE(spec_id, table_name)
             )""")
+        # 支管表（2027-01-02 定稿）：等级×主径×支径→允许的支管类型
+        # （多选=多行）；空格=该组合不允许开支管（全都不能用）
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS branch_table (
+                spec_id INTEGER NOT NULL REFERENCES specs(id)
+                    ON DELETE CASCADE,
+                run REAL NOT NULL,
+                branch REAL NOT NULL,
+                category TEXT NOT NULL,
+                PRIMARY KEY (spec_id, run, branch, category)
+            )""")
         # 库级绑定（2026-12-30 定稿）：整库唯一绑定元件库，绑定名自述
         conn.execute("""
             CREATE TABLE IF NOT EXISTS meta (
@@ -2117,6 +2153,89 @@ class SpecsLibrary:
     def delete_spec(self, name: str) -> None:
         with self._connect() as conn:
             conn.execute("DELETE FROM specs WHERE name=?", (name,))
+        # 支管表行随 specs 外键级联删除，无需手动清理
+
+    # -- 支管表 ---------------------------------------------------------------
+
+    def branch_matrix(self, name: str) -> dict[tuple[float, float],
+                                               list[str]]:
+        """等级支管表：{(主径,支径): [类别...]}（类别见 BRANCH_CATS）。"""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT bt.run,bt.branch,bt.category FROM branch_table bt "
+                "JOIN specs s ON s.id=bt.spec_id "
+                "WHERE s.name=? ORDER BY bt.run,bt.branch,bt.category",
+                (name,)).fetchall()
+        out: dict[tuple[float, float], list[str]] = {}
+        for run, br, cat in rows:
+            out.setdefault((float(run), float(br)), []).append(cat)
+        # 类别统一按 BRANCH_CATS 序（SQL 按字母序返回，字母序≠O,S,T 序）
+        for cats in out.values():
+            cats.sort(key=BRANCH_CATS.index)
+        return out
+
+    def branch_set(self, name: str, run: float, branch: float,
+                   cats: list[str]) -> None:
+        """覆盖写一格：cats=允许类别（多选）；空列表=清空该格（该组合
+        不允许开支管）。run/branch 取 1 位小数与管径表口径同精度。"""
+        run, branch = round(float(run), 1), round(float(branch), 1)
+        with self._connect() as conn:
+            sid = conn.execute("SELECT id FROM specs WHERE name=?",
+                               (name,)).fetchone()
+            if sid is None:
+                return
+            conn.execute(
+                "DELETE FROM branch_table WHERE spec_id=? AND run=? "
+                "AND branch=?", (sid[0], run, branch))
+            for cat in cats:
+                conn.execute(
+                    "INSERT OR IGNORE INTO branch_table(spec_id,run,"
+                    "branch,category) VALUES(?,?,?,?)",
+                    (sid[0], run, branch, cat))
+
+    def branch_init_default(self, name: str, bores) -> None:
+        """新建等级默认表（2027-01-02 定稿）：等径格=三通，异径格=全选
+        （支管台/短节/三通）；bores=绑定元件库管径升序。表已有内容不动
+        （只在空表上铺默认，避免抹掉 PCF 反推/手工编辑结果）。"""
+        if self.branch_matrix(name):
+            return
+        for run in bores:
+            for br in bores:
+                if br > run:
+                    continue
+                cats = ["TEE"] if br == run else list(BRANCH_CATS)
+                self.branch_set(name, run, br, cats)
+
+    def branch_merge_pcf(self, name: str,
+                         cells: dict[tuple[float, float],
+                                     list[str]]) -> None:
+        """PCF 导入反推：cells={(主径,支径): [类别]}。表空=照 PCF 实际
+        初始化；已有内容只增不改（保护手工编辑，主键去重）。"""
+        cur = self.branch_matrix(name)
+        for (run, br), cats in cells.items():
+            merged = sorted(set(cur.get((run, br), [])) | set(cats),
+                            key=BRANCH_CATS.index)
+            self.branch_set(name, run, br, merged)
+
+    def branch_clear(self, name: str) -> None:
+        """清空整张支管表（全部组合不允许开支管）。"""
+        with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM branch_table WHERE spec_id IN "
+                "(SELECT id FROM specs WHERE name=?)", (name,))
+
+    @staticmethod
+    def branch_letters(cats) -> str:
+        """类别列表→格内字母串（固定 O,S,T 顺序逗号隔开；空=无）。"""
+        return ",".join(BRANCH_LETTER[c] for c in BRANCH_CATS
+                        if c in cats)
+
+    @staticmethod
+    def parse_branch_letters(text: str) -> list[str]:
+        """格内字母串→类别列表（忽略空白与未知字母，按 BRANCH_CATS
+        序返回）。"""
+        seen = {ch.upper() for ch in text if not ch.isspace()}
+        return [c for c in BRANCH_CATS if BRANCH_LETTER[c] in seen]
 
     # -- 引用行 ---------------------------------------------------------------
 

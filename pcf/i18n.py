@@ -867,6 +867,23 @@ _EN = {
         "Bore range min cannot be greater than max",
     "口径范围下限": "Bore range min",
     "口径范围上限": "Bore range max",
+    # ---- 等级支管表 ----
+    "支管表...": "Branch Table...",
+    "支管表": "Branch Table",
+    "支\\主": "B\\R",
+    "列=主管径，行=支管径；双击格子改支管类型，空格=该组合不允许开支管":
+        "Columns = run bore, rows = branch bore; double-click a cell "
+        "to edit types, empty = branch not allowed",
+    "支管台": "Olet",
+    "支管短节": "Stub-in",
+    "三通": "Tee",
+    "主管径 {r} × 支管径 {b}": "Run {r} × Branch {b}",
+    "允许的支管类型（全部取消=不允许开支管）：":
+        "Allowed branch types (none = branch not allowed):",
+    "清空本表": "Clear Table",
+    "清空该等级整张支管表？（全部组合不允许开支管）":
+        "Clear the whole branch table of this spec? "
+        "(No branch allowed anywhere)",
 }
 
 

@@ -5974,6 +5974,136 @@ class PcfApp:
         specs = SpecsLibrary(path=spec_lib_path(sname), name=sname)
         self._spec_manager_dialog(self.root, comps, specs, lambda: None)
 
+    def _branch_table_dialog(self, parent, specs, comps, spec_name):
+        """支管表编辑窗（2027-01-02 定稿）：三角矩阵，列=主管径、行=
+        支管径，支>主的格不出现；双击有效格弹多选小窗（复选框与字母串
+        双向联动，O=支管台/S=支管短节/T=三通）；空格=该组合不允许开支
+        管。口径取绑定元件库管径表（英制库自动跟随英寸值）。"""
+        from pcf.editor import BRANCH_CATS, BRANCH_LETTER
+        bores = sorted(comps.bores())
+        names = {"OLET": tr("支管台"), "TEE-STUB": tr("支管短节"),
+                 "TEE": tr("三通")}
+        w = ttkb.Toplevel(parent)
+        w.title(f"{tr('支管表')} · {spec_name}")
+        w.transient(parent)
+        w.grab_set()
+        w.geometry("1020x620")
+        ttkb.Label(w, text=tr("列=主管径，行=支管径；双击格子改支管类型，"
+                              "空格=该组合不允许开支管"),
+                   bootstyle=SECONDARY).pack(anchor=W, padx=10,
+                                             pady=(8, 2))
+        frame = ttkb.Frame(w)
+        frame.pack(fill=BOTH, expand=True, padx=10, pady=(0, 4))
+        cols = tuple(f"c{i}" for i in range(len(bores)))
+        tree = ttkb.Treeview(frame, columns=cols, show="tree headings",
+                             height=18)
+        tree.heading("#0", text=tr("支\\主"))
+        tree.column("#0", width=90, anchor=CENTER, stretch=False)
+        for i, b in enumerate(bores):
+            tree.heading(f"c{i}", text=f"{b:g}")
+            tree.column(f"c{i}", width=74, anchor=CENTER, stretch=False)
+        vsb = ttkb.Scrollbar(frame, orient=VERTICAL, command=tree.yview)
+        xsb = ttkb.Scrollbar(frame, orient=HORIZONTAL, command=tree.xview)
+        tree.configure(yscrollcommand=vsb.set, xscrollcommand=xsb.set)
+        tree.grid(row=0, column=0, sticky=NSEW)
+        vsb.grid(row=0, column=1, sticky=NS)
+        xsb.grid(row=1, column=0, sticky=EW)
+        frame.rowconfigure(0, weight=1)
+        frame.columnconfigure(0, weight=1)
+        matrix: dict = {}
+
+        def refresh():
+            nonlocal matrix
+            matrix = specs.branch_matrix(spec_name)
+            tree.delete(*tree.get_children())
+            for br in bores:
+                vals = []
+                for run in bores:
+                    if br > run:
+                        vals.append("")
+                        continue
+                    cats = matrix.get((round(run, 1), round(br, 1)), ())
+                    vals.append(specs.branch_letters(cats))
+                tree.insert("", "end", iid=f"{br:g}",
+                            text=f"{br:g}", values=vals)
+        refresh()
+
+        def cell_dialog(run, br):
+            cur = list(matrix.get((round(run, 1), round(br, 1)), []))
+            ww = ttkb.Toplevel(w)
+            ww.title(tr("主管径 {r} × 支管径 {b}").format(r=f"{run:g}",
+                                                        b=f"{br:g}"))
+            ww.transient(w)
+            ww.grab_set()
+            ww.resizable(False, False)
+            ttkb.Label(ww, text=tr("允许的支管类型（全部取消=不允许开支管）：")
+                       ).pack(anchor=W, padx=14, pady=(12, 4))
+            vars_ = {c: tk.BooleanVar(value=c in cur) for c in BRANCH_CATS}
+            txt_var = tk.StringVar(value=specs.branch_letters(cur))
+            ff = ttkb.Frame(ww)
+            ff.pack(padx=14)
+
+            def sync_boxes():
+                # 复选框→字母串（重写触发 Entry 回填复选框，值一致不循环）
+                txt_var.set(specs.branch_letters(
+                    [c for c in BRANCH_CATS if vars_[c].get()]))
+
+            for j, c in enumerate(BRANCH_CATS):
+                ttkb.Checkbutton(ff, text=f"{names[c]} ({BRANCH_LETTER[c]})",
+                                 variable=vars_[c], command=sync_boxes
+                                 ).grid(row=0, column=j, sticky=W,
+                                        padx=6, pady=2)
+
+            def on_txt(*_a):
+                cats = set(specs.parse_branch_letters(txt_var.get()))
+                for c in BRANCH_CATS:
+                    vars_[c].set(c in cats)
+            txt_var.trace_add("write", on_txt)
+            ttkb.Entry(ww, textvariable=txt_var, width=16).pack(
+                anchor=W, padx=14, pady=4)
+
+            def on_ok():
+                specs.branch_set(spec_name, run, br,
+                                 specs.parse_branch_letters(txt_var.get()))
+                ww.destroy()
+                refresh()
+            btns = ttkb.Frame(ww)
+            btns.pack(pady=(2, 12))
+            ttkb.Button(btns, text=tr("确定"), command=on_ok,
+                        bootstyle=PRIMARY).pack(side=LEFT, padx=6)
+            ttkb.Button(btns, text=tr("取消"),
+                        command=ww.destroy).pack(side=LEFT, padx=6)
+
+        def on_open(event):
+            item = tree.identify_row(event.y)
+            col = tree.identify_column(event.x)
+            if not item or col in ("", "#0"):
+                return
+            try:
+                br = float(item)
+                idx = int(col[1:]) - 1
+            except ValueError:
+                return
+            if idx < 0 or idx >= len(bores):
+                return
+            run = bores[idx]
+            if br > run:
+                return      # 三角外的无效格不响应
+            cell_dialog(run, br)
+        tree.bind("<Double-1>", on_open)
+
+        def clear_all():
+            if messagebox.askyesno(
+                    tr("清空本表"),
+                    tr("清空该等级整张支管表？（全部组合不允许开支管）"),
+                    parent=w):
+                specs.branch_clear(spec_name)
+                refresh()
+        bottom = ttkb.Frame(w)
+        bottom.pack(fill=X, padx=10, pady=(0, 10))
+        ttkb.Button(bottom, text=tr("清空本表"), command=clear_all,
+                    bootstyle=(DANGER, OUTLINE)).pack(side=LEFT)
+
     def _spec_manager_dialog(self, parent, comps, specs, on_change):
         """等级管理弹窗：等级库（可建多个）+ 等级（名+描述）+ 引用行
         （元件×口径范围×端口类型，引用行带所属元件库）；操作后
@@ -6351,6 +6481,14 @@ class PcfApp:
                     messagebox.showwarning(tr("等级管理"),
                                            tr("等级已存在"), parent=w)
                     return
+                # 支管表默认铺底（2027-01-02 定稿）：等径格=三通、
+                # 异径格=全选；口径取绑定元件库管径表
+                tgt = bound_lib()
+                if tgt is not None:
+                    if not tgt.items:
+                        tgt.load()
+                    specs.branch_init_default(name.strip(),
+                                              tgt.bores())
                 notify()
                 refresh_specs(keep=name.strip())
 
@@ -6364,11 +6502,30 @@ class PcfApp:
                 notify()
                 refresh_specs()
 
+        def open_branch_table():
+            name = spec_var.get()
+            if not name:
+                messagebox.showinfo(tr("支管表"), tr("请先新建等级"),
+                                    parent=w)
+                return
+            tgt = bound_lib()
+            if tgt is None:
+                messagebox.showwarning(
+                    tr("支管表"),
+                    tr("绑定元件库「{n}」不存在——请先改绑").format(
+                        n=specs.comp_lib), parent=w)
+                return
+            if not tgt.items:
+                tgt.load()
+            self._branch_table_dialog(w, specs, tgt, name)
+
         # 等级操作按钮与等级下拉同排（原挤在库行，整理后紧贴等级区）
         ttkb.Button(row2, text=tr("新建等级..."),
                     command=new_spec).pack(side=LEFT, padx=(10, 2))
         ttkb.Button(row2, text=tr("删除等级"), command=del_spec,
                     bootstyle=(DANGER, OUTLINE)).pack(side=LEFT, padx=2)
+        ttkb.Button(row2, text=tr("支管表..."),
+                    command=open_branch_table).pack(side=LEFT, padx=2)
         desc_var.trace_add("write", save_desc)
 
         def ref_dialog(ref=None):
