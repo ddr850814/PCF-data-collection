@@ -8595,11 +8595,12 @@ class PcfApp:
                 # 放置弹选料）：对面端×放置件端构成法兰面配对（FL×FL/
                 # FL×WA 对夹/WA×FL）且等级有该口径 GASKET 候选时弹模态
                 # 选料窗——选定先插垫片（厚度占距、目标件改链到垫片），
-                # 跳过/关窗=直接放。支端（焊口）与 TAP 焊口不触发；候
-                # 选空=等级没配垫片安静跳过；链头首件贴点端 FL/WA=起
-                # 点接图（第一片法兰在其他图/设备侧，本图链头=第二片
-                # 法兰）同样弹窗——垫片占链头（parent=-1 占管线起点，
-                # 管线起点=垫片背面），厚度顺移首件
+                # 跳过/关窗=直接放；单候选自动加不弹窗（加错预览属性框
+                # 删）。支端（焊口）与 TAP 焊口不触发；候选空=等级没配
+                # 垫片安静跳过；链头首件贴点端 FL/WA=起点接图（第一片
+                # 法兰在其他图/设备侧，本图链头=第二片法兰）同样触发
+                # ——垫片占链头（parent=-1 占管线起点，管线起点=垫片
+                # 背面），厚度顺移首件
                 _gparent = e.owner
                 if e.kind != "branch" and e.owner >= 0:
                     _t_it = st["items"][e.owner]
@@ -8612,7 +8613,12 @@ class PcfApp:
                                   if m.category == "GASKET"
                                   and abs(m.bore - _tb) <= 0.05]
                         if _cands:
-                            _gs = _ask_gasket(_cands, _tb)
+                            # 单候选自动加（2027-01-02 定稿）：等级里该
+                            # 口径只有一套垫片时直接插不弹窗，≥2 套才弹
+                            # 选料窗；加错可在预览属性框删（delete_at 链
+                            # 修复：下游件继承垫片接驳父）
+                            _gs = _cands[0] if len(_cands) == 1 \
+                                else _ask_gasket(_cands, _tb)
                             if _gs is not None:
                                 st["items"].append(ChainItem(
                                     _gs, length=0.0, parent=e.owner,
@@ -8633,7 +8639,9 @@ class PcfApp:
                                   if m.category == "GASKET"
                                   and abs(m.bore - _hb) <= 0.05]
                         if _cands:
-                            _gs = _ask_gasket(_cands, _hb)
+                            # 单候选自动加（同链中间分支）
+                            _gs = _cands[0] if len(_cands) == 1 \
+                                else _ask_gasket(_cands, _hb)
                             if _gs is not None:
                                 st["items"].append(ChainItem(
                                     _gs, length=0.0, parent=-1,
