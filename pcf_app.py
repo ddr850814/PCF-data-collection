@@ -8169,6 +8169,24 @@ class PcfApp:
                 return tmi.bore2          # 角式仪表开放端（p2）恒小端
             return tmi.bore
 
+        def _face_conn(mi, at_start: bool, flip: bool = False) -> str:
+            """零件在指定几何端的生效端面码（垫片触发用；口径同 writer
+            法兰分端语义）：法兰/盲板有 root_conn 时未翻转 p1=根
+            (root_conn)、p2=密封面 FL，翻转 p1=密封面 FL、p2=根；无
+            root_conn 的法兰/盲板按密封面 FL 兜底（语料导入 connection
+            常为空，密封面靠 root_conn/SKEY 隐含）；其余件=mi.connection。
+            at_start=True 指 p1（贴点端）。"""
+            cat = mi.category
+            mc = (mi.connection or "").strip().upper()
+            if cat in ("FLANGE", "FLANGE-BLIND"):
+                root = (mi.root_conn or "").strip().upper()
+                if root:
+                    if at_start:
+                        return "FL" if flip else root
+                    return root if flip else "FL"
+                return mc or "FL"
+            return mc
+
         def _ref_fits(e, ref_leg: int, mi, mates):
             """贴点匹配预判：新件贴放置点一端的口径==目标端口径 且
             端面形式在对接白名单内。管线起点（owner=-1）无参照恒匹配。
@@ -8611,8 +8629,12 @@ class PcfApp:
                 if e.kind != "branch" and e.owner >= 0:
                     _t_it = st["items"][e.owner]
                     _tmi = _t_it.material
-                    _pair = ((_tmi.connection or "").strip().upper(),
-                             (mi.connection or "").strip().upper())
+                    # 生效端面配对（法兰分端语义）：目标件开放端=p2、
+                    # 新件贴点端=p1，语料法兰 connection 常为空但密封面
+                    # 由 root_conn/SKEY 隐含为 FL，不能只看 connection
+                    _pair = (
+                        _face_conn(_tmi, at_start=False, flip=_t_it.flip),
+                        _face_conn(mi, at_start=True, flip=(ref_now == 2)))
                     if _pair in (("FL", "FL"), ("FL", "WA"), ("WA", "FL")) \
                             and mi.category != "GASKET" \
                             and _tmi.category != "GASKET":
@@ -8636,7 +8658,8 @@ class PcfApp:
                                     on_branch=False, leg="", ref_leg=1))
                                 _gparent = len(st["items"]) - 1
                 elif e.owner < 0:
-                    _hconn = (mi.connection or "").strip().upper()
+                    _hconn = _face_conn(mi, at_start=True,
+                                        flip=(ref_now == 2))
                     if _hconn in ("FL", "WA") and mi.category != "GASKET":
                         # 贴点端口径与 _ref_fits 同一份端序算法（三通腿3
                         # 支口贴点按支径、变径翻转大小端、其余单口径）
