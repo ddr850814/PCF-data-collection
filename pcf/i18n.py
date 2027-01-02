@@ -871,9 +871,9 @@ _EN = {
     "支管表...": "Branch Table...",
     "支管表": "Branch Table",
     "支\\主": "B\\R",
-    "列=主管径，行=支管径；双击格子改支管类型，空格=该组合不允许开支管":
-        "Columns = run bore, rows = branch bore; double-click a cell "
-        "to edit types, empty = branch not allowed",
+    "列=主管径，行=支管径；单击格子改支管类型，空格=该组合不允许开支管":
+        "Columns = run bore, rows = branch bore; click a cell to edit "
+        "types, empty = branch not allowed",
     "支管台": "Olet",
     "支管短节": "Stub-in",
     "三通": "Tee",

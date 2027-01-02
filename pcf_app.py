@@ -5989,8 +5989,8 @@ class PcfApp:
         w.title(f"{tr('支管表')} · {spec_name}")
         w.transient(parent)
         w.grab_set()
-        w.geometry("1020x620")
-        ttkb.Label(w, text=tr("列=主管径，行=支管径；双击格子改支管类型，"
+        w.geometry("940x600")
+        ttkb.Label(w, text=tr("列=主管径，行=支管径；单击格子改支管类型，"
                               "空格=该组合不允许开支管"),
                    bootstyle=SECONDARY).pack(anchor=W, padx=10,
                                              pady=(8, 2))
@@ -6000,10 +6000,10 @@ class PcfApp:
         tree = ttkb.Treeview(frame, columns=cols, show="tree headings",
                              height=18)
         tree.heading("#0", text=tr("支\\主"))
-        tree.column("#0", width=90, anchor=CENTER, stretch=False)
+        tree.column("#0", width=78, anchor=CENTER, stretch=False)
         for i, b in enumerate(bores):
             tree.heading(f"c{i}", text=f"{b:g}")
-            tree.column(f"c{i}", width=74, anchor=CENTER, stretch=False)
+            tree.column(f"c{i}", width=56, anchor=CENTER, stretch=False)
         vsb = ttkb.Scrollbar(frame, orient=VERTICAL, command=tree.yview)
         xsb = ttkb.Scrollbar(frame, orient=HORIZONTAL, command=tree.xview)
         tree.configure(yscrollcommand=vsb.set, xscrollcommand=xsb.set)
@@ -6092,7 +6092,7 @@ class PcfApp:
             if br > run:
                 return      # 三角外的无效格不响应
             cell_dialog(run, br)
-        tree.bind("<Double-1>", on_open)
+        tree.bind("<Button-1>", on_open)
 
         def clear_all():
             if messagebox.askyesno(
