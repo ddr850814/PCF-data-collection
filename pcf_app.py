@@ -8191,7 +8191,12 @@ class PcfApp:
             if abs(tb - nb) > 0.05:
                 return False, tr("贴点口径 DN{a:g} 与目标端 DN{b:g} 不同"
                                  ).format(a=nb, b=tb)
-            if not port_mates_ok(tmi.connection, mi.connection, mates):
+            # 垫片夹持双向豁免（与 build_chain 同口径）：垫片两端 PL 是
+            # 密封面不是对接端，不按端口白名单查——旧元件库端口表无
+            # FL-PL 行时，垫片开放端续接法兰/手动放垫片不被预判误拒
+            if mi.category != "GASKET" and tmi.category != "GASKET" \
+                    and not port_mates_ok(tmi.connection, mi.connection,
+                                          mates):
                 return False, tr("端面 {a} 与目标端面 {b} 不允许直接对接"
                                  "（可在元件库端口对接表添加）"
                                  ).format(a=mi.connection, b=tmi.connection)
@@ -8607,10 +8612,14 @@ class PcfApp:
                     _tmi = _t_it.material
                     _pair = ((_tmi.connection or "").strip().upper(),
                              (mi.connection or "").strip().upper())
-                    if _pair in (("FL", "FL"), ("FL", "WA"), ("WA", "FL")):
+                    if _pair in (("FL", "FL"), ("FL", "WA"), ("WA", "FL")) \
+                            and mi.category != "GASKET":
                         _tb = _end_bore(_t_it, e.kind)
+                        # 候选过滤 thickness>0：占距 0 的垫片行 build_chain
+                        # 会判「占距无效」把整条链弄挂，不能自动插/进列表
                         _cands = [m for m in members_now()
                                   if m.category == "GASKET"
+                                  and m.thickness > 0
                                   and abs(m.bore - _tb) <= 0.05]
                         if _cands:
                             # 单候选自动加（2027-01-02 定稿）：等级里该
@@ -8626,10 +8635,12 @@ class PcfApp:
                                 _gparent = len(st["items"]) - 1
                 elif e.owner < 0:
                     _hconn = (mi.connection or "").strip().upper()
-                    if _hconn in ("FL", "WA"):
-                        # 贴点端口径与 _ref_fits 同一份端序算法（变径
-                        # 翻转大小端，其余单口径）
-                        if mi.category.startswith("REDUCER") \
+                    if _hconn in ("FL", "WA") and mi.category != "GASKET":
+                        # 贴点端口径与 _ref_fits 同一份端序算法（三通腿3
+                        # 支口贴点按支径、变径翻转大小端、其余单口径）
+                        if mi.category == "TEE" and ref_now == 3:
+                            _hb = mi.bore2 or mi.bore
+                        elif mi.category.startswith("REDUCER") \
                                 or mi.category == "COUPLING":
                             _hb = ((mi.bore2 or mi.bore) if ref_now == 2
                                    else mi.bore)
@@ -8637,6 +8648,7 @@ class PcfApp:
                             _hb = mi.bore
                         _cands = [m for m in members_now()
                                   if m.category == "GASKET"
+                                  and m.thickness > 0
                                   and abs(m.bore - _hb) <= 0.05]
                         if _cands:
                             # 单候选自动加（同链中间分支）
@@ -8646,7 +8658,7 @@ class PcfApp:
                                 st["items"].append(ChainItem(
                                     _gs, length=0.0, parent=-1,
                                     on_branch=False, leg="", ref_leg=1))
-                                _gparent = 0
+                                _gparent = len(st["items"]) - 1
                 st["items"].append(ChainItem(mi, length=length, angle=angle,
                                              branch_angle=branch_angle,
                                              parent=_gparent,
