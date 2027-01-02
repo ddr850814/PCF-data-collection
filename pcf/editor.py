@@ -158,17 +158,19 @@ def _num_bound(v) -> float:
 # 平端统一写 PL（2027-01-01 定稿「统一成 PL 去掉 PE」：语料 805 处全
 # PL、PE 0 处，建模端历史引入的 PE 废弃）。
 # WA=对夹端（2026-12-27 定稿「对夹只用一组螺栓贯穿」）：阀体无法兰面，
-# 夹在两片法兰之间——WA 贴法兰面（垫片夹持）或对夹阀背靠背。
+# 夹在两片法兰之间——WA 贴法兰面（垫片夹持）或对夹阀背靠背。垫片端面
+# 2027-01-02 定稿也归 WA（夹持件同语义，展开时强制）：法兰-垫片-法兰
+# 由 FL-WA/WA-FL 放行，垫片贴对夹阀靠 WA-WA，贴光管/焊端天然禁掉；
+# FL 与 PL 不再放行（原为垫片加的 FL-PL 已删，垫片不再走 PL）。
 DEFAULT_PORT_MATES = (
     ("FL", "FL"),    # 法兰面对法兰面：螺栓对接（垫片可选）
-    ("FL", "PL"),    # 法兰面×平端：垫片/平端盲盖贴法兰面（垫片机制依赖）
     ("BW", "BW"),    # 对焊端对对焊端
     ("THD", "THD"),  # 螺纹端（内外螺纹按料号，同码视为可旋合）
     ("PL", "PL"),    # 平端对平端
     ("SW", "PL"),    # 承插焊承口 × 平端管
     ("THD", "PL"),   # 螺纹端 × 平端
-    ("WA", "FL"),    # 对夹端 × 法兰面：垫片夹持（一组螺栓贯穿）
-    ("WA", "WA"),    # 对夹端 × 对夹端：双阀背靠背
+    ("WA", "FL"),    # 对夹端（含垫片）× 法兰面：夹持（一组螺栓贯穿）
+    ("WA", "WA"),    # 对夹端 × 对夹端：双阀/垫片背靠背
 )
 
 
@@ -2518,7 +2520,12 @@ class SpecsLibrary:
                     description=ref.description,
                     skey=ref.skey or DEFAULT_SKEYS.get(src.category, ""),
                     bore=src.bore, bore2=src.bore2,
-                    connection=ref.connection,
+                    # 垫片端面 2027-01-02 定稿归 WA（对夹端/夹持件同语义）：
+                    # 展开时强制，不看引用行配了什么（旧库引用行 PL/空
+                    # 照常工作）——FL-WA/WA-FL 放行法兰夹持，writer 写
+                    # GASKET 的 END-POINT 不输出这个内部码
+                    connection=("WA" if src.category == "GASKET"
+                                else ref.connection),
                     piping_spec=name,
                     thickness=src.thickness, bend_radius=src.bend_radius,
                     angle=src.angle,
@@ -2980,9 +2987,10 @@ def build_chain(chain: ChainModel,
         #（起点无类型不查；挂件贴主管中部在上方已 continue 不经过这里）
         if port_mates and owner_kind is not None and owner_kind[0] >= 0:
             pm = chain.items[owner_kind[0]].material
-            # 垫片夹持双向豁免（2027-01-02 方案 B）：垫片两端 PL 是密封
-            # 面不是对接端，夹入法兰面之间不按对接白名单查——垫片放置
-            # 机制不依赖用户端口表配置（旧库无 FL-PL 行也能用）
+            # 垫片夹持双向豁免（2027-01-02）：垫片端面已归 WA（对夹端，
+            # FL-WA/WA-FL/WA-WA 在默认端口表内可正常放行）——本豁免作
+            # 旧数据/旧库兜底（旧垫片件端面 PL/空），保证垫片放置机制
+            # 不依赖用户端口表配置
             if cat != "GASKET" and pm.category != "GASKET":
                 # 支口接驳取支口端面（branch_conn 优先，空回退主端码——
                 # 复查修复：原统一用主管端面，FL 主管×SW 支口会误拒）

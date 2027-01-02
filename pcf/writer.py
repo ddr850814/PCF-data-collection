@@ -571,6 +571,12 @@ def build_document(chain: ChainModel, reference: str,
             # 根端几何位置随 flip：未翻转=p1（贴点端）、翻转=p2（对接组
             # 第二片法兰）；root_conn 空=未录入退回引用行端面双端同码
             conn_p1 = conn_p2 = (mi.connection or "").strip().upper()
+            if cat == "GASKET":
+                # 垫片端面码 WA 是建模内部码（PCF 标准端面集 BW/CP/FL/
+                # PL/SC/SW/LN/MP/LC/LR 无 WA）：语料 GASKET 的 END-POINT
+                # 不带尾码，写出同样不写——焊缝判定走 _weld_conn（WA 属
+                # 机械端不放焊），不受影响
+                conn_p1 = conn_p2 = ""
             if cat in _FLANGE_CATS and (mi.root_conn or "").strip():
                 root = (mi.root_conn or "").strip().upper()
                 if pi.item.flip:

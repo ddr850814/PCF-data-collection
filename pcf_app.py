@@ -8191,9 +8191,10 @@ class PcfApp:
             if abs(tb - nb) > 0.05:
                 return False, tr("贴点口径 DN{a:g} 与目标端 DN{b:g} 不同"
                                  ).format(a=nb, b=tb)
-            # 垫片夹持双向豁免（与 build_chain 同口径）：垫片两端 PL 是
-            # 密封面不是对接端，不按端口白名单查——旧元件库端口表无
-            # FL-PL 行时，垫片开放端续接法兰/手动放垫片不被预判误拒
+            # 垫片夹持双向豁免（与 build_chain 同口径，2027-01-02）：
+            # 垫片端面已归 WA（默认端口表 FL-WA/WA-FL/WA-WA 自然放行）
+            # ——本豁免作旧数据/旧库兜底（旧垫片件端面 PL/空），垫片开放
+            # 端续接法兰/手动放垫片不被预判误拒
             if mi.category != "GASKET" and tmi.category != "GASKET" \
                     and not port_mates_ok(tmi.connection, mi.connection,
                                           mates):
@@ -8613,7 +8614,8 @@ class PcfApp:
                     _pair = ((_tmi.connection or "").strip().upper(),
                              (mi.connection or "").strip().upper())
                     if _pair in (("FL", "FL"), ("FL", "WA"), ("WA", "FL")) \
-                            and mi.category != "GASKET":
+                            and mi.category != "GASKET" \
+                            and _tmi.category != "GASKET":
                         _tb = _end_bore(_t_it, e.kind)
                         # 候选过滤 thickness>0：占距 0 的垫片行 build_chain
                         # 会判「占距无效」把整条链弄挂，不能自动插/进列表
