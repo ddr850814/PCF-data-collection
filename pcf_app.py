@@ -8155,6 +8155,20 @@ class PcfApp:
                         dir_hint_var.set(
                             tr("方向 {d}（顺延放置端点）").format(d=vec_label(e.vec)))
 
+        def _end_bore(t_it, kind: str) -> float:
+            """链件在指定开放端（主端/支端）的口径（_ref_fits 与垫片
+            触发共用一份端序算法）。"""
+            tmi = t_it.material
+            if kind == "branch":
+                return tmi.bore2 or tmi.bore
+            if tmi.category.startswith("REDUCER") \
+                    or tmi.category == "COUPLING":
+                return tmi.bore if t_it.flip else (tmi.bore2 or tmi.bore)
+            if tmi.category == "INSTRUMENT" and t_it.leg == "angle" \
+                    and tmi.bore2:
+                return tmi.bore2          # 角式仪表开放端（p2）恒小端
+            return tmi.bore
+
         def _ref_fits(e, ref_leg: int, mi, mates):
             """贴点匹配预判：新件贴放置点一端的口径==目标端口径 且
             端面形式在对接白名单内。管线起点（owner=-1）无参照恒匹配。
@@ -8165,16 +8179,7 @@ class PcfApp:
                 return True, ""
             t_it = st["items"][e.owner]
             tmi = t_it.material
-            if e.kind == "branch":
-                tb = tmi.bore2 or tmi.bore
-            elif tmi.category.startswith("REDUCER") \
-                    or tmi.category == "COUPLING":
-                tb = tmi.bore if t_it.flip else (tmi.bore2 or tmi.bore)
-            elif tmi.category == "INSTRUMENT" and t_it.leg == "angle" \
-                    and tmi.bore2:
-                tb = tmi.bore2          # 角式仪表开放端（p2）恒小端
-            else:
-                tb = tmi.bore
+            tb = _end_bore(t_it, e.kind)
             if mi.category == "TEE" and ref_leg == 3:
                 nb = mi.bore2 or mi.bore        # 支管口口径
             elif mi.category.startswith("REDUCER") \
@@ -8191,6 +8196,60 @@ class PcfApp:
                                  "（可在元件库端口对接表添加）"
                                  ).format(a=mi.connection, b=tmi.connection)
             return True, ""
+
+        def _ask_gasket(cands, bore: float):
+            """垫片选料模态窗（方案 B 2027-01-02：链上真实组件+放置弹
+            选料）：返回选中的 MaterialItem，跳过/关窗返回 None。
+            master=dlg 挂 builder 命名空间（ttkb.Toplevel 首位置参数是
+            title，master 必须关键字——见支管表教训）。"""
+            w = ttkb.Toplevel(master=dlg)
+            w.title(tr("垫片选择"))
+            w.transient(dlg)
+            w.resizable(False, False)
+            ttkb.Label(w, text=tr("DN{b:g} 法兰面对接：选垫片（厚度计入占距）"
+                                 ).format(b=bore)).pack(
+                anchor=W, padx=12, pady=(10, 4))
+            lb = tk.Listbox(w, width=60,
+                            height=min(8, max(3, len(cands))),
+                            exportselection=False)
+            lb.pack(padx=12, pady=4)
+            for m in cands:
+                lb.insert("end", "{}  {}  δ={:g}mm".format(
+                    m.item_code or m.category, m.description or "",
+                    m.thickness))
+            lb.selection_set(0)
+            res = [None]
+
+            def _ok(ev=None):
+                s = lb.curselection()
+                if s:
+                    res[0] = cands[s[0]]
+                w.destroy()
+
+            def _skip(ev=None):
+                w.destroy()
+
+            bf = ttkb.Frame(w)
+            bf.pack(fill=X, padx=12, pady=(4, 10))
+            ttkb.Button(bf, text=tr("放置垫片"),
+                        command=_ok).pack(side=LEFT, padx=(0, 8))
+            ttkb.Button(bf, text=tr("跳过"), command=_skip).pack(side=LEFT)
+            lb.bind("<Double-Button-1>", _ok)
+            w.bind("<Escape>", _skip)
+            w.protocol("WM_DELETE_WINDOW", _skip)
+            w.grab_set()
+            w.update_idletasks()
+            try:
+                _dx, _dy = dlg.winfo_rootx(), dlg.winfo_rooty()
+                _dw, _dh = dlg.winfo_width(), dlg.winfo_height()
+                _ww, _wh = w.winfo_width(), w.winfo_height()
+                w.geometry(f"+{_dx + max(0, (_dw - _ww) // 2)}"
+                           f"+{_dy + max(0, (_dh - _wh) // 3)}")
+            except Exception:
+                pass
+            lb.focus_set()
+            dlg.wait_window(w)
+            return res[0]
 
         def _ring_close():
             """放置后闭环检测与只延长补偿（2026-12-29 定稿「只延长不缩短：
@@ -8532,9 +8591,34 @@ class PcfApp:
                         messagebox.showwarning(tr("端口不匹配"), why,
                                                parent=dlg)
                         return
+                # 垫片自动插入（2027-01-02 方案 B 定稿：链上真实组件+
+                # 放置弹选料）：对面端×放置件端构成法兰面配对（FL×FL/
+                # FL×WA 对夹/WA×FL）且等级有该口径 GASKET 候选时弹模态
+                # 选料窗——选定先插垫片（厚度占距、目标件改链到垫片），
+                # 跳过/关窗=直接放。支端（焊口）不触发；候选空=等级没
+                # 配垫片安静跳过；TAP 首件/管线起点不进此分支
+                # （e.owner=-1=链头起点端，无对面件，不触发）
+                _gparent = e.owner
+                if e.kind != "branch" and e.owner >= 0:
+                    _t_it = st["items"][e.owner]
+                    _tmi = _t_it.material
+                    _pair = ((_tmi.connection or "").strip().upper(),
+                             (mi.connection or "").strip().upper())
+                    if _pair in (("FL", "FL"), ("FL", "WA"), ("WA", "FL")):
+                        _tb = _end_bore(_t_it, e.kind)
+                        _cands = [m for m in members_now()
+                                  if m.category == "GASKET"
+                                  and abs(m.bore - _tb) <= 0.05]
+                        if _cands:
+                            _gs = _ask_gasket(_cands, _tb)
+                            if _gs is not None:
+                                st["items"].append(ChainItem(
+                                    _gs, length=0.0, parent=e.owner,
+                                    on_branch=False, leg="", ref_leg=1))
+                                _gparent = len(st["items"]) - 1
                 st["items"].append(ChainItem(mi, length=length, angle=angle,
                                              branch_angle=branch_angle,
-                                             parent=e.owner,
+                                             parent=_gparent,
                                              on_branch=e.kind == "branch",
                                              leg=valve_leg,
                                              bend_radius=bend_r

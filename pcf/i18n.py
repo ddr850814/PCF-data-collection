@@ -788,6 +788,12 @@ _EN = {
     "最长管段(mm,0=不限)": "Max pipe length (mm, 0 = no limit)",
     "长度超上限：料号 {c} 最长管段 {m:g} mm":
         "Length over limit: item {c} max pipe length {m:g} mm",
+    "垫片选择": "Gasket Selection",
+    "DN{b:g} 法兰面对接：选垫片（厚度计入占距）":
+        "DN{b:g} flange-face joint: pick a gasket "
+        "(thickness counts as lay length)",
+    "放置垫片": "Place Gasket",
+    "跳过": "Skip",
     "柄转方向=手柄/指针自转偏转（可填 N 45 E 等角度语法）":
         "Direction = handle/pointer twist offset "
         "(angle syntax like N 45 E is accepted)",

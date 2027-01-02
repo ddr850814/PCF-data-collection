@@ -161,6 +161,7 @@ def _num_bound(v) -> float:
 # 夹在两片法兰之间——WA 贴法兰面（垫片夹持）或对夹阀背靠背。
 DEFAULT_PORT_MATES = (
     ("FL", "FL"),    # 法兰面对法兰面：螺栓对接（垫片可选）
+    ("FL", "PL"),    # 法兰面×平端：垫片/平端盲盖贴法兰面（垫片机制依赖）
     ("BW", "BW"),    # 对焊端对对焊端
     ("THD", "THD"),  # 螺纹端（内外螺纹按料号，同码视为可旋合）
     ("PL", "PL"),    # 平端对平端
@@ -2979,15 +2980,19 @@ def build_chain(chain: ChainModel,
         #（起点无类型不查；挂件贴主管中部在上方已 continue 不经过这里）
         if port_mates and owner_kind is not None and owner_kind[0] >= 0:
             pm = chain.items[owner_kind[0]].material
-            # 支口接驳取支口端面（branch_conn 优先，空回退主端码——
-            # 复查修复：原统一用主管端面，FL 主管×SW 支口会误拒）
-            tconn = ((pm.branch_conn or "").strip().upper()
-                     or pm.connection) if owner_kind[1] else pm.connection
-            if not port_mates_ok(tconn, mi.connection, port_mates):
-                raise ChainError(
-                    f"第 {i + 1} 件（{mi.item_code or cat}）端面 "
-                    f"{mi.connection} 不能与 #{owner_kind[0] + 1} 的端面 "
-                    f"{tconn} 直接对接：请在元件库「端口对接表」添加该组合")
+            # 垫片夹持双向豁免（2027-01-02 方案 B）：垫片两端 PL 是密封
+            # 面不是对接端，夹入法兰面之间不按对接白名单查——垫片放置
+            # 机制不依赖用户端口表配置（旧库无 FL-PL 行也能用）
+            if cat != "GASKET" and pm.category != "GASKET":
+                # 支口接驳取支口端面（branch_conn 优先，空回退主端码——
+                # 复查修复：原统一用主管端面，FL 主管×SW 支口会误拒）
+                tconn = ((pm.branch_conn or "").strip().upper()
+                         or pm.connection) if owner_kind[1] else pm.connection
+                if not port_mates_ok(tconn, mi.connection, port_mates):
+                    raise ChainError(
+                        f"第 {i + 1} 件（{mi.item_code or cat}）端面 "
+                        f"{mi.connection} 不能与 #{owner_kind[0] + 1} 的端面 "
+                        f"{tconn} 直接对接：请在元件库「端口对接表」添加该组合")
         if cat in ("PIPE", "PIPE-FIXED") and it.length <= 0 \
                 and it.bend_radius <= 0:
             # 弯管形态（bend_radius>0）长度不参与：占位几何只由 R+θ 决定
