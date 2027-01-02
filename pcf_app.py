@@ -6005,7 +6005,8 @@ class PcfApp:
         w.geometry("940x600")
         ttkb.Label(w, text=tr("列=主管径，行=支管径；单击编辑，Ctrl+单击选格，"
                               "Shift+单击范围选；选中后单击格子=其值复制到"
-                              "全部所选格；空格=不允许开支管"),
+                              "全部所选格；Ctrl+C/V 复制粘贴（右键菜单同）；"
+                              "空格=不允许开支管"),
                    bootstyle=SECONDARY).pack(anchor=W, padx=10,
                                              pady=(8, 2))
         frame = ttkb.Frame(w)
@@ -6185,6 +6186,65 @@ class PcfApp:
         canvas.bind("<Button-1>", on_open)
         canvas.bind("<MouseWheel>", lambda e: canvas.yview_scroll(
             -e.delta // 120, "units"))
+
+        # 复制/粘贴（2027-01-02 定稿「Ctrl+V 和右键菜单都要有」）：结构
+        # 化剪贴 clip[0]=类别列表（复制空格=合法值，粘贴即清空目标），
+        # 未复制过时回退读系统剪贴板字母串（跨等级/手工复制也可粘贴）
+        clip = [None]
+        ctx = tk.Menu(w, tearoff=0)
+
+        def copy_cell(key):
+            clip[0] = list(matrix.get(key, ()))
+            w.clipboard_clear()
+            w.clipboard_append(specs.branch_letters(clip[0]))
+
+        def paste_into(keys):
+            cats = clip[0]
+            if cats is None:
+                try:
+                    cats = specs.parse_branch_letters(w.clipboard_get())
+                except Exception:
+                    return
+            for k in keys:
+                specs.branch_set(spec_name, k[0], k[1], cats)
+            refresh()
+
+        def on_right(event):
+            x = canvas.canvasx(event.x)
+            y = canvas.canvasy(event.y)
+            c = int((x - hw) // cw)
+            r = int((y - hh) // rh)
+            if not (0 <= c < n and 0 <= r < n):
+                return
+            run, br = bores[c], bores[r]
+            if br > run:
+                return      # 三角外的无效格不响应
+            key = (round(run, 1), round(br, 1))
+            ctx.delete(0, "end")
+            ctx.add_command(label=tr("复制此格值"),
+                            command=lambda k=key: copy_cell(k))
+            ctx.add_command(label=tr("粘贴"),
+                            command=lambda k=[key]: paste_into(k))
+            if sel:
+                ctx.add_command(
+                    label=tr("粘贴到所选 {n} 格").format(n=len(sel)),
+                    command=lambda: paste_into(sorted(sel)))
+            ctx.tk_popup(event.x_root, event.y_root)
+        canvas.bind("<Button-3>", on_right)
+
+        def on_copy(_e):
+            if anchor is not None:
+                copy_cell(anchor)
+            return "break"
+
+        def on_paste(_e):
+            if sel:
+                paste_into(sorted(sel))
+            elif anchor is not None:
+                paste_into([anchor])
+            return "break"
+        w.bind("<Control-c>", on_copy)
+        w.bind("<Control-v>", on_paste)
 
         def clear_all():
             if messagebox.askyesno(

@@ -872,10 +872,12 @@ _EN = {
     "支管表": "Branch Table",
     "支\\主": "B\\R",
     "列=主管径，行=支管径；单击编辑，Ctrl+单击选格，Shift+单击范围选；"
-    "选中后单击格子=其值复制到全部所选格；空格=不允许开支管":
+    "选中后单击格子=其值复制到全部所选格；Ctrl+C/V 复制粘贴（右键菜单同）；"
+    "空格=不允许开支管":
         "Columns = run bore, rows = branch bore; click to edit, "
         "Ctrl+click to select, Shift+click for range; with cells "
         "selected, click = copy that value to all selected; "
+        "Ctrl+C/V to copy/paste (right-click menu too); "
         "empty = branch not allowed",
     "支管台": "Olet",
     "支管短节": "Stub-in",
@@ -905,6 +907,9 @@ _EN = {
     "清空该等级整张支管表？（全部组合不允许开支管）":
         "Clear the whole branch table of this spec? "
         "(No branch allowed anywhere)",
+    "复制此格值": "Copy this cell",
+    "粘贴": "Paste",
+    "粘贴到所选 {n} 格": "Paste into {n} selected cells",
 }
 
 
