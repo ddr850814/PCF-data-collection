@@ -6112,31 +6112,16 @@ class PcfApp:
                 hint = tr("允许的支管类型（全部取消=不允许开支管）：")
             ttkb.Label(ww, text=hint).pack(anchor=W, padx=14, pady=(12, 4))
             vars_ = {c: tk.BooleanVar(value=c in cur) for c in BRANCH_CATS}
-            txt_var = tk.StringVar(value=specs.branch_letters(cur))
             ff = ttkb.Frame(ww)
             ff.pack(padx=14)
-
-            def sync_boxes():
-                # 复选框→字母串（重写触发 Entry 回填复选框，值一致不循环）
-                txt_var.set(specs.branch_letters(
-                    [c for c in BRANCH_CATS if vars_[c].get()]))
-
             for j, c in enumerate(BRANCH_CATS):
                 ttkb.Checkbutton(ff, text=f"{names[c]} ({BRANCH_LETTER[c]})",
-                                 variable=vars_[c], command=sync_boxes
+                                 variable=vars_[c]
                                  ).grid(row=0, column=j, sticky=W,
                                         padx=6, pady=2)
 
-            def on_txt(*_a):
-                cats = set(specs.parse_branch_letters(txt_var.get()))
-                for c in BRANCH_CATS:
-                    vars_[c].set(c in cats)
-            txt_var.trace_add("write", on_txt)
-            ttkb.Entry(ww, textvariable=txt_var, width=16).pack(
-                anchor=W, padx=14, pady=4)
-
             def on_ok():
-                cats = specs.parse_branch_letters(txt_var.get())
+                cats = [c for c in BRANCH_CATS if vars_[c].get()]
                 for k in targets:
                     specs.branch_set(spec_name, k[0], k[1], cats)
                 if sel:
