@@ -5999,10 +5999,12 @@ class PcfApp:
         bores = sorted(allowed, reverse=True)
         names = {"OLET": tr("支管台"), "TEE-STUB": tr("支管短节"),
                  "TEE": tr("三通")}
-        w = ttkb.Toplevel(parent)
+        w = ttkb.Toplevel(master=parent)   # master 必须关键字：位置参数
+        #                                    是 title！传错则 w 挂根窗，
+        #                                    w 的 grab 会挡死所有子弹窗
         w.title(f"{tr('支管表')} · {spec_name}")
         w.transient(parent)
-        w.grab_set()
+        w.grab_set()      # 支管表窗模态：限制操作其它窗口
         w.geometry("940x600")
         ttkb.Label(w, text=tr("列=主管径，行=支管径；单击=复选框选择，双击"
                               "=格内输入（O=支管台,S=短节,T=三通，空=不允"
@@ -6104,7 +6106,10 @@ class PcfApp:
             else:
                 targets = [src]
                 cur = list(matrix.get(src, ()))
-            ww = ttkb.Toplevel(w)
+            # master=w 关键字（原位置参数实为 title，导致 ww 挂根窗不是
+            # w 的后代——w 持 grab 时 Tk 拒绝向 ww 派发任何事件，复选框
+            # 全点不动/X 无效的根因）
+            ww = ttkb.Toplevel(master=w)
             ww.transient(w)
             ww.resizable(False, False)
             if sel:
