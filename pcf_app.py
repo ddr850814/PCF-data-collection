@@ -6010,18 +6010,18 @@ class PcfApp:
                                              pady=(8, 2))
         frame = ttkb.Frame(w)
         frame.pack(fill=BOTH, expand=True, padx=10, pady=(0, 4))
-        cols = tuple(f"c{i}" for i in range(len(bores)))
-        tree = ttkb.Treeview(frame, columns=cols, show="tree headings",
-                             height=18)
-        tree.heading("#0", text=tr("支\\主"))
-        tree.column("#0", width=78, anchor=CENTER, stretch=False)
-        for i, b in enumerate(bores):
-            tree.heading(f"c{i}", text=f"{b:g}")
-            tree.column(f"c{i}", width=56, anchor=CENTER, stretch=False)
-        vsb = ttkb.Scrollbar(frame, orient=VERTICAL, command=tree.yview)
-        xsb = ttkb.Scrollbar(frame, orient=HORIZONTAL, command=tree.xview)
-        tree.configure(yscrollcommand=vsb.set, xscrollcommand=xsb.set)
-        tree.grid(row=0, column=0, sticky=NSEW)
+        # Canvas 自绘矩阵（2027-01-02 定稿「有效三角区画表格线」）：ttk
+        # Treeview 画不了单元格边线，自绘才能把左上有效三角（白底+细
+        # 格线）与右下无效区（灰底无边线）区分开
+        cw, rh, hw, hh = 56, 24, 78, 24
+        n = len(bores)
+        canvas = tk.Canvas(frame, width=hw + cw * min(n, 14),
+                           height=hh + rh * min(n, 20),
+                           highlightthickness=0, background="white")
+        canvas.grid(row=0, column=0, sticky=NSEW)
+        vsb = ttkb.Scrollbar(frame, orient=VERTICAL, command=canvas.yview)
+        xsb = ttkb.Scrollbar(frame, orient=HORIZONTAL, command=canvas.xview)
+        canvas.configure(yscrollcommand=vsb.set, xscrollcommand=xsb.set)
         vsb.grid(row=0, column=1, sticky=NS)
         xsb.grid(row=1, column=0, sticky=EW)
         frame.rowconfigure(0, weight=1)
@@ -6034,20 +6034,43 @@ class PcfApp:
         def refresh():
             nonlocal matrix
             matrix = specs.branch_matrix(spec_name)
-            tree.delete(*tree.get_children())
-            for br in bores:
-                vals = []
-                for run in bores:
+            canvas.delete("all")
+            # 表头行/列（浅蓝底）
+            canvas.create_rectangle(0, 0, hw, hh, fill="#dce6f2",
+                                    outline="#9aa5b1")
+            canvas.create_text(hw / 2, hh / 2, text=tr("支\\主"))
+            for i, b in enumerate(bores):
+                x0 = hw + i * cw
+                canvas.create_rectangle(x0, 0, x0 + cw, hh, fill="#dce6f2",
+                                        outline="#9aa5b1")
+                canvas.create_text(x0 + cw / 2, hh / 2, text=f"{b:g}")
+                y0 = hh + i * rh
+                canvas.create_rectangle(0, y0, hw, y0 + rh, fill="#dce6f2",
+                                        outline="#9aa5b1")
+                canvas.create_text(hw / 2, y0 + rh / 2, text=f"{b:g}")
+            for r, br in enumerate(bores):
+                y0 = hh + r * rh
+                y1 = y0 + rh
+                for c, run in enumerate(bores):
+                    x0 = hw + c * cw
+                    x1 = x0 + cw
                     if br > run:
-                        vals.append("")
+                        # 三角外无效区：灰底无边线，与有效表格区分
+                        canvas.create_rectangle(x0, y0, x1, y1,
+                                                fill="#ececec", outline="")
                         continue
                     key = (round(run, 1), round(br, 1))
                     txt = specs.branch_letters(matrix.get(key, ()))
-                    if key in sel:
+                    picked = key in sel
+                    if picked:
                         txt = "◆" + txt      # 批量选中格高亮标记
-                    vals.append(txt)
-                tree.insert("", "end", iid=f"{br:g}",
-                            text=f"{br:g}", values=vals)
+                    # 有效格：白底 + 细格线（表格线只画在有效三角内）
+                    canvas.create_rectangle(x0, y0, x1, y1, fill="white",
+                                            outline="#b6bdc4")
+                    canvas.create_text((x0 + x1) / 2, (y0 + y1) / 2,
+                                       text=txt,
+                                       fill="#d63384" if picked else "#222")
+            canvas.configure(scrollregion=(0, 0, hw + cw * n, hh + rh * n))
             if batch_btn is not None:
                 batch_btn.config(
                     text=tr("批量修改 ({n})").format(n=len(sel))
@@ -6126,18 +6149,13 @@ class PcfApp:
 
         def on_open(event):
             nonlocal anchor
-            item = tree.identify_row(event.y)
-            col = tree.identify_column(event.x)
-            if not item or col in ("", "#0"):
+            x = canvas.canvasx(event.x)
+            y = canvas.canvasy(event.y)
+            c = int((x - hw) // cw)
+            r = int((y - hh) // rh)
+            if not (0 <= c < n and 0 <= r < n):
                 return
-            try:
-                br = float(item)
-                idx = int(col[1:]) - 1
-            except ValueError:
-                return
-            if idx < 0 or idx >= len(bores):
-                return
-            run = bores[idx]
+            run, br = bores[c], bores[r]
             if br > run:
                 return      # 三角外的无效格不响应
             key = (round(run, 1), round(br, 1))
@@ -6164,7 +6182,9 @@ class PcfApp:
                 return
             anchor = key
             cell_dialog(run, br)
-        tree.bind("<Button-1>", on_open)
+        canvas.bind("<Button-1>", on_open)
+        canvas.bind("<MouseWheel>", lambda e: canvas.yview_scroll(
+            -e.delta // 120, "units"))
 
         def clear_all():
             if messagebox.askyesno(
