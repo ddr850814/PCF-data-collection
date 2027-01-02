@@ -871,14 +871,13 @@ _EN = {
     "支管表...": "Branch Table...",
     "支管表": "Branch Table",
     "支\\主": "B\\R",
-    "列=主管径，行=支管径；单击编辑，Ctrl+单击选格，Shift+单击范围选；"
-    "选中后单击格子=其值复制到全部所选格；Ctrl+C/V 复制粘贴（右键菜单同）；"
-    "空格=不允许开支管":
-        "Columns = run bore, rows = branch bore; click to edit, "
-        "Ctrl+click to select, Shift+click for range; with cells "
-        "selected, click = copy that value to all selected; "
-        "Ctrl+C/V to copy/paste (right-click menu too); "
-        "empty = branch not allowed",
+    "列=主管径，行=支管径；左键编辑，右键选格，Shift+右键范围选；"
+    "选中后左键格子=输入应用到全部所选；Ctrl+C/V 复制粘贴；空格=不允许"
+    "开支管":
+        "Columns = run bore, rows = branch bore; left-click to edit, "
+        "right-click to select (Shift+right-click for range); with cells "
+        "selected, left-click = input applied to all selected; "
+        "Ctrl+C/V to copy/paste; empty = branch not allowed",
     "支管台": "Olet",
     "支管短节": "Stub-in",
     "三通": "Tee",
@@ -893,8 +892,9 @@ _EN = {
     "应用到所选 {n} 格（全部取消=所选格子都不允许开支管）：":
         "Apply to {n} selected cells (none = branch not allowed "
         "in all of them):",
-    "先 Ctrl+单击选格子（Shift+单击范围选），再批量修改":
-        "Ctrl+click cells first (Shift+click for range), then batch edit",
+    "先 右键选格子（Shift+右键范围选），再批量修改":
+        "Right-click cells first (Shift+right-click for range), "
+        "then batch edit",
     "清除选择": "Clear Selection",
     "可选口径...": "Allowed Bores...",
     "可选口径": "Allowed Bores",
@@ -907,9 +907,6 @@ _EN = {
     "清空该等级整张支管表？（全部组合不允许开支管）":
         "Clear the whole branch table of this spec? "
         "(No branch allowed anywhere)",
-    "复制此格值": "Copy this cell",
-    "粘贴": "Paste",
-    "粘贴到所选 {n} 格": "Paste into {n} selected cells",
 }
 
 

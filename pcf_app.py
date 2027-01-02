@@ -5976,9 +5976,10 @@ class PcfApp:
 
     def _branch_table_dialog(self, parent, specs, comps, spec_name):
         """支管表编辑窗（2027-01-02 定稿）：三角矩阵，列=主管径、行=
-        支管径，支>主的格不出现；双击有效格弹多选小窗（复选框与字母串
-        双向联动，O=支管台/S=支管短节/T=三通）；空格=该组合不允许开支
-        管。口径取绑定元件库管径表（英制库自动跟随英寸值）。"""
+        支管径，支>主的格不出现；左键格弹多选小窗（复选框与字母串双向
+        联动，O=支管台/S=支管短节/T=三通，弹窗跟随格位置）、右键选格；
+        空格=该组合不允许开支管。口径取绑定元件库管径表（英制库自动
+        跟随英寸值）。"""
         from pcf.editor import BRANCH_CATS, BRANCH_LETTER
         # 管径从大往小排（2027-01-02 定稿「三角翻过来」）：有效格集中
         # 左上三角，常用中口径靠前少翻页。口径轴=本等级可用口径（引用
@@ -6003,10 +6004,10 @@ class PcfApp:
         w.transient(parent)
         w.grab_set()
         w.geometry("940x600")
-        ttkb.Label(w, text=tr("列=主管径，行=支管径；单击编辑，Ctrl+单击选格，"
-                              "Shift+单击范围选；选中后单击格子=其值复制到"
-                              "全部所选格；Ctrl+C/V 复制粘贴（右键菜单同）；"
-                              "空格=不允许开支管"),
+        ttkb.Label(w, text=tr("列=主管径，行=支管径；左键编辑，右键选格，"
+                              "Shift+右键范围选；选中后左键格子=输入应用到"
+                              "全部所选；Ctrl+C/V 复制粘贴；空格=不允许开支"
+                              "管"),
                    bootstyle=SECONDARY).pack(anchor=W, padx=10,
                                              pady=(8, 2))
         frame = ttkb.Frame(w)
@@ -6077,9 +6078,10 @@ class PcfApp:
                     text=tr("批量修改 ({n})").format(n=len(sel))
                     if sel else tr("批量修改"))
 
-        def cell_dialog(run=None, br=None):
-            """格子编辑窗：无选中=编辑单格；有选中（Ctrl/Shift 选定）=
-            被单击格的值复制到全部所选格（源格值预填，含源格自身）。"""
+        def cell_dialog(run=None, br=None, pos=None):
+            """格子编辑窗：无选中=编辑单格；有选中（右键选定）=被单击
+            格的值复制到全部所选格（源格值预填，含源格自身）。pos=弹窗
+            位置（跟随被单击格），None=默认位置。"""
             src = (round(run, 1), round(br, 1)) if run is not None else None
             if sel:
                 targets = sorted(sel | ({src} if src else set()))
@@ -6143,12 +6145,20 @@ class PcfApp:
                 refresh()
             btns = ttkb.Frame(ww)
             btns.pack(pady=(2, 12))
+            if pos is not None:      # 跟随单元格弹出并钳到屏幕内
+                ww.update_idletasks()
+                sx = min(pos[0], ww.winfo_screenwidth()
+                         - ww.winfo_reqwidth() - 8)
+                sy = min(pos[1], ww.winfo_screenheight()
+                         - ww.winfo_reqheight() - 8)
+                ww.geometry(f"+{max(sx, 8)}+{max(sy, 8)}")
             ttkb.Button(btns, text=tr("确定"), command=on_ok,
                         bootstyle=PRIMARY).pack(side=LEFT, padx=6)
             ttkb.Button(btns, text=tr("取消"),
                         command=ww.destroy).pack(side=LEFT, padx=6)
 
         def on_open(event):
+            """左键=输入（编辑弹窗跟随格位置弹出）。"""
             nonlocal anchor
             x = canvas.canvasx(event.x)
             y = canvas.canvasy(event.y)
@@ -6159,39 +6169,19 @@ class PcfApp:
             run, br = bores[c], bores[r]
             if br > run:
                 return      # 三角外的无效格不响应
-            key = (round(run, 1), round(br, 1))
-            if event.state & 0x0004:          # Ctrl+单击：切换该格选中
-                if key in sel:
-                    sel.discard(key)
-                else:
-                    sel.add(key)
-                anchor = key
-                refresh()
-                return
-            if event.state & 0x0001:          # Shift+单击：锚点矩形全选
-                if anchor is None:
-                    anchor = key
-                r0, r1 = sorted((anchor[0], key[0]))
-                b0, b1 = sorted((anchor[1], key[1]))
-                for run2 in bores:
-                    if not (r0 <= run2 <= r1):
-                        continue
-                    for br2 in bores:
-                        if b0 <= br2 <= b1 and br2 <= run2:
-                            sel.add((round(run2, 1), round(br2, 1)))
-                refresh()
-                return
-            anchor = key
-            cell_dialog(run, br)
+            anchor = key = (round(run, 1), round(br, 1))
+            # 弹窗跟随单元格（2027-01-02 定稿「复选框位置跟随单元格」）
+            sx = canvas.winfo_rootx() + event.x + 14
+            sy = canvas.winfo_rooty() + event.y + 14
+            cell_dialog(run, br, pos=(sx, sy))
         canvas.bind("<Button-1>", on_open)
         canvas.bind("<MouseWheel>", lambda e: canvas.yview_scroll(
             -e.delta // 120, "units"))
 
-        # 复制/粘贴（2027-01-02 定稿「Ctrl+V 和右键菜单都要有」）：结构
-        # 化剪贴 clip[0]=类别列表（复制空格=合法值，粘贴即清空目标），
+        # 复制/粘贴（2027-01-02 定稿「复制靠快捷键，不要右键菜单」）：
+        # 结构化剪贴 clip[0]=类别列表（复制空格=合法值，粘贴即清空目标），
         # 未复制过时回退读系统剪贴板字母串（跨等级/手工复制也可粘贴）
         clip = [None]
-        ctx = tk.Menu(w, tearoff=0)
 
         def copy_cell(key):
             clip[0] = list(matrix.get(key, ()))
@@ -6209,7 +6199,10 @@ class PcfApp:
                 specs.branch_set(spec_name, k[0], k[1], cats)
             refresh()
 
-        def on_right(event):
+        def on_select(event):
+            """右键选格（2027-01-02 定稿「左键输入右键复选框」）：切换
+            该格选中；Shift+右键=锚点矩形范围选（跳过三角外无效格）。"""
+            nonlocal anchor
             x = canvas.canvasx(event.x)
             y = canvas.canvasy(event.y)
             c = int((x - hw) // cw)
@@ -6220,17 +6213,25 @@ class PcfApp:
             if br > run:
                 return      # 三角外的无效格不响应
             key = (round(run, 1), round(br, 1))
-            ctx.delete(0, "end")
-            ctx.add_command(label=tr("复制此格值"),
-                            command=lambda k=key: copy_cell(k))
-            ctx.add_command(label=tr("粘贴"),
-                            command=lambda k=[key]: paste_into(k))
-            if sel:
-                ctx.add_command(
-                    label=tr("粘贴到所选 {n} 格").format(n=len(sel)),
-                    command=lambda: paste_into(sorted(sel)))
-            ctx.tk_popup(event.x_root, event.y_root)
-        canvas.bind("<Button-3>", on_right)
+            if event.state & 0x0001:          # Shift+右键：锚点矩形全选
+                if anchor is None:
+                    anchor = key
+                r0, r1 = sorted((anchor[0], key[0]))
+                b0, b1 = sorted((anchor[1], key[1]))
+                for run2 in bores:
+                    if not (r0 <= run2 <= r1):
+                        continue
+                    for br2 in bores:
+                        if b0 <= br2 <= b1 and br2 <= run2:
+                            sel.add((round(run2, 1), round(br2, 1)))
+            else:                             # 右键：切换该格选中
+                if key in sel:
+                    sel.discard(key)
+                else:
+                    sel.add(key)
+                anchor = key
+            refresh()
+        canvas.bind("<Button-3>", on_select)
 
         def on_copy(_e):
             if anchor is not None:
@@ -6258,7 +6259,7 @@ class PcfApp:
             if not sel:
                 messagebox.showinfo(
                     tr("批量修改"),
-                    tr("先 Ctrl+单击选格子（Shift+单击范围选），再批量修改"),
+                    tr("先 右键选格子（Shift+右键范围选），再批量修改"),
                     parent=w)
                 return
             cell_dialog()
