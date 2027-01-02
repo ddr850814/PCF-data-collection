@@ -5980,7 +5980,9 @@ class PcfApp:
         双向联动，O=支管台/S=支管短节/T=三通）；空格=该组合不允许开支
         管。口径取绑定元件库管径表（英制库自动跟随英寸值）。"""
         from pcf.editor import BRANCH_CATS, BRANCH_LETTER
-        bores = sorted(comps.bores())
+        # 管径从大往小排（2027-01-02 定稿「三角翻过来」）：有效格集中
+        # 左上三角，常用中口径靠前少翻页
+        bores = sorted(comps.bores(), reverse=True)
         names = {"OLET": tr("支管台"), "TEE-STUB": tr("支管短节"),
                  "TEE": tr("三通")}
         w = ttkb.Toplevel(parent)
