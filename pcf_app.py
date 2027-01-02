@@ -6108,7 +6108,7 @@ class PcfApp:
         """等级管理弹窗：等级库（可建多个）+ 等级（名+描述）+ 引用行
         （元件×口径范围×端口类型，引用行带所属元件库）；操作后
         经 on_change 通知建模弹窗刷新选料"""
-        from pcf.editor import (CATEGORIES, ComponentsLibrary,
+        from pcf.editor import (CATEGORIES, ComponentsLibrary, SpecsLibrary,
                                 component_lib_path, create_spec_lib,
                                 list_component_libs, list_spec_libs,
                                 remove_spec_lib, spec_lib_path)
