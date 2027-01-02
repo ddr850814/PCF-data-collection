@@ -894,6 +894,13 @@ _EN = {
     "先 Ctrl+单击选格子（Shift+单击范围选），再批量修改":
         "Ctrl+click cells first (Shift+click for range), then batch edit",
     "清除选择": "Clear Selection",
+    "可选口径...": "Allowed Bores...",
+    "可选口径": "Allowed Bores",
+    "可选口径 · {n}": "Allowed Bores · {n}",
+    "勾选=该等级可用口径（选料与支管表共用）；全部取消=不限（用引用范围全集）：":
+        "Tick = bores allowed in this spec (shared by material picking "
+        "and the branch table); none = unlimited (all bores from the "
+        "reference ranges):",
     "清空本表": "Clear Table",
     "清空该等级整张支管表？（全部组合不允许开支管）":
         "Clear the whole branch table of this spec? "

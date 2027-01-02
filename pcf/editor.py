@@ -2451,6 +2451,7 @@ class SpecsLibrary:
         if not lib.items:
             lib.load()
         out_by_key: dict[tuple, MaterialItem] = {}
+        clears = set(self.spec_bores(name))   # 等级可选清单（空=不限）
         for ref in self.spec_refs(name):
             for src in lib.items:
                 if src.category != ref.category:
@@ -2459,8 +2460,11 @@ class SpecsLibrary:
                         (ref.rating or "").strip().upper():
                     continue
                 # 口径范围按大端（bore）判定：变径小端/支径不受声明
-                # 范围约束（既有定稿口径，复查确认保留）
+                # 范围约束（既有定稿口径，复查确认保留）；等级可选清单
+                # 同样只限大端
                 if not ref.covers(src.bore):
+                    continue
+                if clears and round(src.bore, 1) not in clears:
                     continue
                 mi = MaterialItem(
                     category=src.category, item_code=src.item_code,
@@ -2494,7 +2498,8 @@ class SpecsLibrary:
                                      m.item_code))
 
     def allowed_bores(self, name: str) -> list[float]:
-        """等级可选大端管径：声明匹配的尺寸行 bore ∩ 范围（去重升序）。"""
+        """等级可选大端管径：声明匹配的尺寸行 bore ∩ 范围，再 ∩ 等级
+        可选口径清单（spec_bores，空=不限）（去重升序）。"""
         lib = self._comp_lib(self.comp_lib)
         if lib is None:
             return []
@@ -2510,7 +2515,42 @@ class SpecsLibrary:
                     continue
                 if ref.covers(src.bore):
                     out.add(round(src.bore, 1))
+        allowed = self.spec_bores(name)
+        if allowed:
+            out &= set(allowed)
         return sorted(out)
+
+    def spec_bores(self, name: str) -> list[float]:
+        """等级可选口径清单（meta spec_bores:<name>，逗号分隔；2027-01-02
+        定稿「给口径范围再限制一个范围，选料与支管表共用」）；空=未限制
+        （沿用引用范围全集）。"""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM meta WHERE key=?",
+                (f"spec_bores:{name}",)).fetchone()
+        if not row or not row[0].strip():
+            return []
+        out = []
+        for tok in row[0].replace("，", ",").split(","):
+            try:
+                out.append(round(float(tok), 1))
+            except ValueError:
+                continue
+        return sorted(set(out))
+
+    def set_spec_bores(self, name: str, bores) -> None:
+        """写等级可选口径清单；空列表=删键=不限。"""
+        vals = sorted({round(float(b), 1) for b in bores})
+        with self._connect() as conn:
+            if vals:
+                conn.execute(
+                    "INSERT INTO meta(key,value) VALUES(?,?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (f"spec_bores:{name}",
+                     ",".join(f"{v:g}" for v in vals)))
+            else:
+                conn.execute("DELETE FROM meta WHERE key=?",
+                             (f"spec_bores:{name}",))
 
 
 # ---------------------------------------------------------------------------

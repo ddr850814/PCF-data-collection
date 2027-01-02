@@ -5981,8 +5981,12 @@ class PcfApp:
         管。口径取绑定元件库管径表（英制库自动跟随英寸值）。"""
         from pcf.editor import BRANCH_CATS, BRANCH_LETTER
         # 管径从大往小排（2027-01-02 定稿「三角翻过来」）：有效格集中
-        # 左上三角，常用中口径靠前少翻页
-        bores = sorted(comps.bores(), reverse=True)
+        # 左上三角，常用中口径靠前少翻页。口径源=本等级可用口径（引用
+        # 范围∩可选清单；定稿「只列出本等级用到的」），等级无引用时
+        # 回退元件库全集
+        src_bores = (specs.allowed_bores(spec_name)
+                     or specs.spec_bores(spec_name) or comps.bores())
+        bores = sorted(set(src_bores), reverse=True)
         names = {"OLET": tr("支管台"), "TEE-STUB": tr("支管短节"),
                  "TEE": tr("三通")}
         w = ttkb.Toplevel(parent)
@@ -6186,9 +6190,10 @@ class PcfApp:
         （元件×口径范围×端口类型，引用行带所属元件库）；操作后
         经 on_change 通知建模弹窗刷新选料"""
         from pcf.editor import (CATEGORIES, ComponentsLibrary, SpecsLibrary,
-                                component_lib_path, create_spec_lib,
-                                list_component_libs, list_spec_libs,
-                                remove_spec_lib, spec_lib_path)
+                                bore_label, component_lib_path,
+                                create_spec_lib, list_component_libs,
+                                list_spec_libs, remove_spec_lib,
+                                spec_lib_path)
         w = ttkb.Toplevel(parent)
         w.title(tr("等级管理"))
         w.transient(parent)
@@ -6596,6 +6601,69 @@ class PcfApp:
                 tgt.load()
             self._branch_table_dialog(w, specs, tgt, name)
 
+        def edit_spec_bores():
+            """等级可选口径清单（2027-01-02 定稿「口径范围再限制一个范围，
+            选料与支管表共用」）：勾选集合存等级 meta；全不勾=不限。"""
+            name = spec_var.get()
+            if not name:
+                messagebox.showinfo(tr("可选口径"), tr("请先新建等级"),
+                                    parent=w)
+                return
+            tgt = bound_lib()
+            if tgt is None:
+                messagebox.showwarning(
+                    tr("可选口径"),
+                    tr("绑定元件库「{n}」不存在——请先改绑").format(
+                        n=specs.comp_lib), parent=w)
+                return
+            if not tgt.items:
+                tgt.load()
+            checked = set(specs.spec_bores(name))
+            ww = ttkb.Toplevel(w)
+            ww.title(tr("可选口径 · {n}").format(n=name))
+            ww.transient(w)
+            ww.grab_set()
+            ww.resizable(False, False)
+            ttkb.Label(ww, text=tr("勾选=该等级可用口径（选料与支管表"
+                                   "共用）；全部取消=不限（用引用范围"
+                                   "全集）："),
+                       wraplength=420, justify=LEFT).pack(
+                anchor=W, padx=12, pady=(10, 4))
+            gridf = ttkb.Frame(ww)
+            gridf.pack(padx=12)
+            vars_ = {}
+            all_bores = sorted(tgt.bores())
+            for i, b in enumerate(all_bores):
+                v = tk.BooleanVar(value=round(b, 1) in checked)
+                vars_[round(b, 1)] = v
+                ttkb.Checkbutton(gridf, text=bore_label(b, tgt.unit),
+                                 variable=v).grid(
+                    row=i // 10, column=i % 10, sticky=W, padx=4, pady=1)
+
+            def set_all(state):
+                for v in vars_.values():
+                    v.set(state)
+            selrow = ttkb.Frame(ww)
+            selrow.pack(pady=(6, 0))
+            ttkb.Button(selrow, text=tr("全选"),
+                        command=lambda: set_all(True)).pack(side=LEFT,
+                                                            padx=4)
+            ttkb.Button(selrow, text=tr("清空"),
+                        command=lambda: set_all(False)).pack(side=LEFT,
+                                                             padx=4)
+
+            def on_ok():
+                specs.set_spec_bores(
+                    name, [b for b, v in vars_.items() if v.get()])
+                ww.destroy()
+                notify()
+            brow = ttkb.Frame(ww)
+            brow.pack(pady=(6, 12))
+            ttkb.Button(brow, text=tr("确定"), command=on_ok,
+                        bootstyle=PRIMARY).pack(side=LEFT, padx=6)
+            ttkb.Button(brow, text=tr("取消"),
+                        command=ww.destroy).pack(side=LEFT, padx=6)
+
         # 等级操作按钮与等级下拉同排（原挤在库行，整理后紧贴等级区）
         ttkb.Button(row2, text=tr("新建等级..."),
                     command=new_spec).pack(side=LEFT, padx=(10, 2))
@@ -6603,6 +6671,8 @@ class PcfApp:
                     bootstyle=(DANGER, OUTLINE)).pack(side=LEFT, padx=2)
         ttkb.Button(row2, text=tr("支管表..."),
                     command=open_branch_table).pack(side=LEFT, padx=2)
+        ttkb.Button(row2, text=tr("可选口径..."),
+                    command=edit_spec_bores).pack(side=LEFT, padx=2)
         desc_var.trace_add("write", save_desc)
 
         def ref_dialog(ref=None):
