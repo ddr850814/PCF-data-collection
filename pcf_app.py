@@ -8595,9 +8595,11 @@ class PcfApp:
                 # 放置弹选料）：对面端×放置件端构成法兰面配对（FL×FL/
                 # FL×WA 对夹/WA×FL）且等级有该口径 GASKET 候选时弹模态
                 # 选料窗——选定先插垫片（厚度占距、目标件改链到垫片），
-                # 跳过/关窗=直接放。支端（焊口）不触发；候选空=等级没
-                # 配垫片安静跳过；TAP 首件/管线起点不进此分支
-                # （e.owner=-1=链头起点端，无对面件，不触发）
+                # 跳过/关窗=直接放。支端（焊口）与 TAP 焊口不触发；候
+                # 选空=等级没配垫片安静跳过；链头首件贴点端 FL/WA=起
+                # 点接图（第一片法兰在其他图/设备侧，本图链头=第二片
+                # 法兰）同样弹窗——垫片占链头（parent=-1 占管线起点，
+                # 管线起点=垫片背面），厚度顺移首件
                 _gparent = e.owner
                 if e.kind != "branch" and e.owner >= 0:
                     _t_it = st["items"][e.owner]
@@ -8616,6 +8618,27 @@ class PcfApp:
                                     _gs, length=0.0, parent=e.owner,
                                     on_branch=False, leg="", ref_leg=1))
                                 _gparent = len(st["items"]) - 1
+                elif e.owner < 0:
+                    _hconn = (mi.connection or "").strip().upper()
+                    if _hconn in ("FL", "WA"):
+                        # 贴点端口径与 _ref_fits 同一份端序算法（变径
+                        # 翻转大小端，其余单口径）
+                        if mi.category.startswith("REDUCER") \
+                                or mi.category == "COUPLING":
+                            _hb = ((mi.bore2 or mi.bore) if ref_now == 2
+                                   else mi.bore)
+                        else:
+                            _hb = mi.bore
+                        _cands = [m for m in members_now()
+                                  if m.category == "GASKET"
+                                  and abs(m.bore - _hb) <= 0.05]
+                        if _cands:
+                            _gs = _ask_gasket(_cands, _hb)
+                            if _gs is not None:
+                                st["items"].append(ChainItem(
+                                    _gs, length=0.0, parent=-1,
+                                    on_branch=False, leg="", ref_leg=1))
+                                _gparent = 0
                 st["items"].append(ChainItem(mi, length=length, angle=angle,
                                              branch_angle=branch_angle,
                                              parent=_gparent,
