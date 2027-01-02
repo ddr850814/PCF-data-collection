@@ -5984,13 +5984,17 @@ class PcfApp:
         # 左上三角，常用中口径靠前少翻页。口径轴=本等级可用口径（引用
         # 范围∩可选清单，2027-01-02 定稿「支管表也按交集列出」）；主径
         # 在轴内的组合其支径跟随进轴（支径不受范围约束=既有定稿）；
-        # 全空回退元件库全集
+        # allowed_bores 为空（无引用行/范围与清单无交集）时先回退可选
+        # 口径清单，仍空才回退元件库全集（复查修复：原直接回退全集把
+        # 用户勾的清单吞掉）
         allowed = set(specs.allowed_bores(spec_name))
+        if not allowed:
+            allowed = set(specs.spec_bores(spec_name))
+        if not allowed:
+            allowed = set(comps.bores())
         for run, br in specs.branch_matrix(spec_name):
             if round(run, 1) in allowed:
                 allowed.add(round(br, 1))
-        if not allowed:
-            allowed = set(comps.bores())
         bores = sorted(allowed, reverse=True)
         names = {"OLET": tr("支管台"), "TEE-STUB": tr("支管短节"),
                  "TEE": tr("三通")}
@@ -6189,6 +6193,8 @@ class PcfApp:
         ttkb.Button(bottom, text=tr("清空本表"), command=clear_all,
                     bootstyle=(DANGER, OUTLINE)).pack(side=LEFT, padx=(12, 0))
         refresh()
+        return w      # 复查修复：原漏 return，branch_win[0] 恒 None 导致
+        #               可选口径改动后“销毁重开支管表”联动永远不触发
 
     def _spec_manager_dialog(self, parent, comps, specs, on_change):
         """等级管理弹窗：等级库（可建多个）+ 等级（名+描述）+ 引用行

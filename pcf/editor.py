@@ -1861,9 +1861,13 @@ class ComponentsLibrary:
                               min(bores) if bores else 0,
                               max(bores) if bores else 0, conn, sk,
                               rows_[0].description)
+                # 复查修复：反推口径并入支径（bore2）——支管表反推出的
+                # 异径组合（主径×支径）支径若不在清单，用户开可选口径
+                # 直接点确定会被 prune 误删（支径跟随进轴却没进清单）
                 seen_bores.setdefault(grp, set()).update(
-                    round(r.bore, 1) for r in rows_ if r.bore)
-            # 可选口径清单反推（2027-01-02）：等级实测大端口径并入清单
+                    round(v, 1) for r in rows_ for v in (r.bore, r.bore2)
+                    if v)
+            # 可选口径清单反推（2027-01-02）：等级实测口径并入清单
             # （只增不删，与引用范围只扩不缩同语义；空清单直接落实测
             # 集）——选料过滤与支管表共用这份清单
             for grp, bs in seen_bores.items():
@@ -2162,6 +2166,10 @@ class SpecsLibrary:
     def delete_spec(self, name: str) -> None:
         with self._connect() as conn:
             conn.execute("DELETE FROM specs WHERE name=?", (name,))
+            # 复查修复：可选口径清单存 meta（spec_bores:<name>），规格行
+            # 删除时原未清——同名重建等级会继承旧清单，一并删掉
+            conn.execute("DELETE FROM meta WHERE key=?",
+                         (f"spec_bores:{name}",))
         # 支管表行随 specs 外键级联删除，无需手动清理
 
     # -- 支管表 ---------------------------------------------------------------
@@ -2208,12 +2216,25 @@ class SpecsLibrary:
         （只在空表上铺默认，避免抹掉 PCF 反推/手工编辑结果）。"""
         if self.branch_matrix(name):
             return
-        for run in bores:
-            for br in bores:
-                if br > run:
-                    continue
-                cats = ["TEE"] if br == run else list(BRANCH_CATS)
-                self.branch_set(name, run, br, cats)
+        with self._connect() as conn:      # 单连接批量写（原逐格
+            # branch_set 各开一次连接：528 格首次建等级卡约 3.5s）
+            row = conn.execute("SELECT id FROM specs WHERE name=?",
+                               (name,)).fetchone()
+            if row is None:
+                return
+            rows = []
+            for run in bores:
+                for br in bores:
+                    if br > run:
+                        continue
+                    cats = ["TEE"] if round(br, 1) == round(run, 1) \
+                        else list(BRANCH_CATS)
+                    for c in cats:
+                        rows.append((row[0], round(float(run), 1),
+                                     round(float(br), 1), c))
+            conn.executemany(
+                "INSERT OR IGNORE INTO branch_table(spec_id,run,branch,"
+                "category) VALUES(?,?,?,?)", rows)
 
     def branch_merge_pcf(self, name: str,
                          cells: dict[tuple[float, float],
