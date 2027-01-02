@@ -1141,6 +1141,12 @@ class ComponentsLibrary:
                 "VALUES(?,?)", (min(a2, b2), max(a2, b2)))
         if pe_rows:
             conn.commit()
+        # FL-PL 误放行清理（2027-01-02 定稿「FL×PL 是最严重错误」：法兰
+        # 面×平端无法判断加螺栓还是开焊缝，此前为垫片短暂种过该行；
+        # 垫片端面已改 WA，不再依赖 FL-PL）——旧库打开即删该行
+        conn.execute(
+            "DELETE FROM port_mates WHERE (port_a='FL' AND port_b='PL') "
+            "OR (port_a='PL' AND port_b='FL')")
         conn.execute(
             "UPDATE sizes SET root_conn='PL' WHERE TRIM(root_conn)='PE'")
         conn.execute(
