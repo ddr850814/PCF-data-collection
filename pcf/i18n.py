@@ -883,16 +883,11 @@ _EN = {
     "支管短节": "Stub-in",
     "三通": "Tee",
     "主管径 {r} × 支管径 {b}": "Run {r} × Branch {b}",
-    "允许的支管类型（全部取消=不允许开支管）：":
-        "Allowed branch types (none = branch not allowed):",
     "批量修改": "Batch Edit",
     "批量修改 ({n})": "Batch Edit ({n})",
     "批量修改 {n} 格": "Batch Edit {n} Cells",
     "批量修改 {n} 格 · 值取自 {r}×{b}":
         "Batch Edit {n} Cells · value from {r}×{b}",
-    "应用到所选 {n} 格（全部取消=所选格子都不允许开支管）：":
-        "Apply to {n} selected cells (none = branch not allowed "
-        "in all of them):",
     "先 右键选格子（Shift+右键范围选），再批量修改":
         "Right-click cells first (Shift+right-click for range), "
         "then batch edit",

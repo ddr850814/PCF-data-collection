@@ -6079,9 +6079,9 @@ class PcfApp:
                     if sel else tr("批量修改"))
 
         def cell_dialog(run=None, br=None, pos=None):
-            """格子编辑窗：无选中=编辑单格；有选中（右键选定）=被单击
-            格的值复制到全部所选格（源格值预填，含源格自身）。pos=弹窗
-            位置（跟随被单击格），None=默认位置。"""
+            """格子复选框窗（2027-01-02 定稿「只留三个复选框、竖排、
+            关闭即修改」）：勾选即时写库（有右键选区=应用到全部所选），
+            点窗外/Esc/X 关闭并刷新矩阵。pos=弹窗位置（跟随被单击格）。"""
             src = (round(run, 1), round(br, 1)) if run is not None else None
             if sel:
                 targets = sorted(sel | ({src} if src else set()))
@@ -6095,41 +6095,50 @@ class PcfApp:
                 cur = list(matrix.get(src, ()))
             ww = ttkb.Toplevel(w)
             ww.transient(w)
-            ww.grab_set()
             ww.resizable(False, False)
             if sel:
-                n = len(targets)
                 if src is not None:
                     ww.title(tr("批量修改 {n} 格 · 值取自 {r}×{b}").format(
-                        n=n, r=f"{run:g}", b=f"{br:g}"))
+                        n=len(targets), r=f"{run:g}", b=f"{br:g}"))
                 else:
-                    ww.title(tr("批量修改 {n} 格").format(n=n))
-                hint = tr("应用到所选 {n} 格（全部取消=所选格子都不允许"
-                          "开支管）：").format(n=n)
+                    ww.title(tr("批量修改 {n} 格").format(
+                        n=len(targets)))
             else:
                 ww.title(tr("主管径 {r} × 支管径 {b}").format(r=f"{run:g}",
                                                             b=f"{br:g}"))
-                hint = tr("允许的支管类型（全部取消=不允许开支管）：")
-            ttkb.Label(ww, text=hint).pack(anchor=W, padx=14, pady=(12, 4))
             vars_ = {c: tk.BooleanVar(value=c in cur) for c in BRANCH_CATS}
             ff = ttkb.Frame(ww)
-            ff.pack(padx=14)
-            for j, c in enumerate(BRANCH_CATS):
-                ttkb.Checkbutton(ff, text=f"{names[c]} ({BRANCH_LETTER[c]})",
-                                 variable=vars_[c]
-                                 ).grid(row=0, column=j, sticky=W,
-                                        padx=6, pady=2)
+            ff.pack(padx=14, pady=(12, 10))
 
-            def on_ok():
+            def apply():
                 cats = [c for c in BRANCH_CATS if vars_[c].get()]
                 for k in targets:
                     specs.branch_set(spec_name, k[0], k[1], cats)
+
+            for j, c in enumerate(BRANCH_CATS):
+                ttkb.Checkbutton(ff, text=f"{names[c]} ({BRANCH_LETTER[c]})",
+                                 variable=vars_[c], command=apply
+                                 ).grid(row=j, column=0, sticky=W,
+                                        padx=6, pady=2)
+
+            def close(_e=None):
                 if sel:
                     sel.clear()
                 ww.destroy()
                 refresh()
-            btns = ttkb.Frame(ww)
-            btns.pack(pady=(2, 12))
+            ww.protocol("WM_DELETE_WINDOW", close)
+            ww.bind("<Escape>", close)
+
+            def on_focusout(_e=None):
+                # 焦点确实移出弹窗（点别处）才关闭；勾选复选框不触发
+                try:
+                    fg = ww.focus_get()
+                except Exception:
+                    fg = None
+                if fg is None or fg.winfo_toplevel() is not ww:
+                    close()
+            # 延迟绑定：创建初期焦点抖动不误关
+            ww.after(150, lambda: ww.bind("<FocusOut>", on_focusout))
             if pos is not None:      # 跟随单元格弹出并钳到屏幕内
                 ww.update_idletasks()
                 sx = min(pos[0], ww.winfo_screenwidth()
@@ -6137,10 +6146,7 @@ class PcfApp:
                 sy = min(pos[1], ww.winfo_screenheight()
                          - ww.winfo_reqheight() - 8)
                 ww.geometry(f"+{max(sx, 8)}+{max(sy, 8)}")
-            ttkb.Button(btns, text=tr("确定"), command=on_ok,
-                        bootstyle=PRIMARY).pack(side=LEFT, padx=6)
-            ttkb.Button(btns, text=tr("取消"),
-                        command=ww.destroy).pack(side=LEFT, padx=6)
+            ww.focus_set()
 
         inline = {"ent": None}    # 当前内联编辑 Entry（双击格子触发）
 
