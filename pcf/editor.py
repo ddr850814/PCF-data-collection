@@ -1851,6 +1851,7 @@ class ComponentsLibrary:
                 key = (grp, mi.category, mi.rating,
                        mi.connection, mi.skey)
                 agg.setdefault(key, []).append(mi)
+            seen_bores: dict[str, set] = {}
             for (grp, cat, rating, conn, sk), rows_ in agg.items():
                 if specs.add_spec(grp):
                     if log:
@@ -1860,6 +1861,14 @@ class ComponentsLibrary:
                               min(bores) if bores else 0,
                               max(bores) if bores else 0, conn, sk,
                               rows_[0].description)
+                seen_bores.setdefault(grp, set()).update(
+                    round(r.bore, 1) for r in rows_ if r.bore)
+            # 可选口径清单反推（2027-01-02）：等级实测大端口径并入清单
+            # （只增不删，与引用范围只扩不缩同语义；空清单直接落实测
+            # 集）——选料过滤与支管表共用这份清单
+            for grp, bs in seen_bores.items():
+                cur = set(specs.spec_bores(grp))
+                specs.set_spec_bores(grp, sorted(cur | bs))
             # 支管表反推（2027-01-02 定稿「pcf 导入从等级倒推出管径
             # 选择」）：TEE/OLET/TEE-STUB 的 bore=主径（OLET/TEE-STUB
             # 已带宿主径推断）、bore2=支径——按实测组合聚合落表；
