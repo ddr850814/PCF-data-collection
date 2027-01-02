@@ -6032,6 +6032,17 @@ class PcfApp:
         sel: set = set()      # 批量选中格 {(run,br)}
         anchor = None         # Shift 范围选锚点格
         batch_btn = None      # refresh 首调前在 bottom 段赋真值
+        cell_win = [None]     # 打开中的复选框弹窗（点 canvas 即关）
+        cell_key = [None]     # 弹窗对应的格（再点同格=纯关闭不重弹）
+
+        def close_cell():
+            """关闭打开中的复选框弹窗（单击/双击 canvas 时调用）。"""
+            d = cell_win[0]
+            if d is not None and d.winfo_exists():
+                cell_win[0] = None
+                cell_key[0] = None
+                d.destroy()
+                refresh()
 
         def refresh():
             nonlocal matrix
@@ -6122,23 +6133,17 @@ class PcfApp:
                                         padx=6, pady=2)
 
             def close(_e=None):
+                if cell_win[0] is ww:
+                    cell_win[0] = None
+                    cell_key[0] = None
                 if sel:
                     sel.clear()
                 ww.destroy()
                 refresh()
             ww.protocol("WM_DELETE_WINDOW", close)
             ww.bind("<Escape>", close)
-
-            def on_focusout(_e=None):
-                # 焦点确实移出弹窗（点别处）才关闭；勾选复选框不触发
-                try:
-                    fg = ww.focus_get()
-                except Exception:
-                    fg = None
-                if fg is None or fg.winfo_toplevel() is not ww:
-                    close()
-            # 延迟绑定：创建初期焦点抖动不误关
-            ww.after(150, lambda: ww.bind("<FocusOut>", on_focusout))
+            cell_win[0] = ww
+            cell_key[0] = src
             if pos is not None:      # 跟随单元格弹出并钳到屏幕内
                 ww.update_idletasks()
                 sx = min(pos[0], ww.winfo_screenwidth()
@@ -6169,8 +6174,8 @@ class PcfApp:
             ent.destroy()
 
         def on_open(event):
-            """单击=复选框编辑窗（延迟 280ms——期间双击则取消弹窗改
-            内联输入）；进行中的内联输入先提交。"""
+            """单击=关旧复选框窗（点同一格=纯关闭）+ 挂起新弹窗（280ms
+            内双击则取消改内联输入）；进行中的内联输入先提交。"""
             nonlocal anchor
             if inline["ent"] is not None:
                 ent = inline["ent"]
@@ -6178,6 +6183,8 @@ class PcfApp:
                 close_inline(ent)
                 _commit_inline_val(v, key)
                 return
+            same_key = cell_key[0] if cell_win[0] is not None else None
+            close_cell()
             x = canvas.canvasx(event.x)
             y = canvas.canvasy(event.y)
             c = int((x - hw) // cw)
@@ -6188,6 +6195,8 @@ class PcfApp:
             if br > run:
                 return      # 三角外的无效格不响应
             anchor = (round(run, 1), round(br, 1))
+            if anchor == same_key:
+                return      # 再点同一格=只关闭弹窗，不重弹
             if click_pending["after"] is not None:
                 w.after_cancel(click_pending["after"])
             # 弹窗跟随单元格（2027-01-02 定稿「复选框位置跟随单元格」）
@@ -6203,11 +6212,14 @@ class PcfApp:
         def on_double(event):
             """双击=格子内直接输入（2027-01-02 定稿「不在窗口里输入」）：
             Entry 覆盖在格位置，字母串语法（O/S/T，逗号分隔，空=清空）；
-            回车/失焦确认、Esc 取消；有右键选区=输入应用到全部所选。"""
+            回车/失焦确认、Esc 取消；有右键选区=输入应用到全部所选。
+            注意：双击时 Tk 只派发 Double-Button-1（Button-1 被替换），
+            必须在这里同步关掉复选框弹窗。"""
             nonlocal anchor
             if click_pending["after"] is not None:   # 取消单击的延迟弹窗
                 w.after_cancel(click_pending["after"])
                 click_pending["after"] = None
+            close_cell()      # 双击换内联输入：关掉可能开着的复选框窗
             x = canvas.canvasx(event.x)
             y = canvas.canvasy(event.y)
             c = int((x - hw) // cw)
