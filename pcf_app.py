@@ -5981,16 +5981,17 @@ class PcfApp:
         管。口径取绑定元件库管径表（英制库自动跟随英寸值）。"""
         from pcf.editor import BRANCH_CATS, BRANCH_LETTER
         # 管径从大往小排（2027-01-02 定稿「三角翻过来」）：有效格集中
-        # 左上三角，常用中口径靠前少翻页。口径源=本等级可用口径（引用
-        # 范围∩可选清单）∪ 表内已有组合两端（导入反推的支径不在大端
-        # 清单时矩阵仍要显示该行）∪ 等级清单；全空回退元件库全集
-        src_bores = set(specs.allowed_bores(spec_name))
-        src_bores.update(specs.spec_bores(spec_name))
+        # 左上三角，常用中口径靠前少翻页。口径轴=本等级可用口径（引用
+        # 范围∩可选清单，2027-01-02 定稿「支管表也按交集列出」）；主径
+        # 在轴内的组合其支径跟随进轴（支径不受范围约束=既有定稿）；
+        # 全空回退元件库全集
+        allowed = set(specs.allowed_bores(spec_name))
         for run, br in specs.branch_matrix(spec_name):
-            src_bores.update((round(run, 1), round(br, 1)))
-        if not src_bores:
-            src_bores = set(comps.bores())
-        bores = sorted(src_bores, reverse=True)
+            if round(run, 1) in allowed:
+                allowed.add(round(br, 1))
+        if not allowed:
+            allowed = set(comps.bores())
+        bores = sorted(allowed, reverse=True)
         names = {"OLET": tr("支管台"), "TEE-STUB": tr("支管短节"),
                  "TEE": tr("三通")}
         w = ttkb.Toplevel(parent)
